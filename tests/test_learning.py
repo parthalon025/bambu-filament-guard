@@ -432,6 +432,31 @@ def test_a_change_in_a_trays_readings_restarts_what_is_learned_of_it(state, monk
     monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(OSError('no Bambu Studio here')))
     fg.main(['learned']); assert 'a change in its readings was noticed on' in capsys.readouterr().out
 
+def test_a_change_in_forecast_errors_keeps_what_a_tray_reads_at_empty_and_restarts_the_measured_reserve():
+    """A change is found in how far the reading falls for a print: it says nothing of what the tray reads when a spool is
+    empty. C3's spool weighed near empty (it read 20 g more than it held) keeps C3, reading 105 g, counted as 85 g after
+    a change found, and B4, which takes the printer's 20 g, too: both counted as 105 g again. The measured reserve does
+    start again: it is earned on the prints and the readings at empty since the change."""
+    weighed = {'at': 5.0, 'reading': 120.0, 'weight': 100.0, 'spool': {'id': 'WEIGHED', 'type': 'PLA', 'colour': '#C12E1F', 'fid': 'GFA00', 'weight': 1000.0}}
+    change = {'at': 100.0, 'found': 130.0, 'job': 'J100'}
+    h = {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(12)] + [scored(101.0, at=100.0 + i) for i in range(3)], 'weighs': [weighed], 'changes': [change]}}
+    trays = [dict(tray('C3', 105, weight=1000), spool='ANOTHER'), dict(tray('B4', 105, weight=1000), spool='IN B4')]
+    fixes = gn.corrections('S', trays, {'S': h})
+    assert fixes['C3']['credited'] == fixes['B4']['credited'] == 85 and 'read up to 20 g when empty' in fixes['C3']['evidence']
+    t = gn.estimates(h)['trays']['C3']
+    assert len(t['scores']) == len(t['rated']) == 3 and t['q'] is None                         # the rate, the scores and the margin did start again
+    dries = lambda at: [empty_at(r, at + i, f'S{at:g}{i}') for i, r in enumerate((20.0, 22.0, 18.0))]
+    earned = {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(12)], 'dry': dries(20.0)}}
+    row = lambda h: fg.assess(fil(60), fg.credit([dict(trays[0])], {}, gn.corrections('S', trays[:1], {'S': h}, MEASURED)), MEASURED)
+    a = 20 + gs.t_quantile(0.9, 2) * 2 * (4 / 3) ** 0.5
+    assert (row(earned)['measured'], row(earned)['reserve'], row(earned)['best']) == (True, 5.0, pytest.approx(105 - a))
+    after = {'C3': dict(earned['C3'], changes=[change], jobs=earned['C3']['jobs'] + [scored(101.0, at=100.0 + i) for i in range(9)])}
+    r, est = row(after), gn.estimates(after)                                                   # nine scored prints since the change, no reading at empty since
+    assert (r['measured'], r['reserve'], r['best']) == (False, 30.0, pytest.approx(105 - a)) and est['printer']['df'] == 0 and len(est['trays']['C3']['spools']) == 3
+    assert 'to be measured it still needs readings at empty of 3 spools in one tray' in gn.reserve_words('S', [r], {'S': after}, MEASURED)
+    after['C3']['dry'] = dries(20.0) + dries(200.0)                                             # and three spools run dry since: earned anew
+    assert row(after)['measured'] and gn.estimates(after)['printer']['df'] == 2
+
 def test_a_gauge_that_counts_too_little_is_counted_lower_even_with_a_reading_at_empty():
     """Found by the simulation: a reading at empty from before says nothing of a spool fed since by a gauge that
     counts 5 % short; W - (W - G) / rho stays a floor under a."""

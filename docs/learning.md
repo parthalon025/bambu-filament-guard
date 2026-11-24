@@ -16,7 +16,7 @@ In the reading's own grams, so that every part of it can be seen: a print of N s
 
 ## What is learned
 
-Per tray, over its prints since any change was noticed in it (see [Checked against itself](#checked-against-itself)), each print weighted 0.95 for every print since, so that one 14 prints old counts half:
+Per tray. rho, pre and the margin are taken over its prints since any change was noticed in it (see [Checked against itself](#checked-against-itself)), each print weighted 0.95 for every print since, so that one 14 prints old counts half; a over all that was seen of the tray:
 
 | Number | What it is | Used from |
 |---|---|---|
@@ -50,7 +50,9 @@ With the setting off neither can loosen an answer: the reserve is never below th
 
 ## Checked against itself
 
-A tray whose learned forecasts were further from what fell than the plain sliced grams, in more of its last 10 scored prints than chance allows (a one-sided sign test, p < 0.05), has its rho and pre set aside until that is no longer so (p of 0.5 or more). A change in a tray's forecast errors (Bayesian online change-point detection, Adams and MacKay 2007: more likely than not to have begun 2 to 5 prints ago, with one odd print in twenty allowed for) ends what was learned of the tray before it, as when an AMS is serviced: the tray goes back to the printer's figures and builds again. `learned` names the print it began with.
+A tray whose learned forecasts were further from what fell than the plain sliced grams, in more of its last 10 scored prints than chance allows (a one-sided sign test, p < 0.05), has its rho and pre set aside until that is no longer so (p of 0.5 or more). A change in a tray's forecast errors (Bayesian online change-point detection, Adams and MacKay 2007: more likely than not to have begun 2 to 5 prints ago, with one odd print in twenty allowed for) starts again what those errors tell of, as when an AMS is serviced: the tray's rho and pre go back to the printer's figures and build again, and its scores, and with them the margin, are counted from the change on. One odd print, however far off, is not a change; two in a row that are off alike are. `learned` names the print it began with.
+
+What the tray reads with its spool empty is not started again: forecast errors do not see it, so run-dries, weigh-ins and the lowest readings seen keep counting across a change, and so does the weigh-in of the spool in the tray. Only the measured reserve asks for them anew: it is earned on the scored prints and the readings at empty since the change.
 
 ## Weigh-ins
 

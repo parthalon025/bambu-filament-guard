@@ -29,12 +29,15 @@ printer runs whose trays can be named:
     out (DRY_MOST); a fuller spool, or one the print was not drawing on then, was taken out. Only for a job with a
     profile. With it go the printer's print_error and hms codes at that look, raw, to judge it by later.
   - a weigh-in (weigh): the reading the card showed, the grams on the spool, the spool.
-  - a change: when the tray's forecast errors shifted (change_points), from which job; what came before stops counting.
+  - a change: when the tray's forecast errors shifted (change_found), from which job. What those errors tell of starts
+    again from there: the rate, the loss before layer 1, the scores and the margin. What the tray reads at empty does
+    not: a change in how far a reading falls says nothing of it, so run-dries, weigh-ins and the lowest readings seen
+    count across a change. Only the measured reserve asks for them anew, with its scores.
 Kept in STATE_DIR/learned.json, per (printer, tray). A 1.3.0 file reads as it is: its records lack scores, which start
 with the next print.
 
-Estimated (estimates; the arithmetic is guard_stats), per printer and tray, over the tray's records since its last
-change, each record weighed DISCOUNT^age:
+Estimated (estimates; the arithmetic is guard_stats), per printer and tray, rho, pre and the margin over the tray's
+records since its last change, each record weighed DISCOUNT^age, and a over all of them:
   rho   a tray's ratio of what its readings fell to the sliced grams, the job ratios clipped, drawn to the printer's
         ratio by shrinkage; the printer's ratio drawn to 1 by RHO_PRIOR_GRAMS. From the first sound whole print.
   pre   the loss before layer 1 beyond the profile's layer 0, a weighted mean drawn to the printer's the same way.
@@ -368,7 +371,8 @@ def estimates(printer_history):
     """Everything learned of one printer: {'trays': {label: tray}, 'printer': {...}, 'blank': the tray of a label with
     no history}. A tray: 'rho', 'pre' (None: no evidence; set aside: 'aside'), 'a' (None: nothing measured), 'q' (its
     margin, None until the printer has SCORED_MIN scores), and the evidence each rests on: 'exact', every exact
-    observation of a, and 'spools', the same with each spool once."""
+    observation of a, 'spools', the same with each spool once, and 'earned', those of them since the tray's last change,
+    which is what the measured reserve is earned on."""
     trays = {}
     for label, h in printer_history.items():
         start = max([c['at'] for c in h.get('changes', [])] or [0])
@@ -376,9 +380,11 @@ def estimates(printer_history):
         rated = [j for j in jobs if j.get('whole') and j.get('start') is not None and j.get('end') is not None and given_all(j) >= RATE_JOB_GRAMS]
         lost = [j for j in jobs if j.get('before') is not None and j.get('start') is not None]
         scores = [j['score'] for j in since(h.get('jobs', []), start) if j.get('score')]
-        exact, spools, low, near = observations(h, start)
+        exact, spools, low, near = observations(h, 0)                 # not from the change on: a change is one of forecast errors, which do not see a
         trays[label] = {'start': start, 'change': ([c for c in h.get('changes', []) if c['at'] == start] or [None])[0], 'rated': rated, 'lost': lost,
-                        'scores': scores, 'exact': exact, 'spools': spools, 'low': low, 'near': near, 'weighs': h.get('weighs', [])}
+                        'scores': scores, 'exact': exact, 'spools': spools, 'low': low, 'near': near, 'weighs': h.get('weighs', []),
+                        'since': observations(h, start)[:3] if start else (exact, spools, low)}
+        trays[label]['earned'] = trays[label]['since'][1]
     ratios = [(j['start'] - j['end']) / given_all(j) for t in trays.values() for j in t['rated']]
     lo, hi = (st.quantile(ratios, CLIP_QUANTILES[0]), st.quantile(ratios, CLIP_QUANTILES[1])) if len(ratios) >= CLIP_FROM else CLIP_FIXED
     num = den = 0.0
@@ -395,27 +401,34 @@ def estimates(printer_history):
     k_pre = st.shrinkage([t['loss'] for t in trays.values() if t['lost']], SHRINK_LEAST)
     every = [scaled(s, 'applied') for t in trays.values() for s in t['scores']]
     q_p = st.conformal_bound(every, ALPHA) if len(every) >= SCORED_MIN else None
-    def at_empty(key):
+    def at_empty(exact, low):
         """({label: (a, what it is from)}, the printer's a, the spread of exact observations within trays and its degrees
-        of freedom), with t[key] taken for the trays' exact observations."""
-        seen = {label: [v for _, v, _ in t[key]] for label, t in trays.items()}
-        obs = {label: [(v, True) for v in seen[label]] + t['low'] for label, t in trays.items()}
+        of freedom), with exact(t) taken for a tray's exact observations and low(t) for its spools seen still feeding."""
+        seen = {label: [v for _, v, _ in exact(t)] for label, t in trays.items()}
+        obs = {label: [(v, True) for v in seen[label]] + low(t) for label, t in trays.items()}
         a_p = st.km_upper([o for label in trays for o in obs[label]], ALPHA)
         spread, df = st.pooled_spread(list(seen.values()))
         out = {}
         for label, t in trays.items():
             mine = max(seen[label], default=None)
-            if len(seen[label]) + sum(1 for v, _ in t['low'] if v <= DRY_MOST) >= A_OWN: a, whose = st.km_upper(obs[label], ALPHA), 'own'
+            if len(seen[label]) + sum(1 for v, _ in low(t) if v <= DRY_MOST) >= A_OWN: a, whose = st.km_upper(obs[label], ALPHA), 'own'
             else: a, whose = max([x for x in (a_p, mine) if x is not None], default=None), 'printer' if a_p is not None and (mine is None or a_p > mine) else 'own'
             pred = st.prediction_bound(seen[label], spread, df, 1 - ALPHA) if seen[label] and df >= SPREAD_DF else None
             if pred is not None and (a is None or pred > a): a, whose = pred, 'spread'
             out[label] = (a, whose)
         return out, a_p, spread, df
     larger = lambda x, y: y if x[0] is None or (y[0] is not None and y[0] > x[0]) else x
-    by_spool, a_p, spread, df = at_empty('spools')                  # each spool once: what the spread, and with it the measured reserve, rests on
-    by_record, a_records = at_empty('exact')[:2]                    # every record for itself, as 1.4.0 counted: a floor under a, no more
-    a_p = larger((a_p,), (a_records,))[0]
-    for label, t in trays.items(): t['a'], t['a_from'] = larger(by_spool[label], by_record[label])
+    # a is the largest of four: with each spool once, and with every record for itself (as 1.4.0 counted: a floor under
+    # a, no more); each over all that was seen, and over what was seen since the tray's last change alone, as it was
+    # counted before readings at empty were kept across a change: keeping them must not count a tray with more.
+    ways = [at_empty(lambda t: t['spools'], lambda t: t['low'])[:2], at_empty(lambda t: t['exact'], lambda t: t['low'])[:2]]
+    if any(t['start'] for t in trays.values()): ways += [at_empty(lambda t, i=i: t['since'][i], lambda t: t['since'][2])[:2] for i in (1, 0)]
+    spread, df = st.pooled_spread([[v for _, v, _ in t['earned']] for t in trays.values()])   # what the measured reserve rests on: since each tray's last change
+    a_p = None
+    for by, a_way in ways: a_p = larger((a_p,), (a_way,))[0]
+    for label, t in trays.items():
+        t['a'], t['a_from'] = None, 'printer'
+        for by, _ in ways: t['a'], t['a_from'] = larger((t['a'], t['a_from']), by[label])
     def shrunk(own, k, whole):
         m, n, _ = own
         if whole is None: return None
@@ -428,13 +441,13 @@ def estimates(printer_history):
         q_t = st.conformal_bound([scaled(s, 'applied') for s in t['scores']], ALPHA) if len(t['scores']) >= SCORED_MIN else None
         t['q'] = max(q_t, q_p) if q_t is not None and q_p is not None else q_p
         t['interval'] = st.ratio_interval([(g, g * r) for g, r, _ in t['ratio']])
-    blank = {'start': 0, 'change': None, 'rated': [], 'lost': [], 'scores': [], 'exact': [], 'spools': [], 'low': [], 'near': [], 'weighs': [], 'ratio': [],
+    blank = {'start': 0, 'change': None, 'rated': [], 'lost': [], 'scores': [], 'exact': [], 'spools': [], 'since': ([], [], []), 'earned': [], 'low': [], 'near': [], 'weighs': [], 'ratio': [],
              'rho_own': (None, 0.0, None), 'loss': (None, 0.0, None), 'rho': rho_p, 'pre': pre_p, 'aside': False, 'worse': 0, 'pairs': 0,
              'q': q_p, 'a': a_p, 'a_from': 'printer', 'interval': None}
     products = {}
     for t in trays.values():
         for j, (g, r, _) in zip(t['rated'], t['ratio']): products.setdefault((j.get('spool') or {}).get('fid') or '?', []).append((g, g * r))
-    printer = {'scored': len(every), 'spools': sum(len(t['spools']) for t in trays.values()), 'df': df, 'spread': spread, 'q': q_p, 'rho': rho_p, 'pre': pre_p, 'a': a_p,
+    printer = {'scored': len(every), 'spools': sum(len(t['earned']) for t in trays.values()), 'df': df, 'spread': spread, 'q': q_p, 'rho': rho_p, 'pre': pre_p, 'a': a_p,
                'k_rho': k_rho, 'k_pre': k_pre, 'clip': (lo, hi), 'ratios': len(ratios),
                'products': {fid: (sum(y for _, y in p) / sum(x for x, _ in p), len(p), st.ratio_interval(p)) for fid, p in products.items()}}
     return {'trays': trays, 'printer': printer, 'blank': blank}
@@ -449,7 +462,7 @@ def forecast(t, n):
 def measured(est, t, cfg_on=False):
     """Whether a check on this tray may use the measured reserve (see the module's docstring)."""
     p = est['printer']
-    return bool(cfg_on and p['scored'] >= SCORED_MIN and p['df'] >= SPREAD_DF and len(t['spools']) >= OWN_EXACT_MIN and t['q'] is not None)
+    return bool(cfg_on and p['scored'] >= SCORED_MIN and p['df'] >= SPREAD_DF and len(t['earned']) >= OWN_EXACT_MIN and t['q'] is not None)
 
 def bias(t, tray):
     """The latest weigh-in of the spool now in the tray: (reading - weight, when) if the spool read more than it held."""
@@ -751,7 +764,7 @@ class Recorder:
                 i = change_found([j['score'] for j in jobs])
                 if i is not None:
                     add(history, self.serial, label, 'changes', {'at': jobs[i].get('at', 0), 'found': now, 'job': jobs[i].get('job', '')})
-                    fg.log(f'{label}: its readings changed from "{jobs[i].get("job", "")}" on: what was learned of it before no longer counts')
+                    fg.log(f'{label}: its readings changed from "{jobs[i].get("job", "")}" on: its rate, its loss before the first layer and its scores start again from there')
             save(history)
         if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(job["why"])})'))
 
@@ -792,7 +805,7 @@ def report(history, names=None, learning=True, cfg=None):
             t, jobs, dries = est['trays'][label], h.get('jobs', []), h.get('dry', [])
             lines.append(f"  {label}: {len(jobs)} print{'s' if len(jobs) != 1 else ''} recorded, {sum(1 for j in jobs if j.get('sound'))} sound, {len(t['scores'])} scored"
                          + (f"; {len(dries)} run-dr{'ies' if len(dries) != 1 else 'y'}" if dries else '') + (f"; weighed {len(h['weighs'])} time{'s' if len(h['weighs']) != 1 else ''}" if h.get('weighs') else ''))
-            if t['change']: lines.append(f"    a change in its readings was noticed on {day(t['change']['found'])}, from \"{t['change'].get('job', '?')}\": what came before no longer counts")
+            if t['change']: lines.append(f"    a change in its readings was noticed on {day(t['change']['found'])}, from \"{t['change'].get('job', '?')}\": its rate, pre and scores start again from there")
             if t['scores']:
                 err = lambda f: sum(abs(s['fell'] - s[f]) for s in t['scores']) / len(t['scores'])
                 lines.append(f"    forecast of the fall, off by on average: learned {err('learned'):.1f} g, without learning {err('n'):.1f} g"
@@ -814,7 +827,7 @@ def report(history, names=None, learning=True, cfg=None):
                              + (f", {d['needed']:.1f} g still to go" if number(d.get('needed')) else ''))
             if measured(est, t, on): lines.append(f"    margin {t['q']:.3f} x (print + {MARGIN_K:.0f} g): the measured reserve is in use")
             else:
-                why = need + [x for x in ('a reading at empty of its own' if len(t['spools']) < OWN_EXACT_MIN else '', 'the setting is off' if not on else '') if x]
+                why = need + [x for x in ('a reading at empty of its own' + (' since the change' if t['start'] else '') if len(t['earned']) < OWN_EXACT_MIN else '', 'the setting is off' if not on else '') if x]
                 lines.append('    margin not in use: ' + ('; '.join(why) or 'no bound yet'))
             split = printed_and_purged(jobs)
             lines.append('    per gram printed / purged: ' + (f'{split[0]:.3f} / {split[1]:.3f} g (a report only, not used)' if split else 'not enough to tell'))
