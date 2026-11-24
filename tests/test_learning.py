@@ -259,6 +259,28 @@ def test_forget_takes_one_tray_and_asks_which_printer_when_two_have_it(state):
     gn.forget('C3', 'Bambu Lab H2D', {'S1': 'Bambu Lab H2D'}); assert set(gn.load()['S1']) == set() and 'C3' in gn.load()['S2']
     with pytest.raises(ValueError, match='nothing is learned of a tray A1'): gn.forget('A1')
 
+def test_forget_with_a_printer_and_no_tray_forgets_that_printer_only(state, monkeypatch, capsys):
+    """`learned --forget --printer X` read the printer only beside a tray: it forgot every printer's history, and so did
+    a printer that matches nothing."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'S1AAA': 'code', 'S2BBB': 'code'}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'S1A': 'Bambu Lab H2D', 'S2B': 'Bambu Lab A1'})
+    def two():
+        gn.save({}); fg.os.path.exists(gn.path() + '.forgotten') and fg.os.remove(gn.path() + '.forgotten')
+        for serial, label in (('S1AAA', 'C3'), ('S1AAA', 'B2'), ('S2BBB', 'A1')): gn.keep(serial, label, 'dry', empty_at(20.0))
+    for printer in ('Bambu Lab A1', 'S2BBB'):
+        two(); capsys.readouterr()
+        assert fg.main(['learned', '--forget', '--printer', printer]) == 0 and set(gn.load()) == {'S1AAA'} and set(gn.load()['S1AAA']) == {'C3', 'B2'}
+        out = capsys.readouterr().out
+        assert out.startswith('everything learned of Bambu Lab A1, kept aside as ') and out.endswith('learned.json.forgotten, is forgotten\n')
+        assert set(json.loads((state / 'learned.json.forgotten').read_text())) == {'S1AAA', 'S2BBB'} and not (state / 'learned.json.bak').exists()   # as it was, and no copy left that still holds it
+    two(); capsys.readouterr()
+    assert fg.main(['learned', '--forget', '--printer', 'Bambu Lab P1S']) == 1 and capsys.readouterr().out == 'nothing is learned of a printer Bambu Lab P1S\n'
+    assert set(gn.load()) == {'S1AAA', 'S2BBB'} and not (state / 'learned.json.forgotten').exists()
+    with pytest.raises(ValueError, match='nothing is learned of a printer S9'): gn.forget(None, 'S9')
+    gn.keep('S3CCC', 'A1', 'dry', empty_at(20.0))                                          # a second A1: which of the two?
+    with pytest.raises(ValueError, match='more than one printer'): gn.forget(None, 'Bambu Lab A1', {'S2BBB': 'Bambu Lab A1', 'S3CCC': 'Bambu Lab A1'})
+    assert set(gn.load()) == {'S1AAA', 'S2BBB', 'S3CCC'}
+    assert fg.main(['learned', '--forget']) == 0 and gn.load() == {}                         # with no printer named: everything, as before
+
 def test_a_print_sent_right_after_one_finished_is_recorded_and_the_first_counts_as_finished(state):
     benchy()
     def quick(rec, t, before, task):                                                     # FINISH seen twice, 15 s apart: not yet settled

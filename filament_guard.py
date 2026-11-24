@@ -17,7 +17,8 @@ short. The card comes back beside the "Send print job" dialog while a warning st
   filament_guard.py trays              the spools every known printer reports
   filament_guard.py learned [--forget [TRAY]] what was learned from previous prints, per tray (--forget: start again,
                                        for one tray only when named; --forget-weigh TRAY: take back that tray's latest
-                                       weigh-in; --printer names the printer where two have the tray)
+                                       weigh-in; --printer names the printer where two have the tray, and with
+                                       --forget alone has that printer only forgotten)
   filament_guard.py selftest           can the guard read this Bambu Studio and reach the printers? Exit code 1 = no
   filament_guard.py watch              the guard itself (what the shortcut runs; --no-start-line: setup's card says it)
   filament_guard.py setup              install, and say so on a card (what Install.cmd of the packaged guard runs)
@@ -2003,7 +2004,7 @@ def main(argv=None):
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
     forgets.add_argument('--forget-weigh', metavar='TRAY', help="take back that tray's latest weigh-in (e.g. C3): the rest of what was learned stays")
-    learned.add_argument('--printer', help='with --forget TRAY or --forget-weigh TRAY: the printer, by serial or model, when more than one has that tray')
+    learned.add_argument('--printer', help='with --forget TRAY or --forget-weigh TRAY: the printer, by serial or model, when more than one has that tray; with --forget alone: forget that printer only')
     for name in ('install', 'uninstall', 'setup', 'status', 'stop', 'trays', 'selftest'): sub.add_parser(name)
     try: a = ap.parse_args(argv)
     except SystemExit as e: raise SystemExit(3 if e.code == 2 else e.code)        # argparse ends a command line it cannot read with 2, which is "not enough" to a script that gates on `check`

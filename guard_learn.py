@@ -226,17 +226,22 @@ def whose(history, label, printer, names, kind=None):
     return mine[0]
 
 def forget(label=None, printer=None, names=None):
-    """Empties the history, or one tray's: label, and printer (its serial, or its model as names maps serials to models)
-    where more than one printer has such a tray. Returns what was forgotten, in words; ValueError when that cannot be
-    told (no such tray, or which printer's)."""
+    """Empties the history, one printer's (printer and no label), or one tray's: label, and printer (its serial, or its
+    model as names maps serials to models) where more than one printer has such a tray. Returns what was forgotten, in
+    words; ValueError when that cannot be told (no such tray or printer, or which printer's)."""
     with fg.state_lock():
         history, names = load(), names or {}
         if label is None:
+            # A printer named without a tray is that printer alone: read only beside a tray, it let `learned --forget
+            # --printer X` forget every printer, and one that matches nothing too.
+            mine = [s for s in history if printer in (s, names.get(s))] if printer is not None else list(history)
+            if printer is not None and not mine: raise ValueError(f'nothing is learned of a printer {printer}')
+            if printer is not None and len(mine) > 1: raise ValueError(f"{printer} is more than one printer: name one with --printer ({', '.join(mine)})")
             # The whole history is set aside, not destroyed: it takes a spool run dry and weeks of prints to learn, and
             # went at one click in the icon's menu. One copy, replaced each time, and only by a history that holds something.
-            what, aside, whole = 'everything learned', path() + '.forgotten', fg.read_json(path(), {})
+            what, aside, whole = 'everything learned' + (f' of {names.get(mine[0], mine[0])}' if printer is not None else ''), path() + '.forgotten', fg.read_json(path(), {})
             if whole: fg.write_json(aside, whole, separators=(',', ':')); what += f', kept aside as {aside},'
-            history = {}
+            history = {s: trays for s, trays in history.items() if s not in mine}
         else:
             serial = whose(history, label, printer, names)
             del history[serial][label]
