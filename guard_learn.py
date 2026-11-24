@@ -274,6 +274,10 @@ def forget_weigh(label, printer=None, names=None):
 def day(at):
     return time.strftime('%d %b', time.localtime(at)).lstrip('0')
 
+def tenths(g):
+    """Grams to a tenth for a note, to a hundredth where a tenth would say 0.0 of what is added to a need all the same."""
+    return f'{g:.1f}' if g >= 0.05 else f'{g:.2f}'
+
 def fed_of(job):
     """The lowest reading a record saw its tray still feeding at (kept with the record; worked out from the readings for
     a 1.3.0 record)."""
@@ -312,7 +316,7 @@ def rules(tray_history):
     lost = [max(0.0, j['before'] - j['start'] - j['layer0']) for j in jobs if j.get('before') is not None and j.get('start') is not None][-PRE_JOBS:]
     pre = max(lost) if lost else None
     out['pre'] = {'value': pre, 'used': len(lost) >= PRE_MIN_JOBS, 'jobs': len(lost),
-                  'why': (f"lost up to {pre:.1f} g before the first layer of its last {len(lost)} prints" if len(lost) >= PRE_MIN_JOBS
+                  'why': (f"lost up to {tenths(pre)} g before the first layer of its last {len(lost)} prints" if len(lost) >= PRE_MIN_JOBS
                           else f'{len(lost)} of {PRE_MIN_JOBS} prints')}
     return out
 
@@ -513,13 +517,13 @@ def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
         credited, evidence = min(options, key=lambda o: o[0])
         credited = max(0.0, credited)
         pre = 0.0 if t['aside'] else (t['pre'] or 0.0)
-        pre_note = f"loses about {pre:.1f} g before the first layer ({len(t['lost'])} of its prints, drawn to the printer's)"
+        pre_note = f"loses about {tenths(pre)} g before the first layer ({len(t['lost'])} of its prints, drawn to the printer's)"
         loose = measured(est, t, on)
         if not loose:                                                # no answer looser than 1.3.0's until the reserve is measured
             if old[0] < credited or (old[1] and old[0] <= credited): credited, evidence = old[0], old[1]   # at a tie, 1.3.0's words
             if old[2] > pre: pre, pre_note = old[2], old[3]
         if credited < g: fix.update(credited=credited, evidence=evidence)
-        if round(pre, 1) > 0: fix.update(pre=pre, pre_note=pre_note)
+        if pre > 0: fix.update(pre=pre, pre_note=pre_note)            # however little: rounded to a tenth first, 0.04 g was dropped where 1.3.0's rule adds it
         if rho is not None and round(rho, 3) > 1: fix.update(rho=rho, rho_note=f"its reading falls {rho:.3f} g per sliced gram ({len(t['rated'])} of its prints, drawn to the printer's)")
         # Not in use (the setting off, or not yet earned): the same figure is a floor under the fixed reserve, which it can
         # only raise. That takes forecasts alone, not readings at empty: evidence that a check must be stricter needs less.

@@ -45,8 +45,8 @@ def random_history_14(rnd, labels):
     for label in labels:
         if rnd.random() < 0.3: continue
         few = rnd.random() < 0.5                                                             # a tray that has had run-dries and little else
-        jobs = [dict(scored(n * rnd.uniform(0.85, 1.2) + rnd.uniform(-3, 3), n, at=float(i)), sound=rnd.random() < 0.9)
-                for i, n in enumerate(rnd.uniform(5, 300) for _ in range(0 if few else rnd.randint(0, 14)))]
+        jobs = [dict(scored(n * rnd.uniform(0.85, 1.2) + rnd.uniform(-3, 3), n, at=float(i)), sound=rnd.random() < 0.9, layer0=rnd.choice([1.0, rnd.uniform(1.9, 2.0)]))
+                for i, n in enumerate(rnd.uniform(5, 300) for _ in range(0 if few else rnd.randint(0, 14)))]   # the 2 g lost before layer 1: 1 g beyond layer 0, or a fraction of 0.1 g
         spool = lambda: {'id': str(rnd.randint(0, 5))}
         out[label] = {'jobs': jobs, 'dry': [dict(empty_at(rnd.uniform(-5, 50), rnd.uniform(0, 20)), spool=spool()) for _ in range(rnd.randint(0, 4))],
                       'weighs': [{'at': rnd.uniform(0, 20), 'reading': rnd.uniform(0, 400), 'weight': rnd.uniform(0, 400), 'spool': spool()} for _ in range(0 if few else rnd.randint(0, 3))],
@@ -193,6 +193,18 @@ def test_the_loss_before_the_first_layer_is_added_to_the_need(state, monkeypatch
     for before in (503.0, 504.0): gn.keep('SERIAL', 'C3', 'jobs', whole(500, 400, before=before), gn.KEEP_JOBS)               # lost 2 and 3 g beyond layer 0
     running(monkeypatch, dict(BLUE_JOB, gcode_state='IDLE')); row = fg.evaluate(BLUE, CFG, 'Benchy', times=2)['rows'][0]
     assert row['need'] == pytest.approx(2 * 85.3 + 2 * 3.0) and 'C3 lost up to 3.0 g before the first layer of its last 2 prints, which is added to the need' in row['note']
+
+def test_a_loss_before_the_first_layer_of_a_few_hundredths_of_a_gram_is_added_too(state):
+    """Two sound prints whose reading fell 1 g before layer 1, of which the slice has 0.96 g in layer 0: 1.3.0's rule adds
+    0.04 g to the need. Rounded to a tenth of a gram it was dropped, and a 100 g print on a spool counted as 130.03 g
+    was "enough" where 1.3.0's rules say "tight" (100.04 g and a reserve of 30 g)."""
+    h = {'S': {'C3': {'jobs': [whole(499, 399, before=500.0, layer0=0.96)] * 2}}}
+    c3 = [tray('C3', 130.03, weight=1000)]
+    old, new = gn.corrections('S', c3, h, plain_rules=True), gn.corrections('S', c3, h, CFG)
+    assert old['C3']['pre'] == new['C3']['pre'] == pytest.approx(0.04) and 'loses about 0.04 g before the first layer' in new['C3']['pre_note'] and 'lost up to 0.04 g' in old['C3']['pre_note']
+    rows = [fg.assess(fil(100), fg.credit([dict(t) for t in c3], {}, fix), CFG) for fix in (old, new)]
+    assert [r['status'] for r in rows] == ['TIGHT', 'TIGHT'] and rows[1]['need'] == pytest.approx(100.04)
+    assert gn.corrections('S', c3, {'S': {'C3': {'jobs': [whole(499, 399, before=500.0, layer0=1.0)] * 2}}}, CFG) == {}     # nothing lost beyond layer 0: nothing added, nothing said
 
 def test_a_tray_counted_lower_does_not_shrink_the_reserve():
     """The reserve is a share of the largest matching spool's full weight: learning that makes a small spool the fullest
