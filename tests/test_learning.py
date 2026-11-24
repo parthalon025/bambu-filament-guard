@@ -505,6 +505,28 @@ def test_one_odd_print_is_not_a_change_and_two_that_agree_are():
     assert gn.change_found(steady + [odd]) is None and gn.change_found(steady + [odd] + steady[:2]) is None
     assert gn.change_found(steady + [odd, odd]) == len(steady)
 
+STEADY = (0, 1, -1, 0, 1, 0, -1, 0, 1, 0, 0, -1)
+
+def steady_scores(k, start=0):
+    return [{'n': 100.0, 'fell': 100.0 + STEADY[(start + i) % 12], 'learned': 100.0, 'applied': 100.0} for i in range(k)]
+
+@pytest.mark.parametrize('before', [3, 12, 50])
+@pytest.mark.parametrize('percent', [30, 50, 100, 150])
+def test_one_odd_print_is_not_a_change_however_far_off_and_whatever_follows(before, percent):
+    """A 100 g print whose reading fell 130 to 250 g (a purge, a flush on load) after 3, 12 or 50 prints that fell as
+    forecast, and then up to 12 more that do: no change is found at any of them. The run before took the odd value
+    whole into its spread, so that the run begun after it won three to five prints later, and all that was learned of
+    the tray stopped counting."""
+    scores = steady_scores(before) + [{'n': 100.0, 'fell': 100.0 + percent, 'learned': 100.0, 'applied': 100.0}]
+    for after in range(13): assert gn.change_found(scores + steady_scores(after, before + 1)) is None, f'{after} prints after the odd one'
+
+@pytest.mark.parametrize('before', [3, 12, 50])
+def test_two_prints_in_a_row_that_are_off_alike_are_a_change(before):
+    """30 or 150 % off after 3, 12 or 50 steady prints; 8 % off once there are 12 to tell it from (3 do not)."""
+    for off in (8.0, 30.0, 150.0)[before < 12:]:
+        two = [{'n': 100.0, 'fell': 100.0 + off + i, 'learned': 100.0, 'applied': 100.0} for i in (0, 1)]
+        assert gn.change_found(steady_scores(before) + two) == before
+
 def test_with_learning_off_nothing_learned_is_read(state, monkeypatch):
     def never(*a, **k): raise AssertionError('learning was read')
     for name in ('corrections', 'reserve_words', 'weigh_offer', 'estimates', 'load'): monkeypatch.setattr(gn, name, never)
