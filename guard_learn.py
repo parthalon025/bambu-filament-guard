@@ -100,6 +100,9 @@ ALPHA = 0.10                  # the share of forecasts the measured margin may f
 MARGIN_K = 20.0               # grams added to a print's size to scale its error: a whole-gram reading puts about 1 g of
                               # error on any fall, and a 20 g print is where that equals a 5 % rate error
 SCORED_MIN = 9                # scored prints before a conformal bound exists: ceil((n + 1)(1 - ALPHA)) <= n needs n >= 9
+FLOOR_MIN = 19                # ...and before that bound may raise the fixed reserve ('floor'): with 9 to 18 scores it is their
+                              # largest, and one 20 g print that fell 10 g further than forecast made an 800 g print tight
+                              # with a reserve of 205 g. From 19 on it is the second largest at least
 SPREAD_DF = 2                 # the measured reserve needs the spread of a from spool to spool: exact observations of different
                               # spools that repeat within a tray, two degrees of freedom at least (3 spools in one tray, or 2
                               # in each of two). The largest of a few observations is not a 90 % bound (with n of them it
@@ -445,10 +448,11 @@ def estimates(printer_history):
         t['aside'], t['worse'], t['pairs'] = reference(t['scores'])
         q_t = st.conformal_bound([scaled(s, 'applied') for s in t['scores']], ALPHA) if len(t['scores']) >= SCORED_MIN else None
         t['q'] = max(q_t, q_p) if q_t is not None and q_p is not None else q_p
+        t['floor'] = max([q for q, n in ((q_p, len(every)), (q_t, len(t['scores']))) if q is not None and n >= FLOOR_MIN], default=None)
         t['interval'] = st.ratio_interval([(g, g * r) for g, r, _ in t['ratio']])
     blank = {'start': 0, 'change': None, 'rated': [], 'lost': [], 'scores': [], 'exact': [], 'spools': [], 'since': ([], [], []), 'earned': [], 'low': [], 'near': [], 'weighs': [], 'ratio': [],
              'rho_own': (None, 0.0, None), 'loss': (None, 0.0, None), 'rho': rho_p, 'pre': pre_p, 'aside': False, 'worse': 0, 'pairs': 0,
-             'q': q_p, 'a': a_p, 'a_from': 'printer', 'interval': None}
+             'q': q_p, 'floor': q_p if len(every) >= FLOOR_MIN else None, 'a': a_p, 'a_from': 'printer', 'interval': None}
     products = {}
     for t in trays.values():
         for j, (g, r, _) in zip(t['rated'], t['ratio']): products.setdefault((j.get('spool') or {}).get('fid') or '?', []).append((g, g * r))
@@ -480,9 +484,9 @@ def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
     """{tray label: {'credited', 'evidence', 'pre', 'pre_note', 'rho', 'rho_note', 'margin', 'margin_note', 'floor',
     'floor_note'}} for the trays the printer measures (not an amount entered by hand): what a check counts each with
     (see the module's docstring). credited: never above the reading, never below 0; rho: never below 1. margin: the
-    measured reserve's, in use; floor: the same figure when it is not (the setting off, or not yet earned), where it can
-    only raise the fixed reserve (see filament_guard.assess). plain_rules: 1.3.0's rules alone (for comparison). Trays nothing
-    changes for are left out."""
+    measured reserve's, in use; floor: the same figure when it is not (the setting off, or not yet earned) and rests on
+    FLOOR_MIN scores, where it can only raise the fixed reserve (see filament_guard.assess). plain_rules: 1.3.0's rules
+    alone (for comparison). Trays nothing changes for are left out."""
     history = load() if history is None else history
     ph = history.get(serial, {})
     est = estimates(ph)
@@ -519,7 +523,8 @@ def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
         if rho is not None and round(rho, 3) > 1: fix.update(rho=rho, rho_note=f"its reading falls {rho:.3f} g per sliced gram ({len(t['rated'])} of its prints, drawn to the printer's)")
         # Not in use (the setting off, or not yet earned): the same figure is a floor under the fixed reserve, which it can
         # only raise. That takes forecasts alone, not readings at empty: evidence that a check must be stricter needs less.
-        if t['q'] is not None: fix.update({'margin' if loose else 'floor': t['q'], 'margin_note' if loose else 'floor_note': f"measured from {est['printer']['scored']} scored prints"})
+        q = t['q'] if loose else t['floor']
+        if q is not None: fix.update({'margin' if loose else 'floor': q, 'margin_note' if loose else 'floor_note': f"measured from {est['printer']['scored']} scored prints"})
         if fix: out[label] = fix
     return out
 

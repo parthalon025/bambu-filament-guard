@@ -403,11 +403,11 @@ def test_the_measured_reserve_is_used_only_when_it_is_turned_on(state, monkeypat
     assert fg.main(['learned']) == 0 and 'margin not in use: the setting is off' in capsys.readouterr().out
 
 def test_past_prints_that_fell_short_raise_the_reserve_with_the_measured_reserve_off():
-    """The measured reserve not in use, as it comes: its figure still counts where it is the larger. Nine prints whose
+    """The measured reserve not in use, as it comes: its figure still counts where it is the larger. Nineteen prints whose
     reading fell 150 g for 100 g sliced put the forecast further out than the fixed 30 g covers: a spool the fixed
     reserve calls enough is tight, and the card says why. Never the other way: prints that fell as forecast leave the
     fixed reserve as it is."""
-    short = {'SERIAL': {'C3': {'jobs': [scored(150.0, at=float(i)) for i in range(9)]}}}
+    short = {'SERIAL': {'C3': {'jobs': [scored(150.0, at=float(i)) for i in range(19)]}}}
     c3 = [tray('C3', 135, colour='#0A2989', weight=1000)]
     def row(history, cfg=CFG): return fg.assess(BLUE['filaments'][0], fg.credit([dict(t) for t in c3], {}, gn.corrections('SERIAL', c3, history, cfg)), cfg)
     r = row(short)
@@ -415,8 +415,37 @@ def test_past_prints_that_fell_short_raise_the_reserve_with_the_measured_reserve
     assert r['best'] >= r['need'] + 30                                                         # the fixed reserve alone would have said enough
     assert 'for C3 the reserve is larger than the fixed one' in gn.reserve_words('SERIAL', [r], short, CFG)
     assert row(short, MEASURED)['raised']                                                      # turned on but not yet earned (no reading at empty): the same floor
-    even = {'SERIAL': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(9)]}}}
+    even = {'SERIAL': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(19)]}}}
     r = row(even); assert (r['raised'], r['reserve']) == (False, 30.0) and gn.reserve_words('SERIAL', [r], even, CFG) == ''
+
+def test_one_print_that_fell_short_among_fewer_than_nineteen_does_not_raise_the_reserve():
+    """With 9 to 18 scored prints the bound of one in ten is the single largest score. Eight prints fell as forecast and
+    one of 20 g fell 10 g further (a flush before the first layer): 10 g on 40, a quarter, and an 800 g print on a
+    spool reading 900 g, enough by 1.3.0's rules with a reserve of 80 g, was tight with one of 205 g. The floor counts
+    from 19 scored prints on, where one print no longer sets it."""
+    def history(true, odd): return {'S': {'C3': {'jobs': [scored(101.0, at=float(i), learned=101.0) for i in range(true)] + [scored(30.0, 20.0, at=50.0 + i) for i in range(odd)]}}}
+    c3 = [tray('C3', 900, weight=1000)]
+    def row(h, cfg=CFG): return fg.assess(fil(800), fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, h, cfg)), cfg)
+    for true in (8, 12, 17):
+        r, est = row(history(true, 1)), gn.estimates(history(true, 1)['S'])
+        assert est['printer']['q'] == pytest.approx(0.25) and est['trays']['C3']['floor'] is None                # the margin is there, for the measured reserve to use
+        assert (r['status'], r['raised'], r['reserve']) == ('OK', False, pytest.approx(r['need'] / 10)) and not row(history(true, 1), MEASURED)['raised']
+    r = row(history(18, 1)); assert (r['status'], r['raised']) == ('OK', False) and gn.estimates(history(18, 1)['S'])['trays']['C3']['floor'] == 0.0   # 19: the second largest
+    r = row(history(17, 2)); assert (r['status'], r['raised'], r['reserve']) == ('TIGHT', True, pytest.approx(0.25 * 820))                              # two of 19 that fell short alike do
+    own = history(19, 0); own['S']['B1'] = {'jobs': [scored(101.0, at=80.0 + i, learned=101.0) for i in range(8)] + [scored(30.0, 20.0, at=90.0)]}
+    b1 = gn.estimates(own['S'])['trays']['B1']                                                 # a tray's own nine, one of them odd: their largest sets its margin, not its floor
+    assert (b1['q'], b1['floor']) == (pytest.approx(0.25), 0.0)
+
+def test_the_floor_is_the_forecasts_own_figure_without_the_measured_reserves_minimum():
+    """The measured reserve in use is never below 5 g or 2 % of the need. That minimum is its own: it lifted a fixed reserve
+    of 2 g to 5 g, with "past prints put the figure up to 5 g out", when every past print had fallen long."""
+    long = {'S': {'C3': {'jobs': [scored(101.0, at=float(i), learned=106.0) for i in range(19)]}}}   # each forecast 5 g more than fell
+    c3, small = [tray('C3', 23.5, weight=1000)], dict(CFG, spool_reserve_pct=0)             # the user's own reserve: 10 % of the need, 2 g
+    def row(h, cfg): return fg.assess(fil(20), fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, h, cfg)), cfg)
+    assert gn.estimates(long['S'])['trays']['C3']['floor'] == pytest.approx(-5 / 120)
+    r = row(long, small)
+    assert (r['status'], r['raised'], r['reserve']) == ('OK', False, pytest.approx(r['need'] / 10)) and r['reserve'] < 5 and 'past prints' not in r['note']
+    assert gn.reserve_words('S', [r], long, small) == '' and row({}, small)['status'] == 'OK'
 
 def test_no_answer_is_looser_than_1_3_0s_until_the_reserve_is_measured():
     """Over random histories, with spools of 250 g to 3 kg, readings that tie or nearly tie in whole grams, and a print

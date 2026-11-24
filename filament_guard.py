@@ -875,15 +875,17 @@ def assess(fil, trays, cfg, times=1):
     # only the amount first entered. Either had nothing of the spool for a reserve, or 3 % of what was typed.
     full = max(1000.0 if t.get('entered') or not t.get('weight') else t['weight'] for t in group)
     reserve = max(need * cfg['margin_pct'] / 100.0, full * cfg['spool_reserve_pct'] / 100.0)
-    # Measured from the guard's own past forecasts (guard_learn), within its floor. In use ('margin': the setting on, and
-    # earned) it replaces the fixed reserve and may be smaller. Otherwise ('floor') it can only raise the fixed one:
-    # where past prints fell further short than the fixed reserve covers, the answer must not be the looser of the two.
+    # Measured from the guard's own past forecasts (guard_learn). In use ('margin': the setting on, and earned) it
+    # replaces the fixed reserve and may be smaller, within its own minimum of 5 g and 2 % of the need. Otherwise
+    # ('floor') it can only raise the fixed one: where past prints fell further short than the fixed reserve covers, the
+    # answer must not be the looser of the two. The minimum is not part of that: it lifted a fixed reserve of 2 g to
+    # 5 g, as "past prints", when every past print had fallen long.
     fixed, floors = reserve, [t['floor'] for t in group if t.get('floor') is not None]
     if group[0].get('margin') is not None or floors:
         import guard_learn
         floor_g, floor_share = guard_learn.RESERVE_FLOOR
-        measure = lambda q: max(floor_g, floor_share * need, q * (row['sliced'] + guard_learn.MARGIN_K))
-        reserve = measure(group[0]['margin']) if group[0].get('margin') is not None else max(fixed, measure(max(floors)))
+        forecast = lambda q: q * (row['sliced'] + guard_learn.MARGIN_K)
+        reserve = max(floor_g, floor_share * need, forecast(group[0]['margin'])) if group[0].get('margin') is not None else max(fixed, forecast(max(floors)))
     row['reserve'], row['measured'], row['raised'] = reserve, group[0].get('margin') is not None, group[0].get('margin') is None and reserve > fixed
     # Two spools hold it together only where the AMS goes on from one to the other by itself: the spools of one filament
     # (same_filament), both in an AMS. The sum of any others once read "AMS auto refill must be on" across an AMS tray
