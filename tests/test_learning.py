@@ -613,6 +613,22 @@ def test_a_tray_with_no_reading_at_empty_of_its_own_takes_the_printers():
     assert (est['trays']['A2']['a'], est['trays']['A2']['a_from']) == (25.0, 'printer') and est['blank']['a'] == 25.0
     assert (est['trays']['A3']['a'], est['trays']['A1']['a']) == (25.0, 25.0)                # never less than the printer's while it has few of its own
 
+def test_spools_seen_feeding_above_the_printers_reading_at_empty_do_not_end_a_trays_use_of_it():
+    """C3 ran dry twice, reading 20 and 21 g. B4 has no reading at empty of its own and takes the printer's: reading
+    105 g it is counted as 84 g. After B4 had fed three spools down to 41 to 45 g, which says nothing against 21 g, it
+    counted as a tray with a figure of its own, had none, and read 105 g again. Only a spool seen feeding at or below
+    the printer's figure speaks of it, and a tray with no exact reading of its own keeps the printer's."""
+    h = {'C3': {'dry': [empty_at(20.0, 50.0, 'X'), empty_at(21.0, 60.0, 'Y')]}, 'B4': {'seen': [{'at': 70.0 + i, 'reading': 41.0 + 2 * i, 'spool': {'id': f'B{i}'}} for i in range(3)]}}
+    b4 = gn.estimates(h)['trays']['B4']
+    assert (b4['a'], b4['a_from']) == (21.0, 'printer') and gn.corrections('S', [tray('B4', 105, weight=1000)], {'S': h})['B4']['credited'] == 84
+    h['B4']['seen'] = [{'at': 70.0 + i, 'reading': 5.0 + i, 'spool': {'id': f'B{i}'}} for i in range(12)]           # even a dozen fed far below it: without an exact reading the printer's stays
+    est = gn.estimates(h); assert (est['trays']['B4']['a'], est['trays']['B4']['a_from']) == (est['printer']['a'], 'printer') == (20.0, 'printer')   # the printer's, by all its spools: one in ten above it
+    h['B4'] = {'dry': [empty_at(10.0, 65.0, 'Z')], 'seen': [{'at': 70.0 + i, 'reading': 15.0 + 3 * i, 'spool': {'id': f'B{i}'}} for i in range(2)]}
+    b4 = gn.estimates(h)['trays']['B4']                                                          # its own run-dry at 10 g and two spools fed below 21 g: its own figure
+    assert (b4['a'], b4['a_from']) == (10.0, 'own')
+    h['B4']['seen'] = [{'at': 70.0 + i, 'reading': 41.0 + 2 * i, 'spool': {'id': f'B{i}'}} for i in range(2)]        # fed above it: one of its own is not three
+    assert gn.estimates(h)['trays']['B4']['a'] == 21.0
+
 def test_one_odd_print_is_not_a_change_and_two_that_agree_are():
     steady = [{'n': 100.0, 'fell': 100.0 + e, 'learned': 100.0} for e in (0, 1, -1, 0, 1, 0, -1, 0, 1, 0, 0, -1)]
     odd = {'n': 100.0, 'fell': 110.0, 'learned': 100.0}

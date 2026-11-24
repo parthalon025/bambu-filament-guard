@@ -42,7 +42,8 @@ records since its last change, each record weighed DISCOUNT^age, and a over all 
         ratio by shrinkage; the printer's ratio drawn to 1 by RHO_PRIOR_GRAMS. From the first sound whole print.
   pre   the loss before layer 1 beyond the profile's layer 0, a weighted mean drawn to the printer's the same way.
   a     an upper quantile of the reading at empty, Kaplan-Meier over exact and censored observations; a tray with
-        fewer than A_OWN of its own takes the printer's, but never less than its own largest exact one. Once exact
+        fewer than A_OWN of its own, with no exact one, or whose own resolve nothing, takes the printer's, but never
+        less than its own largest exact one while that is not outweighed. Once exact
         observations repeat within trays (SPREAD_DF), also the bound for one more spool from their spread: the largest
         of a few is not a 90 % bound. A spool observed exactly more than once (weighed near empty twice, weighed and
         then run dry) is one observation, its largest: its repeats show how a scale and a gauge repeat, not how spools
@@ -126,7 +127,8 @@ CHANGE_WITHIN = 5             # a change counts once it is more likely than not 
 CHANGE_PRIOR = (0.0, 1.0, 1.0, 0.03 ** 2)   # a new run's errors: mean 0, spread about 3 % of a print (Normal-Gamma)
 CHANGE_ODD = 0.05             # one print in twenty may be an odd one (a reload, a spool rubbing): with none allowed for, one odd
                               # error ends the run for good and reads as a change (found by the estimators' test)
-A_OWN = 3                     # observations of its own (exact, or seen feeding at DRY_MOST or less) before a tray's a is its own
+A_OWN = 3                     # observations of its own before a tray's a is its own: exact ones, of which it needs one, and
+                              # spools seen feeding at or below the printer's figure (and DRY_MOST)
 A_WEIGH = 0.25                # a weigh-in at a quarter of the spool's full weight or less is an observation of a: the rest of a
                               # rate error, (1 - rho) x what is left, is then a few grams at most
 WEIGH_TRAY, WEIGH_ANY = 7 * 86400, 86400   # "Weigh C3..." at most once a week per tray and once a day in all: asked often,
@@ -420,10 +422,15 @@ def estimates(printer_history):
         obs = {label: [(v, True) for v in seen[label]] + low(t) for label, t in trays.items()}
         a_p = st.km_upper([o for label in trays for o in obs[label]], ALPHA)
         spread, df = st.pooled_spread(list(seen.values()))
-        out = {}
+        # A spool seen still feeding speaks of what a tray reads at empty only at or below the printer's figure (the
+        # largest reading at empty seen, where spools feeding lower have outweighed that figure): three spools fed
+        # down to 41 to 45 g once ended a tray's use of the printer's 21 g, and it had no figure of its own.
+        out, top = {}, a_p if a_p is not None else max((v for vs in seen.values() for v in vs), default=None)
         for label, t in trays.items():
             mine = max(seen[label], default=None)
-            if len(seen[label]) + sum(1 for v, _ in low(t) if v <= DRY_MOST) >= A_OWN: a, whose = st.km_upper(obs[label], ALPHA), 'own'
+            if seen[label] and len(seen[label]) + sum(1 for v, _ in low(t) if v <= min(DRY_MOST, top)) >= A_OWN:
+                a, whose = st.km_upper(obs[label], ALPHA), 'own'
+                if a is None: a, whose = a_p, 'printer'                 # its own readings at empty are outweighed: the printer's figure stays, if it has one
             else: a, whose = max([x for x in (a_p, mine) if x is not None], default=None), 'printer' if a_p is not None and (mine is None or a_p > mine) else 'own'
             pred = st.prediction_bound(seen[label], spread, df, 1 - ALPHA) if seen[label] and df >= SPREAD_DF else None
             if pred is not None and (a is None or pred > a): a, whose = pred, 'spread'
