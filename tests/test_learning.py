@@ -123,6 +123,32 @@ def test_a_spool_that_runs_dry_is_recorded_and_one_taken_out_half_full_is_not(st
     run_job(rec, fault=low_then_left_out)                                                                  # a report without the AMS: not an empty tray
     assert 'dry' not in gn.load()['SERIAL']['C3']
 
+def test_a_record_or_a_run_dry_that_cannot_be_written_now_is_written_at_the_next_look(state, monkeypatch):
+    """Another program holds learned.json past the write's retries at the look that closes a job, or at the look that
+    confirms a run-dry. The job had been taken off the recorder before the write, and the tray marked gone before it:
+    the print's record, or the run-dry, was dropped for good."""
+    benchy(); rec, save, held = gn.Recorder('SERIAL'), gn.save, [True]
+    def busy_once(history):
+        if held.pop() if held else False: raise fg.StateBusy('learned.json could not be written: another program holds it')
+        save(history)
+    monkeypatch.setattr(gn, 'save', busy_once)
+    with pytest.raises(fg.StateBusy): run_job(rec)                                          # the look that closes it; the follower logs this and looks again
+    assert gn.load() == {} and rec.job is not None and rec.job['name'] == 'Benchy'
+    rec.look(h2d('FINISH', 10, 458.0), 500.0)
+    [job] = gn.load()['SERIAL']['C3']['jobs']
+    assert rec.job is None and job['sound'] and job['whole'] and (job['before'], job['end']) == (500, 458) and job['score']['fell'] == 42.0
+    rec, held[:] = gn.Recorder('SERIAL'), [True]
+    dry_at_7 = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], None if s['layer_num'] >= 7 else 20.0, '32'), t))
+    t = 1000.0
+    for state_, layer, g in [('PREPARE', 27, 44.0), ('RUNNING', 0, 44.0)] + [('RUNNING', n, 46.0 - 4 * n) for n in range(1, 6)] + [('RUNNING', 6, 20.0), ('RUNNING', 7, None)]:
+        t += 3; rec.look(h2d(state_, layer, g, '32'), t)
+    with pytest.raises(fg.StateBusy): rec.look(h2d('RUNNING', 7, None, '32'), t + 3)        # empty in two looks: a run-dry, and it cannot be written
+    assert 'dry' not in gn.load()['SERIAL']['C3'] and not rec.job['trays']['C3'].get('gone') and rec.job['sound']
+    rec.look(h2d('PAUSE', 7, None, '32'), t + 6)                                             # still empty at the next look: written now, once
+    rec.look(h2d('PAUSE', 7, None, '32'), t + 9)
+    [dry] = gn.load()['SERIAL']['C3']['dry']
+    assert (dry['reading'], dry['layer']) == (20.0, 7) and rec.job['trays']['C3']['gone'] and rec.job['why'] == ['C3 ran dry']
+
 def test_each_number_is_used_only_past_its_threshold():
     at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
     assert not gn.rules({})['dry']['used'] and gn.rules({'dry': [{'at': at, 'reading': 20.0}]})['dry']['value'] == 20.0         # dry: from the first

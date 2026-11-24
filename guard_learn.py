@@ -652,8 +652,10 @@ class Recorder:
             t = trays.get(label)
             if t is None:
                 if label not in empty or state not in ('RUNNING', 'PAUSE') or tr.get('gone'): continue
-                if not tr.get('empty'): tr['empty'] = layer                     # the first look that shows it empty: one more to be sure
-                else: tr['gone'] = True; self.gone(label, tr, tr['empty'], now, status)
+                if not tr.get('empty'): tr['empty'] = layer; continue           # the first look that shows it empty: one more to be sure
+                tr['gone'] = True
+                try: self.gone(label, tr, tr['empty'], now, status)
+                except OSError: tr['gone'] = False; raise                       # learned.json could not be written now: the next look records it
                 continue
             tr['empty'] = None
             g = t['grams']
@@ -735,10 +737,20 @@ class Recorder:
 
     def close(self, why, now=None):
         """Writes the job's records in one go: for every tray, the lowest reading it fed at; with a profile, its record and
-        score (forecast by the model as it stood before this job); then looks for a change in each scored tray's errors."""
-        job, self.job = self.job, None
-        now = time.time() if now is None else now
-        if why: job['sound'] = False; job['why'].append(why)
+        score (forecast by the model as it stood before this job); then looks for a change in each scored tray's errors.
+        The job leaves the recorder once that is written. When learned.json cannot be had at that moment (OSError: held
+        by another program past the write's retries), it stays, and the next look closes it again: taken off first, the
+        whole print's record was dropped for good. Any other failure would repeat at every look, so the job goes."""
+        job, now = self.job, time.time() if now is None else now
+        if why: self.unsound(why)
+        try: notes = self.write(job, now)
+        except OSError: raise
+        except Exception: self.job = None; raise
+        self.job = None
+        if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(job["why"])})'))
+
+    def write(self, job, now):
+        """close's write of a job's records; returns the trays it wrote a record for."""
         with fg.state_lock():
             history = load()
             est, scored, notes = estimates(history.get(self.serial, {})), [], []
@@ -771,7 +783,7 @@ class Recorder:
                     add(history, self.serial, label, 'changes', {'at': jobs[i].get('at', 0), 'found': now, 'job': jobs[i].get('job', '')})
                     fg.log(f'{label}: its readings changed from "{jobs[i].get("job", "")}" on: its rate, its loss before the first layer and its scores start again from there')
             save(history)
-        if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(job["why"])})'))
+        return notes
 
 
 # ---------------------------------------------------------------- the command
