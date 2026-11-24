@@ -9,7 +9,7 @@ import filament_guard as fg
 import guard_learn as gn
 import guard_ledger as gl
 import guard_stats as gs
-from helpers import CFG, MEASURED, tray, fil, kept, running, BLUE, BLUE_JOB, TAG, h2d, benchy, run_job, blue_reads
+from helpers import CFG, MEASURED, tray, fil, kept, running, BLUE, BLUE_JOB, TAG, h2d, benchy, run_job, blue_reads, weighed_before as weighed_history
 
 
 def tray_c3(status):
@@ -663,19 +663,36 @@ def test_with_learning_off_nothing_learned_is_read(state, monkeypatch):
     running(monkeypatch, blue_reads(110)); res = fg.evaluate(BLUE, dict(CFG, learn=False), 'Benchy')
     assert res['rows'][0]['status'] == 'TIGHT' and res['printer']['reserve'] is None and 'weigh' not in res and not res['rows'][0]['measured']
 
+def weighed_before(reads=110, held_less=30.0):
+    """(helpers.weighed_before as printer S's history, the row a print of 85.3 g then gets with the measured reserve on,
+    C3 reading `reads` g)."""
+    history, c3 = {'S': {'C3': weighed_history(held_less)}}, [tray('C3', reads, colour='#0A2989', weight=1000.0)]
+    return history, fg.assess(BLUE['filaments'][0], fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, history, MEASURED)), MEASURED)
+
 def test_a_weigh_in_is_asked_for_only_when_it_would_settle_the_answer(state):
+    """A weigh-in can only lower what a spool is counted with, or replace an earlier weigh-in of it. With the settings as
+    they come the reserve is the fixed one and does not move: C3 reading 110 g for a print of 85.3 g was offered a
+    weigh-in, the spool weighed at its full 110 g, and the answer stayed "tight". Offered now only where the row used
+    the measured reserve and would be enough by its own need and reserve were the spool to hold what it reads: that
+    is, where an earlier weigh-in of this spool is what keeps it short."""
     row = fg.assess(fil(85.3), fg.credit([dict(tray('C3', 110, weight=1000), spool=TAG)], {}), CFG)
-    assert row['status'] == 'TIGHT' and gn.weigh_offer('S', [row], CFG, now=1e6)['label'] == 'C3'   # 25 g to spare: enough unless the reading runs high
-    for quiet in (dict(CFG, ok_seconds=0), dict(CFG, learn=False)): assert gn.weigh_offer('S', [row], quiet, now=1e6) is None
-    hopeless = fg.assess(fil(105.0), fg.credit([dict(tray('C3', 108, weight=1000), spool=TAG)], {}), CFG)
-    assert hopeless['status'] == 'TIGHT' and gn.weigh_offer('S', [hopeless], CFG, now=1e6) is None   # 3 g to spare even if the reading is true
-    entered = fg.assess(fil(85.3), fg.credit([dict(tray('C3', 110, weight=1000), entered=1.0)], {}), CFG)
-    assert gn.weigh_offer('S', [entered], CFG, now=1e6) is None                                         # an amount entered by hand: nothing to weigh against
+    assert row['status'] == 'TIGHT' and not row['measured'] and gn.weigh_offer('S', [row], CFG, now=1e6) is None and gn.weigh_offer('S', [row], MEASURED, now=1e6) is None
+    history, row = weighed_before(); gn.save(history)
+    assert (row['status'], row['measured'], row['reserve'], row['best']) == ('SHORT', True, 5.0, 80.0)      # counted as 80 g by the weigh-in, where its reading less 4 g would do
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6)['label'] == 'C3' and gn.weigh_offer('S', [row], CFG, now=1e6)['label'] == 'C3'   # the row's own reserve decides, whatever the setting says now
+    for quiet in (dict(MEASURED, ok_seconds=0), dict(MEASURED, learn=False)): assert gn.weigh_offer('S', [row], quiet, now=1e6) is None
+    history, at_empty = weighed_before(reads=92, held_less=0); gn.save(history)               # short by what the tray reads at empty: no weight on a scale lifts that
+    assert (at_empty['status'], at_empty['measured']) == ('TIGHT', True) and at_empty['best'] < 92 and gn.weigh_offer('S', [at_empty], MEASURED, now=1e6) is None
+    history, hopeless = weighed_before(reads=88); gn.save(history)                             # short even if it holds what it reads
+    assert hopeless['status'] == 'SHORT' and gn.weigh_offer('S', [hopeless], MEASURED, now=1e6) is None
+    history, row = weighed_before(); gn.save(history)
+    entered = dict(row, trays=[dict(row['trays'][0], entered=1.0)])
+    assert gn.weigh_offer('S', [entered], MEASURED, now=1e6) is None                            # an amount entered by hand: nothing to weigh against
     gn.asked('S', 'C3', now=1e6)
-    other = fg.assess(fil(85.3), fg.credit([dict(tray('B1', 110, weight=1000))], {}), CFG)
-    assert gn.weigh_offer('S', [other], CFG, now=1e6 + 3600) is None                                    # once a day in all
-    assert gn.weigh_offer('S', [row], CFG, now=1e6 + 2 * 86400) is None and gn.weigh_offer('S', [other], CFG, now=1e6 + 2 * 86400)['label'] == 'B1'   # once a week a tray
-    assert gn.weigh_offer('S', [row], CFG, now=1e6 + 8 * 86400)['label'] == 'C3'
+    other = dict(row, trays=[dict(row['trays'][0], label='B1')]); h = gn.load(); h['S']['B1'] = h['S']['C3']; gn.save(h)
+    assert gn.weigh_offer('S', [other], MEASURED, now=1e6 + 3600) is None                       # once a day in all
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 2 * 86400) is None and gn.weigh_offer('S', [other], MEASURED, now=1e6 + 2 * 86400)['label'] == 'B1'   # once a week a tray
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 8 * 86400)['label'] == 'C3'
 
 def test_a_weighed_spool_is_counted_with_no_more_than_it_held(state):
     spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}
@@ -760,13 +777,15 @@ def test_learning_that_fails_costs_no_check_and_the_answer_says_so(state, monkey
 def test_no_weigh_in_is_offered_while_a_job_is_on_the_printer(state, monkeypatch):
     """Its readings are moving: the review weighed a spool after the running print had taken 60 g of it, against the
     reading the card had shown before."""
+    history, row = weighed_before(); gn.save({'SERIAL': history['S']})
     for busy in fg.BUSY:
-        running(monkeypatch, dict(blue_reads(110), gcode_state=busy)); res = fg.evaluate(BLUE, CFG, 'Benchy')
-        assert res['rows'][0]['status'] == 'TIGHT' and 'weigh' not in res
+        running(monkeypatch, dict(blue_reads(110), gcode_state=busy)); res = fg.evaluate(BLUE, MEASURED, 'Benchy')
+        assert res['rows'][0]['status'] in ('SHORT', 'UNKNOWN') and 'weigh' not in res
     for at_rest in ('IDLE', 'FINISH', 'FAILED'):
-        running(monkeypatch, dict(blue_reads(110), gcode_state=at_rest)); assert fg.evaluate(BLUE, CFG, 'Benchy')['weigh']['label'] == 'C3'
-    row = fg.assess(fil(85.3), fg.credit([dict(tray('C3', 110, weight=1000), spool=TAG)], {}), CFG)
-    assert gn.weigh_offer('S', [row], CFG, now=1e6, busy=True) is None and gn.weigh_offer('S', [row], CFG, now=1e6)['label'] == 'C3'
+        running(monkeypatch, dict(blue_reads(110), gcode_state=at_rest)); assert fg.evaluate(BLUE, MEASURED, 'Benchy')['weigh']['label'] == 'C3'
+        assert 'weigh' not in fg.evaluate(BLUE, CFG, 'Benchy')                                 # as the settings come: none, at rest or not
+    gn.save(history)
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6, busy=True) is None and gn.weigh_offer('S', [row], MEASURED, now=1e6)['label'] == 'C3'
 
 def test_a_mistaken_weigh_in_can_be_taken_back_and_the_rest_stays(state, monkeypatch, capsys):
     """A wrong weight for a spool near empty is a reading at empty for good, and lowers every tray on the printer:

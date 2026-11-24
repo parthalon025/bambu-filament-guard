@@ -491,6 +491,21 @@ def bias(t, tray):
     if not mine or mine[-1]['reading'] - mine[-1]['weight'] <= 0: return None
     return mine[-1]['reading'] - mine[-1]['weight'], mine[-1]['at']
 
+def counted(t, tr, weighed=True):
+    """(what the model counts a tray with, why): the smallest of its reading, its reading less a, what the latest
+    weigh-in of the spool in it leaves (weighed: left out to ask what another weigh-in could at best give), and what a
+    gauge that counts too little leaves at empty; never below 0. t: the tray as estimates has it; tr: as the printer
+    reports it."""
+    g, w = tr['grams'], tr.get('weight')
+    options = [(g, '')]
+    if t['a'] is not None and t['a'] > 0: options.append((g - t['a'], a_words(t)))
+    b = bias(t, tr) if weighed else None
+    if b: options.append((g - b[0], f'weighed on {day(b[1])}, its spool held {b[0]:.0f} g less than it read'))
+    if t['rho'] is not None and RATE_FLOOR <= t['rho'] < RATE_NOISE and w:   # what a gauge that counts too little leaves at empty: a floor
+        options.append((w - (w - g) / t['rho'], f"its reading falls {t['rho']:.2f} g per gram it gives, so it reads more than the spool holds"))   # under a, whatever the reference check says of the need
+    credited, evidence = min(options, key=lambda o: o[0])
+    return max(0.0, credited), evidence
+
 def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
     """{tray label: {'credited', 'evidence', 'pre', 'pre_note', 'rho', 'rho_note', 'margin', 'margin_note', 'floor',
     'floor_note'}} for the trays the printer measures (not an amount entered by hand): what a check counts each with
@@ -514,15 +529,8 @@ def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
             if fix: out[label] = fix
             continue
         t = est['trays'].get(label) or est['blank']
-        options = [(g, '')]
-        if t['a'] is not None and t['a'] > 0: options.append((g - t['a'], a_words(t)))
-        b = bias(t, tr)
-        if b: options.append((g - b[0], f'weighed on {day(b[1])}, its spool held {b[0]:.0f} g less than it read'))
-        if t['rho'] is not None and RATE_FLOOR <= t['rho'] < RATE_NOISE and w:   # what a gauge that counts too little leaves at empty: a floor
-            options.append((w - (w - g) / t['rho'], f"its reading falls {t['rho']:.2f} g per gram it gives, so it reads more than the spool holds"))   # under a, whatever the reference check says of the need
         rho = None if t['aside'] else t['rho']
-        credited, evidence = min(options, key=lambda o: o[0])
-        credited = max(0.0, credited)
+        credited, evidence = counted(t, tr)
         pre = 0.0 if t['aside'] else (t['pre'] or 0.0)
         pre_note = f"loses about {tenths(pre)} g before the first layer ({len(t['lost'])} of its prints, drawn to the printer's)"
         loose = measured(est, t, on)
@@ -581,22 +589,27 @@ def weigh(serial, label, reading, grams, spool, now=None):
     keep(serial, label, 'weighs', {'at': now, 'reading': reading, 'weight': float(grams), 'spool': spool})
     fg.log(f'{label}: weighed, {grams:.0f} g on a spool that read {reading:.0f} g')
 
-def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False):
-    """The tray whose weighing would settle a check, or None: a row the check finds short of enough (tight, two spools,
-    not enough) that would be enough at the hopeful end of what is known (its reading taken as true, the sliced need,
-    the reserve's floor), on a spool the printer measures; at most once a week per tray and once a day in all, never
-    for a quiet guard (no one-line cards) or with learning off, and never while a job is on the printer (busy): its
-    readings are moving, and a spool weighed then is set against a reading it no longer has."""
+def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False, history=None):
+    """The tray whose weighing can settle a check, or None: a row the check finds short of enough (tight, two spools,
+    not enough) that would be enough, by its own need and its own reserve, were its fullest spool to hold what it
+    reads. A weigh-in only ever counts a spool lower, or takes the place of an earlier weigh-in of it; it lifts neither
+    what the tray reads at empty nor a fixed reserve. So only a row that used the measured reserve is offered one
+    (r['measured']: with the settings as they come, none is), and only where an earlier weigh-in of that spool is what
+    keeps it short: the hopeful figure is what the model counts the tray with, that weigh-in left out (counted). On a
+    spool the printer measures; at most once a week per tray and once a day in all, never for a quiet guard (no
+    one-line cards) or with learning off, and never while a job is on the printer (busy): its readings are moving, and
+    a spool weighed then is set against a reading it no longer has."""
     if not cfg.get('learn') or not cfg.get('ok_seconds') or busy: return None
-    now = time.time() if now is None else now
+    now, est = time.time() if now is None else now, None
     asked = ((state if state is not None else fg.load_state()).get('weigh_asked') or {}).get(serial, {})
     if now - asked.get('', 0) < WEIGH_ANY: return None
     for r in rows:
-        if r['status'] not in ('TIGHT', 'SPLIT', 'SHORT') or not r['trays']: continue
+        if r['status'] not in ('TIGHT', 'SPLIT', 'SHORT') or not r['trays'] or not r.get('measured'): continue
         t = r['trays'][0]
         if t.get('entered') or t.get('reading') is None or now - asked.get(t['label'], 0) < WEIGH_TRAY: continue
-        hopeful = t['reading'] - (t.get('reserved') or 0.0)
-        if hopeful >= r['sliced'] + max(RESERVE_FLOOR[0], RESERVE_FLOOR[1] * r['sliced']): return t
+        est = est or estimates((load() if history is None else history).get(serial, {}))
+        hopeful = counted(est['trays'].get(t['label']) or est['blank'], dict(t, grams=t['reading']), weighed=False)[0] - (t.get('reserved') or 0.0)
+        if hopeful >= r['need'] + r['reserve']: return t
     return None
 
 def asked(serial, label, now=None):

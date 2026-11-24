@@ -8,7 +8,7 @@ import pytest
 
 import filament_guard as fg
 import guard_learn as gn
-from helpers import CFG, MEASURED, gcode, sliced, e, kept, running, BLUE, benchy, run_job, blue_reads
+from helpers import weighed_before, CFG, MEASURED, gcode, sliced, e, kept, running, BLUE, benchy, run_job, blue_reads
 
 
 class Card:
@@ -263,17 +263,19 @@ def test_a_closed_warning_does_not_hold_back_the_next_answer(state):
 def test_the_card_offers_a_weigh_in_records_it_and_checks_again(state, monkeypatch):
     running(monkeypatch, blue_reads(110))
     res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['rows'][0]['status'] == 'TIGHT' and res['weigh']['label'] == 'C3' and res['weigh']['reading'] == 110
+    assert res['rows'][0]['status'] == 'TIGHT' and 'weigh' not in res                       # as the settings come no weigh-in can settle it: the fixed reserve does not move
     assert res['printer']['reserve'] is None                                                # the measured reserve is off: the card has nothing to say of the reserve
     assert fg.evaluate(BLUE, MEASURED, 'Benchy')['printer']['reserve'] == 'the reserve is the fixed one; to be measured it still needs 9 more scored prints and readings at empty of 3 spools in one tray, or of 2 in each of two'
+    gn.save({'SERIAL': {'C3': weighed_before()}}); res = fg.evaluate(BLUE, MEASURED, 'Benchy')   # the measured reserve in use, and the spool in C3 counted 30 g lower by an earlier weigh-in
+    assert res['rows'][0]['status'] == 'SHORT' and res['weigh']['label'] == 'C3' and res['weigh']['reading'] == 110
     guard, again = guard_with(), []
     monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title']))
     guard.act('asked', res, res['weigh'])
-    assert fg.load_state()['weigh_asked']['SERIAL']['C3'] == pytest.approx(time.time(), abs=60) and 'weigh' not in fg.evaluate(BLUE, CFG, 'Benchy')
+    assert fg.load_state()['weigh_asked']['SERIAL']['C3'] == pytest.approx(time.time(), abs=60) and 'weigh' not in fg.evaluate(BLUE, MEASURED, 'Benchy')
     guard.act('weigh', res, (res['weigh'], 92.0))
-    [w] = gn.load()['SERIAL']['C3']['weighs']
+    w = gn.load()['SERIAL']['C3']['weighs'][-1]
     assert (w['reading'], w['weight'], w['spool']['type'], w['spool']['colour']) == (110, 92.0, 'PLA', '#0A2989') and again == ['Benchy']
-    assert fg.evaluate(BLUE, CFG, 'Benchy')['rows'][0]['trays'][0]['grams'] == 92.0            # weighed near empty: 18 g the tray reads at empty, and the spool's own
+    assert 80 < fg.evaluate(BLUE, MEASURED, 'Benchy')['rows'][0]['trays'][0]['grams'] <= 92.0   # counted by the new weigh-in, with no more than it held; the 30 g of the earlier one no longer
 
 @pytest.mark.windows
 def test_the_empty_spool_typed_is_what_the_next_amount_window_starts_with(state):
@@ -342,8 +344,8 @@ def test_the_card_is_on_the_screen_before_its_weigh_in_offer_is_noted(state, mon
     """The card is made unseen and shown by its last step. The note that a weigh-in was offered writes the state file,
     which can be held elsewhere for seconds and then fail: made before that last step, it left a warning that never
     showed. It comes after it, and a note that fails is logged, not raised into the card."""
-    running(monkeypatch, blue_reads(110)); res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['worst'] == 'TIGHT' and res['weigh']['label'] == 'C3'
+    running(monkeypatch, blue_reads(110)); gn.save({'SERIAL': {'C3': weighed_before()}}); res = fg.evaluate(BLUE, MEASURED, 'Benchy')
+    assert res['worst'] == 'SHORT' and res['weigh']['label'] == 'C3'
     labels, buttons, order = card_shown(monkeypatch, res)
     assert buttons[-1] == 'Weigh C3…' and order == ['placed', ('asked', res['weigh'])]
     assert card_shown(monkeypatch, res, brief=8)[2] == ['placed']                             # the one line has no such button: nothing was offered
@@ -353,7 +355,7 @@ def test_the_card_is_on_the_screen_before_its_weigh_in_offer_is_noted(state, mon
         guard.act('asked', res, res['weigh'])                                                  # does not raise
     log = (state / 'guard.log').read_text()
     assert 'C3: that a weigh-in was offered could not be noted (StateBusy: the state folder was held elsewhere for more than 10 s): it may be offered again' in log and 'could not be noted (PermissionError' in log
-    assert 'weigh_asked' not in fg.load_state() and fg.evaluate(BLUE, CFG, 'Benchy')['weigh']['label'] == 'C3'   # not noted: offered again
+    assert 'weigh_asked' not in fg.load_state() and fg.evaluate(BLUE, MEASURED, 'Benchy')['weigh']['label'] == 'C3'   # not noted: offered again
 
 
 @pytest.mark.windows
