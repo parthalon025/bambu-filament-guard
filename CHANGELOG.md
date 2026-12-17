@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Not ready
+
+- 1.5.0 is not ready to be released. A print that is running can still be counted by too small a slice of its project, which can end in "enough" for a print that will run out; and the corrections to entered amounts, the watcher, learning and job matching from the last review are not merged yet, nor has the final review run, which must also read what is listed below. The release workflow publishes nothing while an entry stands under this heading; this one is removed when they are done.
+
 ### Added
 
 - The full card has tabs: Check (today's table, with a "Use" column of the trays to pick), Before you print, Spools and Insights, each with a count or the colour of its worst level, and remembers the last one used. Buttons: "Apply recommended" (re-checks the plate, puts the recommended trays into an open "Send print job" or shows them, and notes that the advice was taken; it never presses Send), "Copy" (the answer, or the restock list on Insights) and "Check all plates".
