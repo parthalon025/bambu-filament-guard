@@ -8,10 +8,11 @@ empty after it was seen holding that filament: at a check (apply), and at the fo
 Counting down errs to the low side, because a figure that is too low warns early and one that is too high loses a
 print:
   - a print is counted in full when it starts to run, also when it is later cancelled;
-  - what a print needs beyond the amount of its tray comes off the other loaded spools of the same filament, the
-    fullest first (take_off): with AMS auto refill the print goes on from one of them. An entered spool's part comes
-    off its entry. When the tray's own amount is not known, how much that is cannot be told, and the entries of that
-    filament are out of date;
+  - what a print needs beyond the amount of its tray comes off the spools AMS auto refill goes on with (take_off): the
+    others of the tray's backup group, in the order the printer lists them, where it reports its groups; else the
+    other loaded spools of the same filament, the fullest first; none while auto refill is off. An entered spool's
+    part comes off its entry. When the tray's own amount is not known, how much that is cannot be told, and the
+    entries of that filament are out of date;
   - an amount entered while a print runs (or after it was counted) has what that print still needs of it taken off at
     the next look at the printer (catch_up): the amount weighed is what the spool held then, and the print goes on.
     Of a print whose slice has no per-layer profile all it needs comes off; a print the guard cannot count at all makes
@@ -57,6 +58,9 @@ LOOKED = 1800                                              # seconds a printer a
 PRINTING = 2 * 3600                                        # seconds a printer last seen printing is still followed for learning: while it
                                                            # answers, every look renews it; past this, a printer gone offline mid-print
                                                            # (or whose access code changed) is no longer tried every minute for ever
+SENDS_KEPT = 10                                            # "Send print job"s kept in the state file ('sent'), each with the plates that could go
+SAME_GRAMS = 0.05                                          # grams: a plate offered at a send and a slice kept need the same when each filament's
+                                                           # grams agree this far (both are the G-code header's, given to the hundredth)
 
 
 def identity(tray):
@@ -157,25 +161,12 @@ def taken_off(status, state, serial):
     return status.get('gcode_state') in RUN and not state.get('ended', {}).get(serial)
 
 def mapped_labels(status):
-    """The tray of each filament of the job the printer shows: its label, '' for a filament that is not used, None for
-    a tray that cannot be named. None in all when the printer reports no mapping. A tray is numbered AMS id * 256 +
-    tray: 514 = AMS C, tray 3 = "C3" (read on the H2D, firmware 01.04). External spools: 254 and 255, alone or as the
-    AMS id; that numbering has not been seen on a print."""
+    """The tray of each filament of the job the printer shows: its label, '' for a filament that is not used (65535),
+    None for a tray that cannot be named (fg.pos_label reads the numbers). None in all when the printer reports no
+    mapping."""
     mapping = status.get('mapping')
     if not isinstance(mapping, list) or not mapping: return None
-    external = status.get('vir_slot') or ([status['vt_tray']] if isinstance(status.get('vt_tray'), dict) else [])
-    ext = {str(t.get('id')): ('Ext' if i == 0 else f'Ext{i + 1}') for i, t in enumerate(external)}
-    out = []
-    for code in mapping:
-        if not isinstance(code, int): out.append(None); continue
-        ams, tray = code >> 8, code & 0xFF
-        if code in (65535, -1): out.append('')
-        elif code in (254, 255): out.append(ext.get(str(code)))
-        elif ams in (254, 255): out.append(ext.get(str(ams)))
-        elif ams >= 128: out.append(f'HT-{chr(65 + ams - 128)}')
-        elif ams < 26 and tray < 4: out.append(f'{chr(65 + ams)}{tray + 1}')
-        else: out.append(None)
-    return out
+    return ['' if code in (65535, -1) else fg.pos_label(code, status) for code in mapping]
 
 def drawn_on(status):
     """The trays the job the printer shows may draw on: the ones its tray mapping names; every loaded tray when the
@@ -185,44 +176,115 @@ def drawn_on(status):
     return loaded if labels is None or None in labels or not {l for l in labels if l} <= loaded else {l for l in labels if l}
 
 def job_plate(status):
-    """The plate number of the job the printer shows, from the file it prints ("/data/Metadata/plate_2.gcode" on the
-    H2D), or None when the printer does not say (an A1 mini printing from its SD card reports '')."""
+    """The plate number of the job the printer shows, from the file it prints ("/data/Metadata/plate_1.gcode" on the
+    H2D), or None when the printer does not say (an A1 mini printing from its SD card reports ''). It is the plate's
+    number in its project, which the guard does not know of a slice (fits): it is said in the log, not matched."""
     m = re.search(r'plate_(\d+)\.gcode$', str(status.get('gcode_file') or ''))
     return int(m.group(1)) if m else None
 
-def fits(s, name, layers, plate=None):
-    """Could a job of this name, layer count and plate (None: the printer does not say) have been made from slice s?
-    Bambu Studio names a job "<project>" or "<project>_<plate name>"."""
+def takes(s, labels):
+    """Can a tray mapping (labels, as mapped_labels gives them; None: the printer reports none) be one of slice s's
+    filaments: an entry for each filament the slice uses, or an entry for each filament of the project with the slice's
+    slots the ones in use ('' for a filament that is not used)."""
+    if labels is None: return True
+    fils = s.get('filaments') or []
+    if len(labels) == len(fils) and '' not in labels: return True
+    return {n + 1 for n, label in enumerate(labels) if label != ''} == {f['slot'] for f in fils}
+
+def fits(s, name, layers, labels=None):
+    """Could a job of this name, layer count and tray mapping (labels: see takes) have been made from slice s? Bambu
+    Studio names a job "<project>", "<project>_<plate name>", or "<project>_plate_2" for a plate without a name. The
+    plate the printer names (job_plate) is not asked: s['plate'] is the number of Bambu Studio's temporary file
+    (fg.plate_number), which counts every plate that copy of Bambu Studio has sliced since it started, of any project.
+    On 2026-12-16 the plate of a five-plate project named after its plate 1 printed as plate_1, and the guard kept the project's
+    slices as plates 2 and 3: up to then the job matched neither."""
     if not (name == s['title'] or name.startswith(s['title'] + '_')): return False
     if layers and s.get('layers') and int(layers) != int(s['layers']): return False
-    return plate is None or s.get('plate') == plate
+    return takes(s, labels)
 
-def match_slice(name, layers, slices, plate=None):
-    """The slice a job was made from: the newest that fits it (fits: the job's layer count; its plate, when that is
-    known) among the slices of the project it is named after. That project is the one whose title is the job's name;
-    failing that, the one with the longest title that, followed by "_", starts it: by the newest title that starts
-    it, a job "Bracket_v2" would be counted by a newer slice of the project "Bracket". When no slice of that project
-    fits, the job is not matched to another project's: None, and it is not counted. Two plates of one project with the same layer count are
-    told apart only by the plate."""
+def alike(a, b):
+    """Do two slices (or a slice and a plate offered at "Send print job") need the same: as many layers, and each
+    filament, by slot, its grams within SAME_GRAMS?"""
+    fa, fb = a.get('filaments') or [], b.get('filaments') or []
+    same = lambda x, y: x == y or (x is not None and y is not None and abs(x - y) <= SAME_GRAMS)
+    return a.get('layers') == b.get('layers') and len(fa) == len(fb) and all(f['slot'] == g['slot'] and same(f['grams'], g['grams']) for f, g in zip(fa, fb))
+
+def offered(s, sends):
+    """When slice s, as it was sliced, was last offered at "Send print job" (sends: the state file's 'sent'): a plate of
+    its project that needs the same (alike). None when it never was."""
+    return max((x['at'] for x in sends or [] for p in x['plates'] if p['title'] == s['title'] and alike(p, s)), default=None)
+
+def note_send(plates, now=None):
+    """Keeps the plates that can go at a "Send print job" (plates: [(project title, the guard's plate number, the plate as
+    fg.parse_plate gives it)]): every plate the sending Bambu Studio has sliced, since which of them is sent cannot be
+    read. The slices kept that one of them is (offered) are marked 'sent' with the time, and fg.remember_slice marks a
+    slice remembered after the send: Bambu Studio opens the dialog as soon as it has sliced, before the guard has the
+    slice's profile. A plate sliced again after it was sent needs another amount, and is not marked."""
+    now = time.time() if now is None else now
+    send = {'at': now, 'plates': [{'title': title, 'plate': no, 'layers': plate.get('layers'),
+                                   'filaments': [{'slot': f['slot'], 'grams': f['grams']} for f in plate['filaments']]} for title, no, plate in plates]}
+    def change(state):
+        state['sent'] = (state.get('sent', []) + [send])[-SENDS_KEPT:]
+        for s in state.get('slices', []):
+            if offered(s, [send]): s['sent'] = now
+    fg.update_state(change)
+
+def project_slices(name, slices):
+    """The slices of the project a job of this name is named after: the project whose title is the job's name; failing
+    that, the one with the longest title that, followed by "_", starts it. By the newest title that starts it, a job
+    "Bracket_v2" would be counted by a newer slice of the project "Bracket"."""
     titles = {s['title'] for s in slices if name == s['title'] or name.startswith(s['title'] + '_')}
     title = name if name in titles else max(titles, key=len, default=None)
-    return next((s for s in slices if s['title'] == title and fits(s, name, layers, plate)), None)
+    return [s for s in slices if s['title'] == title]
+
+def candidates(name, layers, slices, labels=None):
+    """The slices a job may have been made from, newest first: those of the project it is named after (project_slices)
+    that fit it (fits), and of those, when "Send print job" offered any, the ones offered at the latest such send. A job
+    is not matched to another project's slice: nothing of that project fits, nothing does."""
+    fit = [s for s in project_slices(name, slices) if fits(s, name, layers, labels)]
+    last = max((s['sent'] for s in fit if s.get('sent')), default=None)
+    return [s for s in fit if s.get('sent') == last] if last else fit
+
+def match_slice(name, layers, slices, labels=None):
+    """The slice a job was made from: the newest of its candidates when they all need the same (alike) or are all slices
+    of one plate, else None. None also when nothing fits it: not sliced on this computer while the guard watched, and
+    not counted. Two plates that fit alike and need differently (two plates of one project with the same layers) are
+    told apart only by a send that offered one and not the other. Until then which of them the printer runs is not
+    guessed: owed() and draws() count the one that needs most (versions), and learning records none
+    (guard_learn.Recorder). A plate sliced again to need differently is matched to its newest slice as before:
+    owed() and draws() count the one of its slices that needs most, and learning keeps its record as not sound."""
+    c = candidates(name, layers, slices, labels)
+    one_plate = len({(s['title'], s.get('plate')) for s in c}) == 1
+    return c[0] if c and (one_plate or all(alike(s, c[0]) for s in c)) else None
 
 def versions(status, slices):
-    """The slices the job the printer shows may have been made from: the newest that fits it (match_slice) and the
-    earlier slices of the same plate that fit it too, which fg.remember_slice keeps: with the newest alone, a plate
-    sliced again while it prints (fewer copies for the next run) has the running job counted by the new slice, 91 g
-    where it needs 205 g. Which of them the printer runs cannot be read, so owed() and draws() take the largest need
-    among them."""
-    name, layers, plate = status.get('subtask_name') or '', status.get('total_layer_num'), job_plate(status)
-    s = match_slice(name, layers, slices, plate)
-    return [x for x in slices if (x['title'], x.get('plate')) == (s['title'], s.get('plate')) and fits(x, name, layers, plate)] if s else []
+    """The slices the job the printer shows may have been made from: its candidates, and the earlier slices of their
+    plates that fit it too, which fg.remember_slice keeps: with the newest alone, a plate sliced again while it prints
+    (fewer copies for the next run) has the running job counted by the new slice, 91 g where it needs 205 g. Which of
+    them the printer runs cannot be read, so owed() and draws() take the largest need among them."""
+    name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
+    plates = {(s['title'], s.get('plate')) for s in candidates(name, layers, slices, labels)}
+    return [x for x in slices if (x['title'], x.get('plate')) in plates and fits(x, name, layers, labels)]
+
+def unmatched(status, slices):
+    """Why the job the printer shows is matched to no slice (match_slice), in one line for the log; '' when it is."""
+    name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
+    if match_slice(name, layers, slices, labels): return ''
+    told = lambda some: '; '.join(f"plate {s.get('plate')}, {s.get('layers')} layers, " + ' + '.join('?' if f['grams'] is None else f"{f['grams']:.0f} g" for f in s.get('filaments') or [])
+                                  for s in some[:6]) + ('; ...' if len(some) > 6 else '')
+    plate, used = job_plate(status), None if labels is None else sum(1 for label in labels if label != '')
+    job = f'job "{name}" (' + ', '.join(x for x in (f'plate {plate}' if plate else '', f'{layers} layers' if layers else '',
+                                                     '' if used is None else f"{used} filament{'s' if used != 1 else ''}") if x) + ') is matched to no slice: '
+    own, c = project_slices(name, slices), candidates(name, layers, slices, labels)
+    if not own: return job + 'no project of that name was sliced on this computer while the guard watched'
+    if not c: return job + f'none of the slices of "{own[0]["title"]}" fits it: ' + told(own)
+    return job + 'it fits these alike, ' + ('offered together at the last "Send print job"' if c[0].get('sent') else 'and no "Send print job" told them apart') + ': ' + told(c)
 
 def note_job(serial, status, state=None):
-    """Keeps in the state file the job the printer has on it (name, layers, plate), or that it has none:
-    fg.remember_slice does not let go of a slice such a job may be printed from. A state file that cannot be written
-    now leaves the note as it was."""
-    job = {'name': status.get('subtask_name') or '', 'layers': status.get('total_layer_num'), 'plate': job_plate(status)} if status.get('gcode_state') in fg.BUSY else None
+    """Keeps in the state file the job the printer has on it (name, layers), or that it has none: fg.remember_slice
+    does not let go of a slice such a job may be printed from. A state file that cannot be written now leaves the note
+    as it was."""
+    job = {'name': status.get('subtask_name') or '', 'layers': status.get('total_layer_num')} if status.get('gcode_state') in fg.BUSY else None
     try:
         if (fg.load_state() if state is None else state).get('on', {}).get(serial) != job:
             fg.update_state(lambda st: st.setdefault('on', {}).__setitem__(serial, job) if job else st.get('on', {}).pop(serial, None))
@@ -236,8 +298,8 @@ def paired(status, slices, all_labels):
     if labels is None and len(all_labels) != 1: return None, [], set(all_labels)   # no mapping and several trays: any of them may be in use
     if labels is not None and None in labels: return None, [], set(all_labels)     # a tray that cannot be named: none is certain
     used = set(all_labels) if labels is None else {l for l in labels if l}
-    s = match_slice(status.get('subtask_name') or '', status.get('total_layer_num'), slices, job_plate(status))
-    if not s: return None, [], used                                                # not sliced on this computer: the trays are known, the grams are not
+    s = match_slice(status.get('subtask_name') or '', status.get('total_layer_num'), slices, labels)
+    if not s: return None, [], used                                                # not sliced on this computer, or which slice cannot be told: the trays are known, the grams are not
     fils = s['filaments']
     if labels is None: pairs = [(all_labels[0], f) for f in fils]
     elif all(labels) and len(labels) == len(fils): pairs = list(zip(labels, fils))                     # one entry per filament in use
@@ -248,9 +310,14 @@ def paired(status, slices, all_labels):
 def filaments_of(status, slices):
     """{tray label: what the slice says of the filament the job the printer shows draws from that tray}, in a tray's
     shape for fg.same_filament: for a tray that is no longer loaded, it tells which spools the print may have gone on
-    from. A slice kept by a guard before 1.5.0 does not say, and its trays are not in it."""
-    _, pairs, _ = paired(status, slices, [t['label'] for t in fg.trays_of(status)[0]])
-    return {label: {'label': label, 'type': f['type'], 'colour': f['colour'], 'fid': f.get('fid') or '', 'nozzle': f.get('nozzle')} for label, f in pairs if f.get('type') and f.get('colour')}
+    from. A slice kept by a guard before 1.5.0 does not say, and its trays are not in it. Of a job that may be printed
+    from more than one slice (versions), a tray is in it where they all say the same of its filament."""
+    out, labels = None, [t['label'] for t in fg.trays_of(status)[0]]
+    for v in versions(status, slices):
+        _, pairs, _ = paired(status, [v], labels)
+        one = {label: {'label': label, 'type': f['type'], 'colour': f['colour'], 'fid': f.get('fid') or '', 'nozzle': f.get('nozzle')} for label, f in pairs if f.get('type') and f.get('colour')}
+        out = one if out is None else {label: x for label, x in out.items() if one.get(label) == x}
+    return out or {}
 
 def draws(status, slices, all_labels):
     """({tray label: grams} the job the printer shows draws, the trays whose draw cannot be told). Of a plate kept in
@@ -291,16 +358,18 @@ def owed(status, slices):
         out.update({label: max(g, out.get(label, 0.0)) for label, g in one.items()})
     return out, True
 
-def take_off(book, trays, need, now, fils=None):
+def take_off(book, trays, need, now, fils=None, groups=None):
     """Takes what a job needs of each tray (need: {label: grams}) off the entries counted in this step (now: their
-    labels), and what it needs beyond a tray's amount off the other loaded spools of the same filament
-    (fg.same_filament), the fullest first: with AMS auto refill the print goes on from one of them, and fg.credit takes
-    it off them the same way while the job prepares. An entered spool's part comes off its entry; that of a spool the
+    labels), and what it needs beyond a tray's amount off the spools AMS auto refill goes on with (fg.same_filament;
+    groups: fg.backup_groups): the others of the tray's backup group in the printer's order, where it reports them;
+    else the other loaded spools of the same filament, the fullest first; none while auto refill is off. fg.credit
+    takes it off them the same way while the job prepares. An entered spool's part comes off its entry; that of a spool the
     printer measures is left to its reading. A tray's amount is its entry's grams, or the reading of a tray the
     printer measures (trays: fg.trays_of). Where it is not known (no tag and no entry, or an entry out of date), what
     goes beyond it cannot be told, and the entered spools of its filament become out of date. So they do for a tray
     that is no longer loaded: the print has gone on from another spool; of its filament as the slice names it (fils:
-    filaments_of), or, when the slice does not, any spool.
+    filaments_of), or, when the slice does not, any spool. (A tray that is gone is in no group the printer reports now:
+    its spools are told by its filament, whatever groups says.)
     The same where what the job draws on a tray cannot be told (need None: a job the guard cannot count, a filament
     without a weight): the entered spools of that tray's filament may be what it goes on from.
     Kept with the entries while the job runs, for fg.credit: 'over', what the job needs beyond an entry that no entered
@@ -311,8 +380,8 @@ def take_off(book, trays, need, now, fils=None):
     by, took, doubt = {t['label']: t for t in trays}, [], []
     for label, n in need.items():
         t, e = by.get(label), book.get(label)
-        own, who = e if e and not e.get('stale') else None, t or (fils or {}).get(label)
-        mates = [o['label'] for o in trays if o['label'] in now and o['label'] != label and not book[o['label']].get('stale') and (fg.same_filament(who, o) if who else not own)]
+        own, who, pairs = e if e and not e.get('stale') else None, t or (fils or {}).get(label), groups if t else None
+        mates = [o['label'] for o in trays if o['label'] in now and o['label'] != label and not book[o['label']].get('stale') and (fg.same_filament(who, o, pairs) if who else not own)]
         if n is None:
             for l in mates: lapse(book[l], f'a print the guard could not count drew on {label} and may have gone on from it'); doubt.append((l, f'what it draws on {label} cannot be told'))
             continue
@@ -323,8 +392,8 @@ def take_off(book, trays, need, now, fils=None):
             for l in mates: lapse(book[l], f'a print on {label}, whose amount is not known, may have gone on from it'); doubt.append((l, f"{label}'s amount is not known"))
             continue
         have = {o['label']: book[o['label']]['grams'] if o['label'] in mates else o['grams'] for o in trays       # in the trays' order, as credit takes equals
-                if o['label'] in mates or (who and o['grams'] is not None and o['label'] not in book and fg.same_filament(who, o))}
-        for l in sorted(have, key=lambda l: -have[l]):
+                if o['label'] in mates or (who and o['grams'] is not None and o['label'] not in book and fg.same_filament(who, o, pairs))}
+        for l in fg.backup_order(label, list(have), pairs, have):
             g = min(have[l], excess); excess -= g
             if g <= 0 or l not in mates: continue                           # a measured spool's part shows in its reading: nothing to keep
             book[l]['grams'] -= g; took.append((l, g, label))
@@ -348,7 +417,7 @@ def count(serial, status):
         for label, e in book.items():
             e['job'] = key; e.pop('over', None); e.pop('gave', None)          # what the job before left to other spools is history
             if label in unknown: lapse(e, 'a print the guard could not count has drawn on it')
-        took, doubt = take_off(book, trays, dict(drawn, **dict.fromkeys(unknown)), set(book), filaments_of(status, state.get('slices', [])))
+        took, doubt = take_off(book, trays, dict(drawn, **dict.fromkeys(unknown)), set(book), filaments_of(status, state.get('slices', [])), fg.backup_groups(fg.refill_of(status)))
         fg.log(f"job \"{status.get('subtask_name')}\" counted: " + (', '.join(f'{l} -{g:.0f} g' + (f' that it needs beyond {b}' if b else '') for l, g, b in took) or 'no entered spool drawn on')
                + (f"; out of date: {', '.join(sorted(l for l in unknown if l in book))}" if unknown & set(book) else '')
                + ''.join(f"; out of date: {l}, which the print may go on from: {b}" for l, b in doubt))
@@ -373,7 +442,7 @@ def catch_up(serial, status, state=None):
             for l, e in late.items():
                 if l in unknown: lapse(e, 'a print the guard could not count has drawn on it'); fg.log(f'{l}: entered during "{name}", a print the guard cannot count: out of date')
                 elif l not in need: e['missed'] = key
-        took, doubt = take_off(book, trays, dict(need, **dict.fromkeys(unknown)), set(late), filaments_of(status, st.get('slices', [])))
+        took, doubt = take_off(book, trays, dict(need, **dict.fromkeys(unknown)), set(late), filaments_of(status, st.get('slices', [])), fg.backup_groups(fg.refill_of(status)))
         for l, g, b in took:
             fg.log(f'{l}: entered during "{name}": ' + (f'what that print still needs beyond {b}, {g:.0f} g' if b else f'what that print still needs of it, {need[l]:.0f} g' if counted else
                                                            f'all that print needs of it, {need[l]:.0f} g (how far it is cannot be told)') + f", taken off: {book[l]['grams']:.0f} g")
@@ -420,6 +489,7 @@ class JobWatch(threading.Thread):
         self.seen = (None, None)                                             # (state, key) at the last look that was dealt with
         self.going = {}                                                      # {tray: why} the entries the last look found ended
         self.lost = False                                                    # the last link got no report: look for the printer's address again
+        self.told = None                                                     # the key of the last job the log was told of, matched or not
 
     def look(self, status, gap=False, state=None, at=None):
         """status: the printer's whole status now. gap: it was not followed for a while before this look. at: when the
@@ -454,7 +524,8 @@ class JobWatch(threading.Thread):
         state: the state file as read for this look, else read here. at: when the printer last reported (now, when not
         given): GAP or more since the report of the look before is a gap, in which jobs may have come and gone. A state
         file that cannot be written now is said in the log (once) and tried again at the next look: no count is taken as
-        done until it is written."""
+        done until it is written. A job on the printer that is matched to no slice is said in the log once, with why
+        (unmatched): with learning on, by the Recorder, which records nothing of the print then."""
         state, at = fg.load_state() if state is None else state, time.time() if at is None else at
         entered = self.serial in serials(state)
         try:
@@ -463,6 +534,9 @@ class JobWatch(threading.Thread):
             if entered: self.look(status, gap=bool(self.followed) and at - self.followed > GAP, state=state, at=at); self.end(status, state, at)
             self.mark_followed(at); self.mark_printing(status.get('gcode_state') in fg.BUSY); note_job(self.serial, status, state)
         except fg.StateBusy as e: self.say(f'following the printer: {e}; tried again at the next look')
+        if status.get('gcode_state') in fg.BUSY and job_key(status) != self.told and not self.cfg.get('learn'):
+            self.told = job_key(status); why = unmatched(status, state.get('slices', []))
+            if why: fg.log(why)
         if self.cfg.get('learn'):
             try: self.recorder.look(status)
             except Exception as e: self.say(f'learning: {e.__class__.__name__}: {e}')   # learning never stops the entered amounts' count

@@ -78,10 +78,13 @@ def card_shown(monkeypatch, res, brief=0):
 def amount_window(monkeypatch, tray, weigh=False):
     """The window guard_ui opens for a tray's amount, on the stand-in for tkinter, starting from an empty spool of 200 g:
     (the scale's field, the empty spool's, the label of the result, the label of what is wrong, what Save does, the
-    buttons' texts, what the window told the guard)."""
+    buttons' texts, what the window told the guard). The guard here keeps a weigh-in as soon as it is told of it."""
     import guard_ui
     made, acts = tk_stand_in(monkeypatch), []
-    card = guard_ui.Card(None, act=lambda name, res, arg=None: acts.append((name, arg))); card.t = guard_ui.THEMES['dark']; card.empty_spool = 200
+    def told(name, res, arg=None):
+        acts.append((name, arg[:2] if name == 'weigh' else arg))
+        if name == 'weigh': arg[2]()
+    card = guard_ui.Card(None, act=told); card.t = guard_ui.THEMES['dark']; card.empty_spool = 200
     card.ask_amount(None, tray, weigh)
     scale, spool = [w.k['textvariable'] for w in made if type(w).__name__ == 'Entry']
     result, wrong = [w for w in made if type(w).__name__ == 'Label'][-2:]
@@ -463,11 +466,12 @@ def test_an_ignored_finding_comes_back_when_it_grows_on_another_plate_or_after_a
     assert guard.card.shown == [('show', 0)] and first['rows'][0]['note'] == 'short by 5 g'
     guard.act('ignore', first)
     kept = fg.load_state()['ignored']
-    assert kept == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 5.0]]}}} and guard.card.shown[-1] == ('close',)
+    assert kept == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 'PLA', '#0A2989', None, 60.0, 5.0, 5.0]]}}} and guard.card.shown[-1] == ('close',)
     assert card_for(blue_print(monkeypatch, 60, 55)) == 'line' and card_for(blue_print(monkeypatch, 60, 55), beside=4321) is None    # as accepted: one line, nothing at the dialog
     assert card_for(blue_print(monkeypatch, 60, 50.5)) == 'line'                             # 4.5 g further short: within what was accepted
     assert card_for(blue_print(monkeypatch, 60, 49)) == 'full' and card_for(blue_print(monkeypatch, 400, 30), beside=4321) == 'full'   # 6 g further, and 365 g further
     assert card_for(blue_print(monkeypatch, 60, 55, plate_no=3)) == 'full'                   # another plate of the project was not accepted
+    assert card_for(blue_print(monkeypatch, 200, 195)) == 'full'                             # nor is one that has this plate's number later (ignore_covers): as short, of 200 g
     assert card_for(blue_print(monkeypatch, 60, 61)) == 'full'                               # another result (tight): the finding has changed
     assert card_for(blue_print(monkeypatch, 60, 58)) == 'line'                               # less short than accepted
     real = time.time
@@ -479,18 +483,32 @@ def test_an_ignored_finding_comes_back_when_it_grows_on_another_plate_or_after_a
     assert not fg.load_state()['ignored'] and guard.card.shown[-1] == ('show', 0)
 
 @pytest.mark.windows
+def test_the_card_says_that_an_ignore_is_for_this_plate(state, monkeypatch):
+    """An ignore is kept per plate of a project, as the full card's footnote and the docs say: another plate of that
+    project still warns. The button said "Ignore for this project", and the one line of an ignored finding "Ignored
+    for this project": more than the guard does."""
+    import guard_ui
+    first = blue_print(monkeypatch, 60, 55); ignored = dict(first, ignored=True)
+    tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar
+    bar = lambda buttons: [b for b in buttons if b not in tabs]
+    assert bar(card_shown(monkeypatch, first)[1]) == ['Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
+    assert card_shown(monkeypatch, ignored, brief=8)[:2] == (['Not enough filament for this print', 'Ignored for this plate'], ['Details'])
+    labels, buttons, _ = card_shown(monkeypatch, ignored)
+    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and bar(buttons) == ['Copy', 'Check all plates', 'Check again', 'Stop ignoring']
+
+@pytest.mark.windows
 def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_project(state, tmp_path, monkeypatch):
     """Every project that was never saved is titled "Unsaved project": one ignored at 5 g short muted every later one.
     Such a project is told by the session folder of its G-code; without one there is nothing to keep an ignore under."""
     monday, later = tmp_path / 'bamboo_model' / 'Mon_Nov_23' / '10_00_00#1#5', tmp_path / 'bamboo_model' / 'Tue_Dec_01' / '09_00_00#1#7'
     first = blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=monday); guard = guard_with(); guard.deliver(first); guard.act('ignore', first)
-    assert fg.load_state()['ignored'] == {str(monday): {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 5.0]]}}}
+    assert fg.load_state()['ignored'] == {str(monday): {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 'PLA', '#0A2989', None, 60.0, 5.0, 5.0]]}}}
     assert card_for(blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=monday)) == 'line'          # the project it was said of, sliced again
     assert card_for(blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=later)) == 'full'           # another unsaved project, the same finding
     loose = blue_print(monkeypatch, 60, 55, 'Unsaved project')                                             # no G-code the guard knows (check --popup)
     assert fg.ignore_key(loose) is None and card_for(loose) == 'full'
     guard = guard_with(); guard.act('ignore', loose); assert list(fg.load_state()['ignored']) == [str(monday)]   # nothing to keep it under
-    assert 'Ignore for this project' not in card_shown(monkeypatch, loose)[1] and 'Ignore for this project' in card_shown(monkeypatch, first)[1]
+    assert 'Ignore for this plate' not in card_shown(monkeypatch, loose)[1] and 'Ignore for this plate' in card_shown(monkeypatch, first)[1]
 
 @pytest.mark.windows
 def test_an_ignore_kept_by_an_earlier_version_counts_as_lapsed(state, monkeypatch):
@@ -499,9 +517,64 @@ def test_an_ignore_kept_by_an_earlier_version_counts_as_lapsed(state, monkeypatc
     res = blue_print(monkeypatch, 60, 55)
     assert card_for(res) == 'full' and card_for(blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=state / 'session')) == 'full'
     guard = guard_with(); guard.deliver(res); guard.act('ignore', res)
-    assert fg.load_state()['ignored'] == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 5.0]]}}}
+    assert fg.load_state()['ignored'] == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 'PLA', '#0A2989', None, 60.0, 5.0, 5.0]]}}}
     fg.update_state(lambda st: st['ignored'].__setitem__('Bracket', {'1': {'at': 'yesterday', 'rows': 5}}))    # an entry no version wrote
     assert card_for(blue_print(monkeypatch, 60, 55)) == 'full'
+
+def ignore_of(res):
+    """What "Ignore for this project" keeps of an answer (Guard.act)."""
+    return {'at': time.time(), 'rows': fg.shortfalls(res)}
+
+def test_an_ignore_ends_when_the_card_says_further_short_or_the_slot_holds_another_filament(state, monkeypatch):
+    """An ignore kept, for each filament, its own need less all that its spools hold. That is 0 g where the spools hold
+    the need but AMS auto refill does not go on from one to the other, and where two slots are short only of what they
+    need of one spool together: ignored at "short by 5 g", such a plate stayed one line at "short by 95 g". Kept now:
+    the need the filament was judged by, less what auto refill reaches and less all its spools hold, and neither may
+    grow by more than 5 g. And the material and colour: another filament in the slot, as short, was covered too."""
+    def blue(need, a1, a2=100):                               # two blue spools a shade apart: AMS auto refill does not go on from one to the other
+        running(monkeypatch, spools((BLUE_PLA, a1), ('0A2A8C', a2)))
+        return fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1')), CFG, 'Bracket')
+    first = blue(405, 400); accepted = ignore_of(first)
+    assert first['rows'][0]['note'] == 'short by 5 g; AMS auto refill does not go on from A1 to A2 (100 g)' and accepted['rows'] == [[1, 'SHORT', 'PLA', '#0A2989', None, 405.0, 5.0, 0.0]]
+    assert fg.ignore_covers(accepted, blue(409, 400)) and not fg.ignore_covers(accepted, blue(411, 400)) and not fg.ignore_covers(accepted, blue(405, 394))
+    assert blue(600, 400)['rows'][0]['note'] == 'short by 100 g' and not fg.ignore_covers(ignore_of(blue(495, 400)), blue(600, 400))   # "short by 95 g" before: 5 g more on the card, 105 g more to print
+    assert blue(90, 60, 5)['rows'][0]['note'] == 'short by 25 g' and not fg.ignore_covers(ignore_of(blue(90, 60, 20)), blue(90, 60, 5))   # the spool apart holds 15 g less
+    def two(a1):                                              # slots 1 and 3 of one blue, 80 g each, and one spool of it
+        running(monkeypatch, spools((BLUE_PLA, a1)))
+        return fg.evaluate(fg.parse_plate(gcode(weights='80.0,80.0', colours='#0A2989;#FFFFFF;#0A2989')), CFG, 'Bracket')
+    first = two(150); accepted = ignore_of(first)
+    assert [r['note'] for r in first['rows']] == ['filaments 1, 3 share A1 and need 160 g together: short by 10 g'] * 2
+    assert accepted['rows'] == [[1, 'SHORT', 'PLA', '#0A2989', None, 80.0, 10.0, 10.0], [3, 'SHORT', 'PLA', '#0A2989', None, 80.0, 10.0, 10.0]]
+    assert fg.ignore_covers(accepted, two(146)) and not fg.ignore_covers(accepted, two(144))
+    def one(colour, need=60):
+        running(monkeypatch, spools((colour, 55)))
+        return fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1', colours=f'#{colour};#FFFFFF;#{colour}')), CFG, 'Bracket')
+    accepted = ignore_of(one(BLUE_PLA)); petg = one(BLUE_PLA); petg['rows'][0]['type'] = 'PETG'
+    assert fg.ignore_covers(accepted, one(BLUE_PLA)) and not fg.ignore_covers(accepted, one(RED_PLA)) and not fg.ignore_covers(accepted, petg)   # as short, of another colour or material
+    assert not fg.ignore_covers({'at': time.time(), 'rows': [[1, 'SHORT', 5.0]]}, one(BLUE_PLA))            # kept without the filament, as 1.5.0 did before its release: ignores nothing
+    running(monkeypatch, spools((RED_PLA, 500)))
+    gone = lambda need: fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1')), CFG, 'Bracket')
+    assert fg.shortfalls(gone(60)) == [[1, 'COLOUR', 'PLA', '#0A2989', None, 60.0, 60.0, 60.0]] and not fg.ignore_covers(ignore_of(gone(60)), gone(70))     # not loaded: short by all it needs, as it was
+
+def test_an_ignore_holds_for_the_plate_it_was_given_for_not_for_another_that_has_its_number(state, monkeypatch):
+    """The plate's number in an ignore's key is n + 1 of Bambu Studio's .<pid>.<n>.gcode, and n counts every plate that
+    copy of Bambu Studio ever gave a temporary file, of any project: after a restart, or in a second copy, another
+    plate of the project can have the number. An ignore given for a plate of 27 layers that needs 60 g and is 5 g
+    short covered a plate of 120 layers, or one that needs 200 g, that was 5 g short as well. The plate's layer count
+    and each filament's need as sliced are kept with the ignore: the first must be the same, the second within 5 g."""
+    def plate(need, reads, layers=27, title='Bracket'):
+        running(monkeypatch, spools((BLUE_PLA, reads)))
+        res = fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1').replace('; filament_density', f'; total layer number: {layers}\n; filament_density')), CFG, title)
+        res['pid'], res['plate_no'] = 1, 1
+        return res
+    accepted = ignore_of(plate(60, 55))
+    assert fg.ignore_key(plate(60, 55)) == fg.ignore_key(plate(200, 195)) == ('Bracket', '1')                # the number is all the key has of the plate
+    assert fg.ignore_covers(accepted, plate(60, 55)) and fg.ignore_covers(accepted, plate(62, 54))           # sliced again unchanged, and with 2 g more to print
+    assert not fg.ignore_covers(accepted, plate(200, 195)) and not fg.ignore_covers(accepted, plate(60, 55, layers=120))   # as short, with another need or another layer count
+    assert not fg.ignore_covers(accepted, plate(40, 35))                                                     # 20 g less to print: not the plate that was accepted either
+    assert accepted['rows'] == [[1, 'SHORT', 'PLA', '#0A2989', 27, 60.0, 5.0, 5.0]]
+    for earlier in ([[1, 'SHORT', 5.0]], [[1, 'SHORT', 'PLA', '#0A2989', 5.0, 5.0]], [[1, 'SHORT', 'PLA', '#0A2989', 27, 5.0]]):   # kept without them, or cut short: covers nothing
+        assert fg.ignore_covers({'at': time.time(), 'rows': earlier}, plate(60, 55)) is False
 
 def project_of(tmp_path, monkeypatch, weights, title='Farm'):
     """A project sliced by one Bambu Studio (process 1), "slice all": one plate for each of weights (the grams of its blue
@@ -888,13 +961,35 @@ def test_saving_an_amount_does_not_wait_on_the_empty_spools_weight(state, monkey
     assert "the empty spool's weight, 212 g, could not be kept in config.json (PermissionError): it is used until the guard stops" in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
+def test_a_config_that_is_not_written_over_costs_neither_an_amount_nor_a_weigh_in(state, monkeypatch):
+    """save_config refuses to write over a config.json it cannot read, with an OSError. The empty spool's weight is kept
+    after the amount, or the weigh-in, which is stored by then: the window closes as after any Save, the plate is
+    checked again, and one line of the log says that the weight is used until the guard stops."""
+    def refused(cfg, key=None): raise OSError('config.json cannot be read: it is not written over')
+    monkeypatch.setattr(fg, 'save_config', refused); running(monkeypatch, blue_reads(110))
+    res = fg.evaluate(BLUE, CFG, 'Benchy'); c3 = res['rows'][0]['trays'][0]; said = lambda: (state / 'guard.log').read_text().splitlines()
+    for weigh, tray, tare in ((False, EXT, 212.0), (True, c3, 225.0)):
+        guard, again = fg.Guard(dict(CFG), type('Root', (), {'quit': None})(), standing=False), []
+        monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title']))
+        w = amount_asked(monkeypatch, tray, weigh, act=guard.act, card=guard.card, res=res)
+        w.scale.set('340'); w.spool.set(f'{tare:g}'); w.save()
+        if weigh: guard.todo.get(timeout=5)()                                                # the printer was asked: kept
+        assert w.closed() and again == ['Benchy'] and [name for name, _ in w.acts] == ['weigh' if weigh else 'amount', 'spool']
+        assert guard.card.empty_spool == tare and guard.cfg['empty_spool_g'] == tare         # for this run
+        assert [line.split(' ', 2)[2] for line in said() if 'config.json' in line] == [f"the empty spool's weight, {tare:g} g, could not be kept in config.json (OSError): it is used until the guard stops"]
+        assert not [line for line in said() if ' error' in line]; (state / 'guard.log').unlink()
+    assert fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 128.0
+    kept = gn.load()['SERIAL']['C3']['weighs'][-1]; assert (kept['reading'], kept['weight']) == (110, 115.0)
+
+@pytest.mark.windows
 def test_an_amount_that_cannot_be_stored_leaves_the_window_open_and_says_so(state, monkeypatch):
     """The window was destroyed before the amount was stored: with the state file held elsewhere the weight typed was
     gone, with a line in the log for all notice."""
     held, stored = [fg.StateBusy('state.json could not be written: another program holds it')], []
     def act(name, res, arg):
         if name != 'spool' and held: raise held[0]
-        stored.append((name, arg))
+        stored.append((name, arg if name == 'spool' else arg[:2]))
+        if name == 'weigh': arg[2]()                                                         # kept, as the guard says once it has asked the printer
     for weigh, tray, kind in ((False, EXT, 'amount'), (True, dict(EXT, label='C3', grams=420.0, reading=420.0), 'weigh')):
         del stored[:]; held[:] = [fg.StateBusy('state.json could not be written: another program holds it')]
         w = amount_asked(monkeypatch, tray, weigh, act)
@@ -1027,6 +1122,24 @@ def test_a_failure_before_the_printer_answers_is_an_answer_with_its_reason(state
     assert res['error'] == "AttributeError: 'dict' object has no attribute 'missing'" and not res.get('quiet')
     assert fg.headline(res) == 'Filament could not be checked' and fg.exit_code(res) == 3
 
+def test_a_configuration_of_bambu_studio_of_another_shape_is_no_printer_to_name_and_an_answer_with_its_reason(state, monkeypatch):
+    """The guard names the printer on its "Checking…" line before it checks. That look listed three errors; a
+    BambuStudio.conf that is JSON of another shape raised a fourth there, before the check that would have said so:
+    the slice went unchecked, with a line in the log."""
+    for conf, reason in ((['not', 'a', 'configuration'], "AttributeError: 'list' object has no attribute 'get'"), ({'access_code': 5}, "TypeError: 'int' object is not iterable")):
+        monkeypatch.setattr(fg, 'bs_conf', lambda: conf)
+        assert fg.printer_for(BLUE) is None and fg.checking_text(fg.printer_for(BLUE)) == 'Checking the spools…'
+        res = fg.evaluate(BLUE, CFG, 'Benchy')
+        assert res['error'] == reason and not res.get('quiet') and fg.headline(res) == 'Filament could not be checked'
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': ['of', 'another', 'shape']})
+    assert fg.studio_version() == ''                                                          # asked when the slice is remembered, after its check: the same there
+
+@pytest.mark.windows
+def test_a_slice_is_answered_on_a_card_when_bambu_studios_configuration_is_of_another_shape(state, tmp_path, monkeypatch):
+    f = slice_file(tmp_path, gcode()); plate = fg.parse_plate(f.read_text()); monkeypatch.setattr(fg, 'bs_conf', lambda: ['not', 'a', 'configuration'])
+    guard = guard_with(); guard.take_slice(str(f), plate); run_queued(guard)
+    assert guard.card.shown == [('show', 0)] and guard.last['error'] == "AttributeError: 'list' object has no attribute 'get'"
+
 def test_a_printers_address_given_as_plain_text_in_the_settings_is_used(state, monkeypatch):
     """{"printers": {"<serial>": "address"}}, the shape a user writes from the one-line hint: every check ended in an
     AttributeError that only the log saw."""
@@ -1071,12 +1184,48 @@ def test_the_self_test_fails_on_a_setting_that_is_not_in_use(state, monkeypatch)
     assert fg.selftest(fg.load_config())[0] == wrong                                      # also where Bambu Studio's configuration is not found
 
 @pytest.mark.windows
+def test_the_self_test_no_longer_fails_on_a_setting_put_right_from_the_menu(state, monkeypatch):
+    """popup_on written wrongly by hand: the self-test fails on it. A warning ticked in the icon's menu writes a list the
+    guard can use; the self-test of the same run went on failing on the line found at the start."""
+    import guard_ui
+    monkeypatch.setattr(fg, 'bs_conf', no_studio); monkeypatch.setattr(guard_ui, 'studio_windows', lambda *a: {})
+    (state / 'config.json').write_text('{"popup_on": "SHORT", "margin_pct": "25"}'); guard = guard_with(fg.load_config())
+    assert [text.split()[0] for mark, text in fg.selftest(guard.cfg)[:2]] == ['margin_pct', 'popup_on']
+    guard.toggle_warning('UNKNOWN')
+    assert [text.split()[0] for mark, text in fg.selftest(guard.cfg)[:2]] == ['margin_pct', "Bambu"] and fg.load_config()['_wrong'] == guard.cfg['_wrong']
+
+@pytest.mark.windows
 def test_the_guard_says_at_its_start_that_its_settings_cannot_be_read(state, monkeypatch):
     """A comma too many in config.json: the defaults are in use, and the first card says so, where one line in the log did."""
     (state / 'config.json').write_text('{"margin_pct": 25,}')
     result, [(headline, [(mark, line), where], tone)] = started(monkeypatch)
     assert (result, headline, mark, tone) == (0, 'Settings in config.json are not in use', False, 'danger')
     assert line.startswith('config.json cannot be read (') and 'line 1 column 1' in line and line.endswith('): the defaults are in use.')
+
+@pytest.mark.windows
+def test_a_setting_is_not_saved_over_settings_that_cannot_be_read(state, monkeypatch):
+    """The guard runs with a margin of 25 and a printer's address from config.json. The file is edited by hand while it
+    runs, and a comma too many is left. The amount window, keeping another empty spool's weight, then replaced the
+    file by that one key, with no card: at the next start the margin was 10 and the address gone, and nothing said so.
+    The file is left as it is. The amount is stored and the weight not kept, with one line in the log; a setting
+    changed in the menu is in force, and a card says that it was not kept, names the file and where reading stopped."""
+    (state / 'config.json').write_text('{"margin_pct": 25, "printers": {"SERIAL": {"ip": "192.0.2.50"}}}')
+    guard = fg.Guard(fg.load_config(), type('Root', (), {'quit': None})(), standing=False); monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: None)
+    edited = '{"margin_pct": 30, "printers": {"SERIAL": {"ip": "192.0.2.60"}},}'; (state / 'config.json').write_text(edited)
+    with pytest.raises(ValueError) as why: fg.json.loads(edited)
+    w = amount_asked(monkeypatch, EXT, act=guard.act, card=guard.card, res={'printer': {'serial': 'SERIAL'}})
+    w.scale.set('640'); w.spool.set('212'); w.save()
+    assert w.closed() and fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 428.0 and guard.card.empty_spool == 212.0   # the amount is stored
+    assert (state / 'config.json').read_text() == edited and not (state / 'config.json.unreadable').exists()
+    log = (state / 'guard.log').read_text()
+    assert log.count('empty spool') == 1 and "the empty spool's weight, 212 g, could not be kept in config.json (SettingsUnreadable): it is used until the guard stops" in log
+    guard.card = Card(); guard.set_option('ok_seconds', 0)
+    assert guard.cfg['ok_seconds'] == 0 and guard.card.shown == [('note', 'This setting was not kept')] and (state / 'config.json').read_text() == edited
+    assert guard.card.said == [f'config.json cannot be read ({why.value}), and is not written over: what was written in it by hand would be lost.',
+                               f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {fg.CONFIG}']
+    assert 'line 1 column ' in guard.card.said[0] and f'setting ok_seconds = 0: not kept, config.json cannot be read ({why.value})' in (state / 'guard.log').read_text()
+    cfg = fg.load_config()                                                               # the next start: said again, on its first card
+    assert fg.settings_note(cfg)[1][0] == (False, f'config.json cannot be read ({why.value}): the defaults are in use.')
 
 @pytest.mark.windows
 def test_a_setting_changed_from_the_menu_leaves_what_was_edited_by_hand_meanwhile(state):
@@ -1108,6 +1257,48 @@ def test_install_brings_the_settings_over_from_the_folder_of_the_copy_installed_
     (old / 'config.json').write_text('{"spool_reserve_pct": 2}'); install_on(monkeypatch, shortcut=str(old))
     assert fg.install() == (True, []) and fg.load_config()['spool_reserve_pct'] == 5         # settings are there now: not again
 
+UPDATING = ["Quit the old guard from its icon's menu, or leave it running: the new Install.cmd stops it.", 'Do not run the old Uninstall.cmd.',
+            'Unzip the new version into a new folder inside your user folder and open its Install.cmd.', 'Delete the old folder.',
+            "If the old Uninstall.cmd was run first and the old copy is 1.4.0 or earlier, copy config.json from the old folder's app\\ into %LOCALAPPDATA%\\BambuFilamentGuard before you open Install.cmd."]
+
+def document(*path):
+    """A file of the repository, as text: README.md, build.py, a form."""
+    return open(fg.os.path.join(fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__))), *path), encoding='utf-8').read()
+
+def test_the_readme_the_zip_and_the_release_notes_give_the_same_steps_for_an_update():
+    """README "Updating" offered the old Uninstall.cmd as a way to stop the old copy; the release notes of the same zip
+    forbade it, since it is the one path on which the settings of 1.4.0 stay behind without a word, and README.txt
+    in the zip said nothing of updating. The three now give one procedure in the same sentences, read here as
+    written (code marks, the numbers of a list and line breaks apart)."""
+    import ast
+    read = document
+    plain = lambda text: ' '.join(fg.re.sub(r'(?m)^\d+\. ', '', text.replace('`', '')).split())
+    zipped = ' '.join(n.value for n in ast.walk(ast.parse(read('build.py'))) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    texts = {'README.md': plain(read('README.md')), 'README.txt': plain(zipped), 'release notes': plain(read('.github', 'scripts', 'release_notes.py').replace('\\\\', '\\'))}
+    assert {name: [step for step in UPDATING if step not in text] for name, text in texts.items()} == {name: [] for name in texts}
+    assert not any('Uninstall.cmd` in its folder stops it too' in text or 'Uninstall.cmd in its folder stops it too' in text for text in texts.values())
+
+def test_the_documents_say_how_a_command_is_run_with_the_packaged_guard():
+    """Every command was written "python filament_guard.py ...", which the unzipped folder has not: its Python is
+    python.exe in the folder and the scripts are in app\\, as build.py writes into Uninstall.cmd. Both issue forms
+    require the self-test's output, and nothing said how a user of the zip gets it."""
+    read = document
+    assert '"%~dp0python.exe" "%~dp0app\\\\filament_guard.py" uninstall' in read('build.py')       # what the zip itself runs
+    assert '`.\\python.exe app\\filament_guard.py` where this page and the documentation write `python filament_guard.py`' in read('README.md')
+    assert '.\\\\python.exe app\\\\filament_guard.py selftest' in read('build.py')                   # README.txt
+    for form in ('bug_report.yml', 'printer_report.yml'):
+        assert '`.\\python.exe app\\filament_guard.py selftest`' in read('.github', 'ISSUE_TEMPLATE', form) and 'guard.log' in read('.github', 'ISSUE_TEMPLATE', form).split('id: selftest')[1].split('- type:')[0]
+
+def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_where_to_unzip_it():
+    """build.py copies README.md into the zip's app\\ with the documents it names. CONTRIBUTING.md was not among them:
+    the README's link to it led nowhere there. And the release notes said "unzip it where it can stay", without the
+    place the README and README.txt give: inside your user folder, where no other account can change what is started
+    at each logon."""
+    links = {link.split('#')[0] for link in fg.re.findall(r'\]\((?!https?:|#)([^)]+)\)', document('README.md'))}
+    copied = fg.re.search(r"for name in \(('README\.md'[^)]*)\)", document('build.py')).group(1)
+    assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
+    assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
+
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after
     install_on. The stand-in's main loop turns, as Tk's does, until the card that ends the install is shown, and that
@@ -1133,18 +1324,19 @@ def set_up(monkeypatch, mutex=7, shown=None):
     assert fg.setup() == 0
     return shown
 
-def no_powershell():
-    raise fg.subprocess.CalledProcessError(1, ['powershell', '-NoProfile'], stderr='Cannot create type. Only core types are supported in this language mode.\n')
+def no_shortcut():
+    raise PermissionError(13, 'Access is denied')
 
 @pytest.mark.windows
 def test_install_starts_the_guard_and_says_so_when_the_startup_shortcut_cannot_be_made(state, monkeypatch):
-    """PowerShell in Constrained Language Mode, blocked by a policy or not found: the shortcut cannot be made. Install.cmd
-    then did nothing at all: no card, no line in the log, and no guard for this session either."""
-    done = install_on(monkeypatch); monkeypatch.setattr(fg, 'make_shortcut', no_powershell)
+    """Windows refuses the shortcut (a Startup folder that cannot be written; up to 1.5.0 also PowerShell, which made it,
+    blocked by a policy or not found). Install.cmd then did nothing at all: no card, no line in the log, and no guard
+    for this session either."""
+    done = install_on(monkeypatch); monkeypatch.setattr(fg, 'make_shortcut', no_shortcut)
     headline, lines, tone = set_up(monkeypatch)[-1]
     assert done == ['shortcut read', 'stop', 'start'] and (headline, tone) == ('Bambu Filament Guard runs, but is not fully installed', 'warn')
-    assert (False, 'It runs now but will not start with Windows: the Startup shortcut could not be made (PowerShell ended with code 1).') in lines
-    assert 'the Startup shortcut could not be made (PowerShell ended with code 1): Cannot create type. Only core types are supported in this language mode.' in (state / 'guard.log').read_text()
+    assert (False, 'It runs now but will not start with Windows: the Startup shortcut could not be made (PermissionError: [Errno 13] Access is denied).') in lines
+    assert 'the Startup shortcut could not be made (PermissionError: [Errno 13] Access is denied)' in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
 def test_setup_says_on_its_card_whatever_else_kept_it_from_installing(state, monkeypatch):
@@ -1153,6 +1345,27 @@ def test_setup_says_on_its_card_whatever_else_kept_it_from_installing(state, mon
     headline, lines, tone = set_up(monkeypatch)[-1]
     assert (headline, tone) == ('Bambu Filament Guard did not start', 'danger') and (False, f"It could not be installed (ZeroDivisionError: division by zero). The log is {state / 'guard.log'}.") in lines
     assert 'install failed: ZeroDivisionError: division by zero' in (state / 'guard.log').read_text()
+
+@pytest.mark.windows
+def test_setup_says_when_bambu_studio_knows_no_printer_to_ask(state, monkeypatch, capsys):
+    """A first install, with no LAN access code in Bambu Studio yet: the card ticked "It checks every plate you slice",
+    and then no slice showed anything. A warning stands in that tick's place and says how the access code gets there;
+    another when Bambu Studio's configuration is not found at all. `install` prints the same."""
+    checks = (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window.")
+    icon = (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')
+    no_code = 'Bambu Studio holds no LAN access code for a printer yet: open the printer once on its Device tab in Bambu Studio. No plate is checked until then.'
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}})
+    headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('Bambu Filament Guard is installed, but knows no printer yet', 'warn') and lines[:2] == [(False, no_code), icon] and checks not in lines
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}}); capsys.readouterr()
+    assert fg.install() == (True, []) and no_code in capsys.readouterr().out
+    install_on(monkeypatch); headline, lines, tone = set_up(monkeypatch)[-1]                # Bambu Studio has not run for this Windows user
+    assert (headline, tone) == ('Bambu Filament Guard is installed, but knows no printer yet', 'warn') and checks not in lines
+    assert lines[:2] == [(False, "Bambu Studio's configuration was not found: is Bambu Studio installed for this Windows user? No plate is checked until it holds a LAN access code for a printer."), icon]
+    install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001'); headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('Bambu Filament Guard is installed', 'ok') and lines[:2] == [checks, icon]
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'start', lambda *a, **k: None); headline, lines, tone = set_up(monkeypatch)[-1]
+    assert headline == 'Bambu Filament Guard did not start' and lines[0][1].startswith('The guard did not start.')   # first things first
 
 @pytest.mark.windows
 def test_a_guard_that_fails_while_it_starts_says_so_in_the_log(state, monkeypatch):
@@ -1207,6 +1420,16 @@ def old_guard(monkeypatch, state, stops_after):
     monkeypatch.setattr(fg, 'start', lambda *a, **k: started.append(clock[0]))
     monkeypatch.setattr(fg, 'shortcut_folder', lambda: ''); monkeypatch.setattr(fg, 'make_shortcut', lambda: None); monkeypatch.setattr(fg, 'bs_conf', no_studio)
     return clock, started
+
+@pytest.mark.windows
+def test_setup_does_not_say_that_no_guard_started_when_the_one_that_ran_before_still_runs(state, monkeypatch):
+    """The old guard's watcher hangs and it does not go within the minute: a guard runs, the old one. The card's headline
+    was "Bambu Filament Guard did not start", in red, over the line that says which one runs."""
+    (state / 'guard.pid').write_text('4242\nC:\\old\\app\n'); old_guard(monkeypatch, state, None)
+    headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('The guard that ran before is still the one that runs', 'warn')
+    assert lines[0] == (False, "The guard that was already running (from C:\\old\\app) has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again.")
+    assert not any(mark is True for mark, text in lines)                                      # nothing is ticked of a copy that does not run
 
 def test_stopping_the_guard_tells_stopped_from_still_running_and_not_running(state, monkeypatch, capsys):
     """A guard in the middle of a check reads the stop flag when that check ends. After 10 s, "stop" and "uninstall" took
@@ -1265,6 +1488,49 @@ def test_the_self_test_does_not_count_the_spools_of_a_status_without_them(state,
     lines = fg.selftest(CFG)
     assert (None, 'Bambu Lab H2D: it did not report its spools') in lines and fg.load_state()['spools']['SERIAL']['A1']['grams'] == 640
 
+RIGHT_ONLY = {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'info': '00000003', 'tray': [{'id': '0', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'remain_g': 900}]}]}}   # one AMS, on the right nozzle
+TWO_NOZZLES = {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}, {'id': 1, 'snow': 0xFFFF}]}}
+LEFT = dict(BLUE, filaments=[dict(BLUE['filaments'][0], nozzle='left')])                    # the same blue, printed by the left nozzle
+
+def test_a_plate_that_names_nozzles_is_not_judged_on_a_status_without_them(state, monkeypatch):
+    """The nozzles come in a piece of the report of their own. Without it every spool counted for either nozzle: 85 g for
+    the left nozzle read "enough" on a spool only the right one can reach, exit code 0. A plate that names a nozzle is
+    answered "did not report its nozzles" on such a status; with the nozzles there, the spool is the other nozzle's."""
+    running(monkeypatch, RIGHT_ONLY); res = fg.evaluate(LEFT, CFG, 'Benchy')
+    assert res['error'] == 'the Bambu Lab H2D did not report its nozzles' and res['rows'] == [] and fg.exit_code(res) == 3
+    for few in ({}, {'extruder': {}}, {'extruder': {'info': None}}, {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}]}}, 'no data', None):
+        running(monkeypatch, dict(RIGHT_ONLY, device=few)); assert fg.evaluate(LEFT, CFG, 'Benchy')['error'] == 'the Bambu Lab H2D did not report its nozzles', few
+    running(monkeypatch, dict(RIGHT_ONLY, device=TWO_NOZZLES)); res = fg.evaluate(LEFT, CFG, 'Benchy')
+    assert (res['error'], res['worst'], fg.exit_code(res)) == (None, 'MISSING', 2) and 'only for the other nozzle (A1)' in res['rows'][0]['note']
+    running(monkeypatch, RIGHT_ONLY); res = fg.evaluate(BLUE, CFG, 'Benchy')                 # a plate for one nozzle names none: judged as before
+    assert (res['error'], res['worst']) == (None, 'OK')
+
+def test_a_status_that_cannot_be_judged_is_not_kept_for_the_next_check(state, monkeypatch):
+    """Several plates are checked against one reading of the printer, and at "Send print job" a check that fails is tried
+    once more. A report still in pieces was kept as that reading: the second try, and every other plate, got it again
+    without the printer being asked. Only a status that was judged is kept."""
+    piece, asked = {'gcode_state': 'IDLE', 'ams': {'tray_now': '255', 'version': 4}}, []
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (asked.append(1), reads.pop(0))[1])
+    reads, seen = [piece, RIGHT_ONLY, dict(RIGHT_ONLY, device=TWO_NOZZLES)], {}
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['error'] == 'the Bambu Lab H2D did not report its spools' and seen == {}
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['worst'] == 'OK' and list(seen) == ['SERIAL'] and len(asked) == 2
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['worst'] == 'OK' and len(asked) == 2                          # the reading that was judged serves the next plate
+    assert fg.evaluate(LEFT, CFG, 'Benchy', seen=seen)['error'] == 'the Bambu Lab H2D did not report its nozzles' and seen == {} and len(asked) == 2   # but not one that names nozzles
+    assert fg.evaluate(LEFT, CFG, 'Benchy', seen=seen)['worst'] == 'MISSING' and len(asked) == 3 and list(seen) == ['SERIAL']
+
+@pytest.mark.windows
+def test_at_send_print_job_a_report_still_in_pieces_is_asked_for_again(state, tmp_path, monkeypatch):
+    """The second try at "Send print job" re-used the report in pieces of the first: the printer was asked once, and every
+    plate "did not report its spools". It is asked again; one that stays in pieces is asked twice, not for every plate."""
+    import guard_ui
+    monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True); running(monkeypatch, None); project_of(tmp_path, monkeypatch, [FINE, FINE, TOO_MUCH])
+    piece, whole, asked = {'gcode_state': 'IDLE', 'ams': {'tray_now': '255', 'version': 4}}, spools((BLUE_PLA, 500), (RED_PLA, 500)), []
+    monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (asked.append(1), piece if len(asked) in pieces else whole)[1])
+    pieces = {1}; guard = guard_with(); at_send(guard)
+    assert guard.card.shown == [('show', 0)] and (guard.card.res['plate_no'], guard.card.res['worst'], guard.card.res['error']) == (3, 'SHORT', None) and len(asked) == 2
+    del asked[:]; pieces = set(range(1, 99)); guard = guard_with(); at_send(guard)
+    assert guard.card.res['error'] == 'the Bambu Lab H2D did not report its spools' and len(asked) == 2
+
 def three_printers(monkeypatch, selected, status=ENOUGH):
     """Bambu Studio knows two P1S and an H2D, in this order, and has `selected` selected. Returns the serials asked."""
     asked = []
@@ -1322,8 +1588,13 @@ def test_a_plate_sliced_for_another_model_than_the_one_printer_known_is_answered
     assert res['error'] == 'not checked: sliced for a Bambu Lab H2D, your printer is a Bambu Lab P1S'
     knows(monkeypatch, 'P1S-ONE-0001', 'P1S-TWO-0002'); res = fg.evaluate(BLUE, CFG, 'Benchy')
     assert res['quiet'] and 'line' not in res and res['error'] == 'Bambu Studio holds no LAN access code for a Bambu Lab H2D'
+
+def test_a_plate_sliced_while_bambu_studio_knows_no_printer_is_answered_in_one_line(state, monkeypatch):
+    """A first install, with no LAN access code in Bambu Studio yet: every slice ended without a card or a line, which
+    is what "enough" with the one line turned off looks like. One line says what is missing and how it gets there."""
     knows(monkeypatch); res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['quiet'] and 'line' not in res
+    assert res['quiet'] and res['line'] == 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab'
+    assert res['error'] == 'not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab' and fg.exit_code(res) == 3
 
 @pytest.mark.windows
 def test_the_one_line_for_a_plate_that_is_not_checked_shows_as_the_enough_line_does(state, tmp_path, monkeypatch):
@@ -1335,6 +1606,8 @@ def test_the_one_line_for_a_plate_that_is_not_checked_shows_as_the_enough_line_d
     res = guard.last; guard = guard_with(); guard.deliver(res, beside=4321)
     assert guard.card.shown == []                                                              # beside "Send print job" only a warning is worth a card
     guard.deliver(res, full=True); assert guard.card.shown == [('show', 0)]                    # asked for: the card, with the reason
+    knows(monkeypatch); guard = guard_with(); guard.take_slice(str(f), plate); run_queued(guard)   # no printer known at all, as after a first install
+    assert guard.card.shown == [('line', 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab', True)]
     guard = guard_with(dict(CFG, ok_seconds=0)); guard.deliver(res)
     assert guard.card.shown == []                                                              # quiet was asked for
 
@@ -1394,18 +1667,83 @@ def test_a_printer_that_is_not_heard_is_not_only_asked_whether_it_is_on(state, m
     assert fg.evaluate(BLUE, CFG, 'Benchy')['error'] == f'the Bambu Lab H2D {said}'
     assert fg.main(['trays']) == 0 and f'Bambu Lab H2D: {said[3:]}' in capsys.readouterr().out
 
-def a_link(monkeypatch, heard):
-    """printer_link on a stand-in for paho-mqtt: the client it made, which keeps what it sent; `heard` gets every report."""
-    mods = {name: type(sys)(name) for name in ('paho', 'paho.mqtt', 'paho.mqtt.client')}
+def paho(monkeypatch, answer=None, refuse=None):
+    """A stand-in for paho-mqtt that can play the printer; returns the clients made on it, in order. Each keeps what it
+    was given, call by call (given: [(what, arguments, keywords)] for the client itself, username_pw_set,
+    tls_set_context and connect), and what it sent. When its loop starts it is refused for `refuse` (the reason as
+    paho 2 names it), or connected with `answer`: the "print" part of the report it sends when asked for everything."""
+    mods, clients = {name: type(sys)(name) for name in ('paho', 'paho.mqtt', 'paho.mqtt.client')}, []
     class Client:
-        def __init__(self, *a, **k): self.sent = []
+        def __init__(self, *a, **k): self.sent, self.given = [], [('Client', a, k)]; clients.append(self)
+        def username_pw_set(self, *a, **k): self.given.append(('username_pw_set', a, k))
+        def tls_set_context(self, *a, **k): self.given.append(('tls_set_context', a, k))
+        def connect(self, *a, **k): self.given.append(('connect', a, k))
         def subscribe(self, topic): self.sent.append(('subscribe', topic))
-        def publish(self, topic, payload): self.sent.append(('publish', topic, payload))
+        def publish(self, topic, payload):
+            self.sent.append(('publish', topic, payload))
+            if answer is not None: self.on_message(self, None, type('Message', (), {'payload': fg.json.dumps({'print': answer}).encode()})())
+        def loop_start(self):
+            if refuse or answer is not None: self.on_connect(self, None, {}, type('Reason', (), {'is_failure': bool(refuse), '__str__': lambda rc: refuse or 'Success'})())
         def __getattr__(self, name): return lambda *a, **k: None
     mods['paho'].mqtt, mods['paho.mqtt'].client, mods['paho.mqtt.client'].Client = mods['paho.mqtt'], mods['paho.mqtt.client'], Client
     mods['paho.mqtt.client'].CallbackAPIVersion = type('CallbackAPIVersion', (), {'VERSION2': 2})
     for name, mod in mods.items(): monkeypatch.setitem(sys.modules, name, mod)
+    return clients
+
+def a_link(monkeypatch, heard):
+    """printer_link on a stand-in for paho-mqtt: the client it made, which keeps what it sent; `heard` gets every report."""
+    paho(monkeypatch)
     return fg.printer_link('printer', 'SERIAL', 'code', 'a-test', heard.append)
+
+CODE = 'Zq7-not-a-code-81Jx'                                                                 # an access code no text holds by chance
+
+def test_the_access_code_goes_to_the_printer_as_its_password_under_tls_and_nowhere_else(state, monkeypatch):
+    """What the link does with the access code was not seen by any test: the stand-in for paho took every call and kept
+    none. The code is the password of the user "bblp" and nothing else; the link is set to TLS before it connects, to
+    the address asked for on port 8883; and neither the client's name, nor what is sent, nor the state folder has it."""
+    clients = paho(monkeypatch, answer=ENOUGH); monkeypatch.setattr(fg, 'time', type('Time', (), {'sleep': staticmethod(lambda s: None), '__getattr__': lambda self, name: getattr(time, name)})())
+    assert fg.read_status('192.0.2.50', 'SERIAL', CODE) == ENOUGH
+    [link] = clients; made, user, tls, connect = link.given
+    assert [what for what, _, _ in link.given] == ['Client', 'username_pw_set', 'tls_set_context', 'connect']
+    assert user == ('username_pw_set', ('bblp', CODE), {}) and connect == ('connect', ('192.0.2.50', 8883), {'keepalive': 30})
+    assert isinstance(tls[1][0], fg.ssl.SSLContext) and len(tls[1]) == 1 and not tls[2]
+    assert link.sent == [('subscribe', 'device/SERIAL/report'), ('publish', 'device/SERIAL/request', '{"pushing": {"sequence_id": "0", "command": "pushall"}}')]
+    assert CODE not in repr([made, tls, connect, link.sent]) and all(CODE not in f.read_text(errors='replace') for f in state.rglob('*') if f.is_file())
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'SERIAL': CODE}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'SER': 'Bambu Lab H2D'})
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: '192.0.2.50')
+    for how, error in (({'answer': ENOUGH}, None), ({'refuse': 'Bad user name or password'}, '192.0.2.50 refused the access code Bambu Studio holds for it')):
+        clients = paho(monkeypatch, **how); res = fg.evaluate(BLUE, CFG, 'Benchy')          # an answer, and a refusal: neither says the code, nor does the log
+        assert res['error'] == error and ('username_pw_set', ('bblp', CODE), {}) in clients[0].given and CODE not in fg.json.dumps(res) + fg.report_text(res)
+    assert clients[0].sent == [] and (state / 'state.json').exists()                         # a link that is refused asks for nothing; and the check was noted
+    assert all(CODE not in f.read_text(errors='replace') for f in state.rglob('*') if f.is_file())
+
+@pytest.mark.windows
+def test_the_access_code_is_in_nothing_the_guard_writes_prints_or_shows(state, tmp_path, monkeypatch, capsys):
+    """SECURITY.md says the access code goes to the printer and nowhere else. No test would have noticed it in the log or
+    in an answer: the only code the tests used was the word "code". With a code no text holds by chance: a check that
+    succeeds and one the printer refuses, the self-test, `trays`, `check --json`, and a follower whose link is refused.
+    The code is then in no file of the state folder (the log, state.json, learned.json), not in the output, not in an
+    answer, and in no text of the card."""
+    import guard_ui, guard_ledger as gl
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}, 'access_code': {'SERIAL': CODE}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'SER': 'Bambu Lab H2D'})
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: '192.0.2.50'); monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: None); monkeypatch.setattr(guard_ui, 'studio_windows', lambda *a: {})
+    monkeypatch.setattr(fg, 'time', type('Time', (), {'sleep': staticmethod(lambda s: None), '__getattr__': lambda self, name: getattr(time, name)})())
+    sliced_file = tmp_path / 'part.gcode'; sliced_file.write_text(gcode()); answers, texts, links = [], [], []
+    for how in ({'answer': ENOUGH}, {'refuse': 'Bad user name or password'}):
+        links += [paho(monkeypatch, **how)]
+        answers.append(fg.evaluate(BLUE, CFG, 'Benchy')); texts += [fg.report_text(answers[-1]), *(text for part in card_shown(monkeypatch, answers[-1])[:2] for text in part)]
+        fg.main(['selftest']); fg.main(['trays']); fg.main(['check', str(sliced_file), '--json'])
+    gl.enter('SERIAL', {'label': 'B1', 'type': 'PETG', 'colour': '#101010'}, 400)             # an entered amount: the printer is followed
+    watch = gl.JobWatch('SERIAL', dict(CFG)); monkeypatch.setattr(watch.stopped, 'wait', lambda seconds: True); monkeypatch.setattr(watch.stopped, 'is_set', lambda: bool(watch.said))
+    watch.run()
+    out, log = ''.join(capsys.readouterr()), (state / 'guard.log').read_text()
+    assert (answers[0]['error'], answers[0]['worst']) == (None, 'OK') and answers[1]['error'] == '192.0.2.50 refused the access code Bambu Studio holds for it'   # each did what it was to do
+    assert '[ok] Bambu Lab H2D: 2 spool(s), 2 with a known amount' in out and 'Bambu Lab H2D: 192.0.2.50 refused the access code' in out and '"worst": "OK"' in out
+    assert 'following the printer: 192.0.2.50 refused the access code Bambu Studio holds for it' in log and (state / 'state.json').exists()
+    assert len(links[0]) == 4 and len(links[1]) == 5 and all(('username_pw_set', ('bblp', CODE), {}) in link.given for made in links for link in made)   # and every link had the code
+    files = {str(f.relative_to(state)): f.read_text(errors='replace') for f in state.rglob('*') if f.is_file() and f != sliced_file}
+    assert {'guard.log', 'state.json'} <= set(files) and not [name for name, text in files.items() if CODE in text]
+    assert CODE not in out and CODE not in fg.json.dumps(answers) and not [text for text in texts if CODE in text]
 
 def test_a_message_that_is_json_but_no_object_does_not_end_the_link(monkeypatch):
     """A payload such as [1, 2] raised AttributeError in the link's own thread, which ended it: the read then failed
@@ -1475,7 +1813,16 @@ def test_install_starts_the_guard_whatever_becomes_of_its_list_of_printers(state
     was started."""
     done = install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: ['not', 'a', 'configuration'])
     assert fg.install() == (True, []) and done[-1] == 'start'
-    assert 'the printers could not be listed (AttributeError)' in capsys.readouterr().out
+    assert "the printers could not be listed (AttributeError: 'list' object has no attribute 'get')" in capsys.readouterr().out
+
+def test_install_does_not_take_a_state_file_held_elsewhere_for_a_missing_bambu_studio(state, monkeypatch, capsys):
+    """A printer is known, and the state file, where its address is kept, is held by another program while install
+    lists the printers: it printed "Bambu Studio's configuration was not found: the guard waits for it", since both
+    are errors of the same family."""
+    done = install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001')
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: (_ for _ in ()).throw(fg.StateBusy('the state folder was held elsewhere for more than 10 s')))
+    assert fg.install() == (True, []) and done[-1] == 'start'; out = capsys.readouterr().out
+    assert 'the printers could not be listed (StateBusy: the state folder was held elsewhere for more than 10 s)' in out and 'was not found' not in out
 
 def icon_menu(monkeypatch, guard):
     """The icon's menu as guard_ui builds it for a guard, on a stand-in for pystray: each item keeps its text, its
@@ -1537,12 +1884,12 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
     assert counted() == 280.0
     w = amount_asked(monkeypatch, row, res=res)
     assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
-    w.save(); assert w.acts == [] and w.closed() and counted() == 280.0                      # as it opened: closed, and nothing entered
+    w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0     # as it opened: closed, and nothing entered
     watch.look(dict(H2D_JOB, layer_num=120)); assert counted() == 280.0                      # nor is the running print taken off a second time
-    w = amount_asked(monkeypatch, row, res=res); w.spool.set('250'); w.save()               # one field changed: that is an amount
-    assert w.acts == [('amount', (row, 230.0)), ('spool', 250.0)] and w.closed()
+    w = amount_asked(monkeypatch, row, res=res); w.scale.set('500'); w.save()               # the scale's field changed: that is an amount
+    assert w.acts == [('amount', (row, 300.0)), ('spool', 200.0)] and w.closed()
     w = amount_asked(monkeypatch, row, res=res); w.scale.set('481'); w.scale.set('480'); w.save()
-    assert w.acts == [] and w.closed()                                                       # changed and put back is untouched too
+    assert w.acts == [('recheck', None)] and w.closed()                                      # changed and put back is untouched too
     fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('stale', True))      # out of date: no figure to start from, and nothing to save unseen
     w = amount_asked(monkeypatch, dict(row, grams=None, stale=1e6), res=res)
     assert (w.scale.get(), w.result['text']) == ('', '') and list(w.buttons) == ['Save', 'Forget this amount']
@@ -1551,6 +1898,69 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
         monkeypatch.setattr(fg, 'load_state', nothing)                                       # no entry, or a state file that cannot be read: empty, not the card's old figure
         assert amount_asked(monkeypatch, row, res=res).scale.get() == ''
     assert amount_asked(monkeypatch, row).scale.get() == ''                                  # nor without a printer to look it up for
+
+@pytest.mark.windows
+def test_the_window_of_an_amount_out_of_date_says_what_was_counted_last_and_why(state, monkeypatch):
+    """An entered amount goes out of date when the guard could not follow the printer: for one, whenever the printer was
+    switched off and on while the computer slept. The window then opened empty, and the figure the guard had counted
+    last was nowhere to be seen. One muted line says it, with what made it out of date. The fields stay as they
+    were, the scale's empty: the amount is what the user types, and the guard assumes nothing."""
+    import guard_ledger as gl, guard_ui
+    c3 = dict(EXT, label='C3'); res = {'printer': {'serial': 'SERIAL'}}; gl.enter('SERIAL', c3, 640.4); row = dict(c3, stale=time.time())
+    last = lambda w: [x.k['text'] for x in w.made if type(x).__name__ == 'Label' and x.k['text'].startswith('Last counted')]
+    assert last(amount_asked(monkeypatch, dict(c3, grams=640.4, entered=time.time()), res=res)) == []   # an amount that stands: the window starts from it and has no such line
+    gl.all_out_of_date('SERIAL', 'the printer was not followed for 540 minutes and has printed since')
+    w = amount_asked(monkeypatch, row, res=res); line = next(x for x in w.made if type(x).__name__ == 'Label' and x.k['text'].startswith('Last counted'))
+    assert line.k['text'] == ('Last counted: 640 g, out of date: the printer was not followed for 540 minutes and has printed since. '
+                              'If this is the same spool and nothing was printed from it since, it still holds that.')
+    assert (line.k['fg'], line.k['wraplength']) == (guard_ui.THEMES['dark']['muted'], 420)
+    assert (w.scale.get(), w.spool.get(), w.result['text'], w.wrong['text']) == ('', '200', '', '') and list(w.buttons) == ['Save', 'Forget this amount']
+    w.save(); assert not w.closed() and w.acts == [] and w.wrong['text'].startswith('The weight on the scale')   # nothing typed: nothing entered
+    w.scale.set('840'); w.save(); assert w.acts == [('amount', (row, 640.0)), ('spool', 200.0)] and w.closed()   # typed: an amount as any other
+    fg.update_state(lambda st: st['spools']['SERIAL']['C3'].pop('why'))                      # out of date and no reason kept with it
+    assert last(amount_asked(monkeypatch, row, res=res)) == ['Last counted: 640 g, out of date. If this is the same spool and nothing was printed from it since, it still holds that.']
+    assert last(amount_asked(monkeypatch, row)) == []                                        # no printer to look it up for: no line
+    for grams in (None, True, 'much', float('nan'), -5):                                     # nor for an entry that holds no amount
+        fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('grams', grams)); assert last(amount_asked(monkeypatch, row, res=res)) == []
+    for nothing in (lambda: {}, lambda: (_ for _ in ()).throw(fg.StateBusy('the state folder was held elsewhere for more than 10 s'))):
+        monkeypatch.setattr(fg, 'load_state', nothing); assert last(amount_asked(monkeypatch, row, res=res)) == []   # no entry, or a state file that cannot be read
+
+@pytest.mark.windows
+def test_an_empty_spools_weight_changed_beside_the_guards_own_figure_enters_no_amount(state, monkeypatch):
+    """The window opens with the guard's own figure in the scale's field: what it counts, 280 g, plus the empty spool's
+    weight of last time. With that weight alone changed, 200 to 250 g, Save entered 230 g as weighed: the count moved
+    by the difference, and nothing had been on a scale. While the scale's field is as it opened no amount is entered:
+    the result line says so before Save, the weight is kept for the next window, and the plate is checked again."""
+    import guard_ledger as gl
+    c3 = dict(EXT, label='C3'); res = {'printer': {'serial': 'SERIAL'}}; gl.enter('SERIAL', c3, 280); row = dict(c3, grams=280.0, entered=time.time())
+    counted = lambda: fg.load_state()['spools']['SERIAL']['C3']['grams']
+    w = amount_asked(monkeypatch, row, res=res); assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
+    w.spool.set('250'); assert w.result['text'] == '280 g of filament as counted: only the empty spool, 250 g, is kept'
+    w.save(); assert w.acts == [('spool', 250.0), ('recheck', None)] and w.closed() and counted() == 280.0
+    for nothing in ('', '0'):                                                                # the filament weighed alone, of a figure that was not weighed: nothing to keep
+        w = amount_asked(monkeypatch, row, res=res); w.spool.set(nothing); assert w.result['text'] == '280 g of filament as counted: no amount is entered'
+        w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0
+    w = amount_asked(monkeypatch, row, res=res); w.spool.set('heavy'); w.save()
+    assert not w.closed() and w.acts == [] and w.wrong['text'] == 'The empty spool: a number of grams between 0 and 5000.'
+    w.spool.set('250'); w.scale.set('500'); assert (w.wrong['text'], w.result['text']) == ('', '250 g of filament')
+    w.save(); assert w.acts == [('amount', (row, 250.0)), ('spool', 250.0)] and w.closed()   # the scale's field changed: that is an amount
+
+@pytest.mark.windows
+def test_an_amount_window_saved_as_it_opened_has_its_plate_checked_again(state, monkeypatch):
+    """Save with both fields as they opened closed the window and did nothing else. The window had shown what the guard
+    counts now, 280 g; the card it came from, made before a print, went on saying "400 g" and its result. Nothing is
+    entered still, and the guard is asked to check the plate again: the card then shows what is counted now."""
+    import guard_ledger as gl
+    running(monkeypatch, {'gcode_state': 'IDLE', 'ams': {'ams': []}, 'vt_tray': {'tray_type': 'PETG', 'tray_color': '101010FF', 'remain': -1}})
+    gl.enter('SERIAL', {'label': 'Ext', 'type': 'PETG', 'colour': '#101010'}, 400)
+    res = fg.evaluate(fg.parse_plate(gcode(weights='10', used='2', colours='#0A2989;#101010;#C12E1F')), CFG, 'Benchy')
+    assert fg.has_text(res['rows'][0]) == '400 g'
+    fg.update_state(lambda st: st['spools']['SERIAL']['Ext'].__setitem__('grams', 280.0))    # a print was counted since the card was made
+    guard = guard_with(); w = amount_asked(monkeypatch, res['rows'][0]['trays'][0], act=guard.act, res=res)
+    assert (w.scale.get(), w.result['text']) == ('480', '280 g of filament')
+    w.save(); assert w.closed() and w.acts == [('recheck', None)]
+    guard.todo.get(timeout=5)()
+    assert guard.card.shown == [('show', 0)] and fg.has_text(guard.card.res['rows'][0]) == '280 g' and fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 280.0
 
 def c3_reads(grams, tag='A' * 32, colour='0A2989', state='IDLE'):
     """The H2D with one blue PLA spool in C3, tagged, at this reading; another tag or colour is another spool."""
@@ -1589,6 +1999,84 @@ def test_a_weigh_in_is_kept_against_a_reading_asked_for_anew_or_not_at_all(state
     [w] = kept(); assert (w['reading'], w['weight'], w['spool']['id'], w['spool']['colour']) == (104, 86.0, 'A' * 32, '#0A2989')
 
 @pytest.mark.windows
+def test_the_weigh_in_window_stays_open_until_the_printer_was_asked_and_says_a_refusal_itself(state, monkeypatch):
+    """Save closed the window at once and the guard asked the printer afterwards. A weigh-in it then refused (the spool
+    still on the scale) was a card, "Check again, then weigh from the new card", with the weight typed gone, and the
+    new card did not offer the weigh-in: the offer comes once a week. The window stays open while the printer is
+    asked, Save says so and does nothing meanwhile; a refusal is its red line, with the weight still there, and is
+    no offer used up."""
+    now, on_the_scale = [blue_reads(110)], dict(blue_reads(110), ams={'ams': [{'id': '2', 'tray': [{'id': '2', 'state': 0}]}]})
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: now[0] if isinstance(now[0], dict) else (_ for _ in ()).throw(now[0]))
+    gn.save({'SERIAL': {'C3': weighed_before()}}); res = fg.evaluate(BLUE, MEASURED, 'Benchy'); c3 = res['weigh']
+    guard, again, cards = fg.Guard(dict(MEASURED), type('Root', (), {'quit': None})(), standing=False), [], []
+    monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title'])); monkeypatch.setattr(guard, 'say', lambda *a, **k: cards.append(a[0]))
+    offered = lambda: 'weigh' in fg.evaluate(BLUE, MEASURED, 'Benchy')
+    guard.act('asked', res, c3); assert not offered()                                        # as the card notes it once it is placed: not again for a week
+    w = amount_asked(monkeypatch, c3, True, act=guard.act, card=guard.card, res=res); save = next(x for x in w.made if type(x).__name__ == 'Button')
+    assert 'Before Save the spool must be back in its tray and read by the printer' in ' '.join(w.texts())
+    now[0] = on_the_scale; w.scale.set('342'); w.save()                                      # 92 g on a spool of 250 g, which is not back in C3
+    assert not w.closed() and (save.k['text'], save.k['state']) == ('Asking the printer…', 'disabled')
+    w.save(); save.keys['<Return>'](None); assert [name for name, _ in w.acts] == ['weigh']  # asked once, however often Save is pressed meanwhile
+    guard.todo.get(timeout=5)()
+    assert not w.closed() and (w.scale.get(), save.k['text'], save.k['state']) == ('342', 'Save', 'normal') and (cards, again) == ([], [])
+    assert w.wrong['text'] == 'C3 no longer holds the spool that card showed: weigh-in not saved. Put the spool back in its tray and, once the printer has read it, save again.'
+    now[0] = blue_reads(110); assert offered()                                               # refused: the offer was not used, and a new card makes it again
+    for status, why in ((dict(blue_reads(110), gcode_state='RUNNING'), "The Bambu Lab H2D is printing, and C3's reading is moving: weigh-in not saved. Weigh the spool from a new check when the print is over."),
+                        (blue_reads(118), 'C3 read 110 g on that card and reads 118 g now: weigh-in not saved. Check again, then weigh from the new card.'),
+                        (fg.PrinterError('printer did not report its status'), 'The printer could not be asked what C3 reads now (printer did not report its status): weigh-in not saved. Save again in a moment.')):
+        now[0] = status; w.save(); guard.todo.get(timeout=5)()
+        assert w.wrong['text'] == why and not w.closed() and (w.scale.get(), save.k['state']) == ('342', 'normal')
+    now[0] = blue_reads(110); w.save(); assert w.wrong['text'] == '' and not w.closed()
+    guard.todo.get(timeout=5)()                                                              # the spool is back: kept, the window closes, the plate is checked again
+    assert w.closed() and again == ['Benchy'] and [name for name, _ in w.acts] == ['weigh'] * 5 + ['spool'] and cards == []
+    kept = gn.load()['SERIAL']['C3']['weighs'][-1]; assert (kept['reading'], kept['weight']) == (110, 92.0)
+    assert not offered()                                                                     # weighed: not offered again for a week
+    fg.update_state(lambda st: st.pop('weigh_asked'))
+    w = amount_asked(monkeypatch, c3, True, act=guard.act, card=guard.card, res=res)        # a window closed while the printer is asked: the card says what the window cannot
+    now[0] = on_the_scale; w.scale.set('342'); w.save(); w.made[0].keys['<Escape>'](None); guard.todo.get(timeout=5)()
+    assert w.closed() and cards == ['Weigh-in not saved'] and 'C3: weigh-in not saved: C3 no longer holds the spool that card showed' in (state / 'guard.log').read_text()
+
+@pytest.mark.windows
+def test_a_weigh_in_refused_is_offered_again_by_the_check_that_follows_and_one_kept_is_not(state, monkeypatch):
+    """The card that offers "Weigh C3…" notes the offer as it shows: not again for a week for C3, nor for a day for any
+    tray. The window said "Put the spool on a scale"; Save with the spool there (or with the reading moved, or a job
+    started) was refused with "Check again, then weigh from the new card", and that card had no such button. A
+    refusal takes the note back, C3's and the day's, and no other tray's: the check that follows offers the weigh-in
+    again. A weigh-in that is kept brings no offer back. And the window says, before Save, that the spool must be
+    back in its tray and read by the printer."""
+    now, on_the_scale = [blue_reads(110)], dict(blue_reads(110), ams={'ams': [{'id': '2', 'tray': [{'id': '2', 'state': 0}]}]})
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: now[0])
+    gn.save({'SERIAL': {'C3': weighed_before()}}); gn.asked('SERIAL', 'A1', time.time() - 2 * gn.WEIGH_ANY)   # A1 was offered the day before yesterday
+    res = fg.evaluate(BLUE, MEASURED, 'Benchy'); guard = guard_with(MEASURED)
+    noted, kept = lambda: sorted(fg.load_state().get('weigh_asked', {}).get('SERIAL', {})), lambda: len(gn.load()['SERIAL']['C3']['weighs'])
+    def placed(res):                                                                         # the full card of an answer, which notes its offer once it is on the screen (guard_ui.Card.show)
+        if res.get('weigh'): guard.act('asked', res, res['weigh'])
+        return res.get('weigh', {}).get('label')
+    before = kept()
+    for moved in (on_the_scale, blue_reads(118), dict(blue_reads(110), gcode_state='RUNNING')):
+        assert placed(res) == 'C3' and noted() == ['', 'A1', 'C3'] and 'weigh' not in guard.again(res)   # offered once: a new check alone does not offer it again
+        now[0] = moved; guard.act('weigh', res, (res['weigh'], 92.0)); guard.todo.get(timeout=5)()
+        assert guard.card.shown[-1] == ('note', 'Weigh-in not saved') and guard.card.said[0].endswith(': weigh-in not saved. Check again, then weigh from the new card.')
+        assert noted() == ['A1'] and kept() == before
+        now[0] = blue_reads(110); guard.card.buttons['Check again'](); guard.todo.get(timeout=5)(); res = guard.card.res   # the spool is back in C3, and the user does what the card says
+        assert guard.card.shown[-1] == ('show', 0) and res['weigh']['label'] == 'C3'          # the new card offers the weigh-in again
+    assert placed(res) == 'C3'; guard.act('weigh', res, (res['weigh'], 92.0)); guard.todo.get(timeout=5)(); guard.todo.get(timeout=5)()   # kept, and the plate checked again by itself
+    assert kept() == before + 1 and guard.card.shown[-1] == ('show', 0) and 'weigh' not in guard.card.res and noted() == ['', 'A1', 'C3']
+    assert 'Before Save the spool must be back in its tray and read by the printer' in ' '.join(amount_asked(monkeypatch, res['rows'][0]['trays'][0], True).texts())
+
+def test_taking_back_a_weigh_ins_offer_leaves_a_note_it_cannot_read_as_it_is(state):
+    """The note of the offers is read from the state file, where a hand or a damaged file can leave it in any shape. A
+    number or a list in the place of the printers, or of a printer's trays, raised inside the refusal before the
+    window was told of it: its Save would have stayed at "Asking the printer…"."""
+    for note in (5, [1, 2], None, 'C3', {'SERIAL': 5}, {'SERIAL': ['C3', '']}, {'SERIAL': None}):
+        fg.update_state(lambda st: st.__setitem__('weigh_asked', note)); gn.unasked('SERIAL', 'C3')
+        assert fg.load_state()['weigh_asked'] == note
+    fg.update_state(lambda st: st.__setitem__('weigh_asked', {'SERIAL': {'C3': 1.0, 'A1': 2.0, '': 1.0}, 'OTHER': {'C3': 3.0}})); gn.unasked('SERIAL', 'C3')
+    assert fg.load_state()['weigh_asked'] == {'SERIAL': {'A1': 2.0}, 'OTHER': {'C3': 3.0}}   # the tray's note and the day's, of that printer
+    gn.unasked('SERIAL', 'C3'); gn.unasked('NONE', 'C3'); fg.update_state(lambda st: st.pop('weigh_asked')); gn.unasked('SERIAL', 'C3')   # nothing to take back
+    assert 'weigh_asked' not in fg.load_state()
+
+@pytest.mark.windows
 def test_the_amount_window_opens_on_the_screen_its_card_is_on(monkeypatch):
     """The window was held to x and y of 0 or more: with Bambu Studio on a screen left of the primary one, or above it,
     it opened at the edge of the primary screen, a screen away from the card that was clicked. It is held to the work
@@ -1607,6 +2095,32 @@ def test_the_amount_window_opens_on_the_screen_its_card_is_on(monkeypatch):
     assert placed((1800, 60), (0, 0, 1920, 1040)) == '+1620+0'                               # held inside that screen: its right edge, its top
     assert placed((1160, 440), (0, 0, 1920, 1040), scale=1.5) == '+1160+268'                 # the gap grows with the screen's scaling: 72 pixels at 150 %
     del asked[:]; assert placed((1160, 440), (0, 0, 1920, 1040), owner=None) == '+1160+292' and asked == [1]   # a card with no window of Bambu Studio's: by a window of its own
+
+@pytest.mark.windows
+def test_a_card_larger_than_bambu_studios_window_stays_on_its_screen(monkeypatch):
+    """In the corner the card was put by the window's bottom right edge and nothing else: one larger than a small window
+    stood with its header, its ✕ and its headline off the screen (1500 by 900 pixels in a window of 1366 by 728: at
+    '+-224+-228'). It is held to the work area of the screen that window is on, the card's top left corner first, as
+    the card beside a dialog is."""
+    import guard_ui, types
+    def placed(window, area, size=(300, 100), scale=1.0):
+        class User32:
+            IsIconic = staticmethod(lambda hwnd: 0)
+            def GetClientRect(self, hwnd, r): r._obj.right, r._obj.bottom = window[2] - window[0], window[3] - window[1]
+            def ClientToScreen(self, hwnd, p): p._obj.x += window[0]; p._obj.y += window[1]
+        monkeypatch.setattr(guard_ui, 'u32', User32()); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
+        monkeypatch.setattr(guard_ui, 'work_area', lambda hwnd: types.SimpleNamespace(left=area[0], top=area[1], right=area[2], bottom=area[3]))
+        tk_stand_in(monkeypatch); Toplevel = sys.modules['tkinter'].Toplevel
+        for name, value in (('winfo_reqwidth', size[0]), ('winfo_reqheight', size[1]), ('winfo_fpixels', 96.0 * scale)):
+            monkeypatch.setattr(Toplevel, name, lambda self, *a, value=value: value)
+        card = guard_ui.Card(None); card.win, card.owner = Toplevel(), 77; card.follow()
+        return card.win.k['geometry']
+    assert placed((0, 0, 1920, 1040), (0, 0, 1920, 1040)) == '+1530+884'                     # where it fits, as before: 90 and 56 pixels from the window's edges at 100 %
+    assert placed((0, 0, 1920, 1040), (0, 0, 1920, 1040), scale=1.5) == '+1485+856'          # and 135 and 84 at 150 %
+    assert placed((0, 0, 1366, 728), (0, 0, 1366, 728), size=(1500, 900)) == '+0+0'          # larger than the window and its screen: the header is what shows
+    assert placed((0, 0, 1366, 728), (0, 0, 1366, 728), size=(300, 900)) == '+976+0'         # too high alone
+    assert placed((-1920, 0, -554, 728), (-1920, 0, 0, 1040), size=(1500, 900)) == '+-1920+0'   # on a screen left of the primary one: held to that screen
+    assert placed((1500, 200, 2500, 900), (0, 0, 1920, 1040)) == '+1620+744'                 # a window with its corner past the screen's edge: the card is not out there with it
 
 @pytest.mark.windows
 def test_asking_for_a_screens_work_area_makes_no_new_type_each_time():
@@ -1647,6 +2161,17 @@ def test_the_one_line_cards_text_wraps_like_the_others(state, monkeypatch):
     res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
     text = next(w for w in card_widgets(monkeypatch, res, brief=8) if type(w).__name__ == 'Label' and 'against the spools' in w.k['text'])
     assert text.k['text'].endswith('which is printing a job the guard could not count') and text.k['wraplength'] == 520
+
+@pytest.mark.windows
+def test_the_line_under_a_full_cards_headline_wraps_like_its_footnote(state, monkeypatch):
+    """The line under the headline (the project's title, the plate, the printer's model, the time) had no wrap: the
+    title is as long as the file's name, and a long one made the card as wide as it, past a small window. It wraps
+    at the footnote's width."""
+    running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
+    title = ' '.join(['A bracket for the shelf in the hall, second try with the thicker walls and the holes moved 3 mm to the left'] * 2)
+    res = dict(fg.evaluate(fg.parse_plate(gcode()), CFG, title), plate_no=2)
+    under, footnote = [w for w in card_widgets(monkeypatch, res) if type(w).__name__ == 'Label' and (title in w.k['text'] or w.k['text'].startswith('Spools as the'))]
+    assert under.k['text'].startswith(title + ' · plate 2 · Bambu Lab H2D') and (under.k['wraplength'], footnote.k['wraplength']) == (620, 620)
 
 @pytest.mark.windows
 def test_the_footnote_says_whose_the_amounts_are_for_the_rows_shown(state, monkeypatch):
@@ -1694,6 +2219,17 @@ def test_one_amount_window_at_a_time_and_it_goes_with_its_card(state, monkeypatc
     again = amount_asked(monkeypatch, EXT, card=card); assert w.closed() and not again.closed() and again.made[0] is not w.made[0]
 
 @pytest.mark.windows
+def test_the_button_again_brings_back_an_amount_window_that_was_minimised(state, monkeypatch):
+    """The second click on "Amount in Ext…" lifted the window that is open and gave it the keyboard. One the user had
+    minimised stayed in the taskbar: lifting does not bring a minimised window back, and the button did nothing to
+    see. It is restored first."""
+    import guard_ui
+    card = guard_ui.Card(None); w = amount_asked(monkeypatch, EXT, card=card); window, made, did = w.made[0], len(w.made), []
+    for what in ('deiconify', 'lift', 'focus_force'): monkeypatch.setattr(type(window), what, lambda self, what=what: did.append(what), raising=False)
+    w.scale.set('640'); card.ask_amount(None, EXT)
+    assert did == ['deiconify', 'lift', 'focus_force'] and len(w.made) == made and w.scale.get() == '640' and not w.closed()
+
+@pytest.mark.windows
 def test_an_ampersand_in_a_projects_title_shows_as_one_in_the_icons_menu(state, monkeypatch):
     """A Windows menu takes "&" as "underline the next letter": "Black & White" showed as "Black _White"."""
     guard = guard_with(); menu = icon_menu(monkeypatch, guard); guard.deliver(answer(1, 'OK', 'Black & White'))
@@ -1710,8 +2246,9 @@ def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2))); res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
     edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
     for theme in ('light', 'dark'):
-        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button']
-        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this project']
+        tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar: they have no border
+        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button' and w.k['text'] not in tabs]
+        assert [w.k['text'] for w in buttons] == ['Apply recommended', 'Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
         assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
     assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
 
@@ -2014,6 +2551,24 @@ def test_a_printer_without_an_ams_is_judged_on_its_external_spool(state, monkeyp
     entered(monkeypatch, dict(NO_AMS, ams={'ams': []}))                                      # the list, with no AMS in it: judged, as before
     assert fg.evaluate(BLUE, CFG, 'Benchy')['worst'] == 'OK'
 
+def test_ams_data_that_says_no_ams_exists_is_a_printer_without_one(state, monkeypatch, capsys):
+    """"ams" without its list was the report in pieces whatever else it said: a printer without an AMS that sends its AMS
+    data with no list in it would have been answered "did not report its spools" at every check, for ever. The AMS
+    data itself says whether a unit exists (ams_exist_bits, "0" for none, as text or as a number): with that, and an
+    external spool named, it is a printer without an AMS, judged on that spool. No amount entered for an AMS tray ends
+    on it. Bits that name a unit, no bits, or no external spool: the report in pieces, as before."""
+    for bits in ('0', 0):
+        status = dict(NO_AMS, ams={'ams_exist_bits': bits, 'tray_now': '254', 'version': 3})
+        kept = entered(monkeypatch, status); res = fg.evaluate(BLUE, CFG, 'Benchy')
+        assert fg.can_judge(status) and not fg.has_spools(status), bits
+        assert res['error'] is None and res['worst'] == 'OK' and [(t['label'], t['grams']) for t in res['rows'][0]['trays']] == [('Ext', 400.0)], bits
+        assert fg.main(['trays']) == 0 and 'Bambu Lab H2D (printer), IDLE\n  Ext   PLA ' in capsys.readouterr().out and kept() == {'A1': 640.0, 'Ext': 400.0}
+    assert fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}, 'vir_slot': [dict(NO_AMS['vt_tray'])]})
+    for ams in ({'ams_exist_bits': '1'}, {'ams_exist_bits': '7', 'tray_now': '255'}, {'ams_exist_bits': None}, {'ams_exist_bits': False}, {'ams_exist_bits': ''}, {'ams_exist_bits': [0]}):
+        status = dict(NO_AMS, ams=ams); kept = entered(monkeypatch, status)
+        assert not fg.can_judge(status) and fg.evaluate(BLUE, CFG, 'Benchy')['error'] == 'the Bambu Lab H2D did not report its spools' and kept() == {'A1': 640.0, 'Ext': 400.0}, ams
+    assert not fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}}) and not fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}, 'vt_tray': None, 'vir_slot': None})
+
 @pytest.mark.windows
 def test_the_self_test_counts_the_external_spool_of_a_printer_without_an_ams(state, monkeypatch):
     """The same rule as a check: no "ams" at all and an external spool is a printer the guard can read; "ams" without its
@@ -2024,6 +2579,8 @@ def test_the_self_test_counts_the_external_spool_of_a_printer_without_an_ams(sta
     assert (True, 'Bambu Lab H2D: 1 spool(s), 1 with a known amount') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
     kept = entered(monkeypatch, dict(NO_AMS, ams={'tray_now': '255'}))
     assert (None, 'Bambu Lab H2D: it did not report its spools') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
+    kept = entered(monkeypatch, dict(NO_AMS, ams={'ams_exist_bits': '0', 'tray_now': '254'}))     # AMS data that says there is none
+    assert (True, 'Bambu Lab H2D: 1 spool(s), 1 with a known amount') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
 
 @pytest.mark.windows
 def test_setup_says_at_once_that_it_installs_and_a_second_one_meanwhile_does_nothing(state, monkeypatch):
@@ -2031,7 +2588,7 @@ def test_setup_says_at_once_that_it_installs_and_a_second_one_meanwhile_does_not
     eight seconds of listening for each printer that is off. A second double click in that time started a second
     install beside the first. A line now says at once that the install is under way, the install runs behind it, and
     the card comes as before; while it runs, a second setup finds the first one's mutex and leaves."""
-    done = install_on(monkeypatch); shown = set_up(monkeypatch, shown=done)
+    done = install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001'); shown = set_up(monkeypatch, shown=done)
     assert shown[:2] == [('line', 'Installing Bambu Filament Guard…'), 'shortcut read'] and 'start' in shown           # the line, before anything of the install
     assert shown[-2] == ('mutex let go', 7) and shown[-1][0] == 'Bambu Filament Guard is installed'                    # the next double click installs again
     done = install_on(monkeypatch); assert set_up(monkeypatch, mutex=None, shown=done) == []                           # one is at work: nothing is shown, nothing installed
@@ -2058,7 +2615,7 @@ def test_the_self_test_says_whether_it_is_this_copy_that_starts_with_windows(sta
     assert fg.main(['status']) == 0 and f'| starts automatically: another copy, in {points[0]} |' in capsys.readouterr().out
     points[0] = fg.HERE
     assert fg.selftest(CFG)[-1] == (True, 'It starts automatically') and fg.main(['status']) == 0 and '| starts automatically: yes |' in capsys.readouterr().out
-    points[0] = ''                                                                           # PowerShell could not read the shortcut
+    points[0] = ''                                                                           # the shortcut could not be read
     assert fg.selftest(CFG)[-1] == (None, 'A Startup shortcut is there, but where it points cannot be read')
 
 @pytest.mark.windows
@@ -2071,11 +2628,41 @@ def test_the_menus_start_automatically_leaves_the_shortcut_of_another_copy_alone
     guard = guard_with(); lnk.write_text(''); guard.toggle_autostart()
     assert lnk.exists() and guard.card.shown == [('note', 'The Startup shortcut was left alone')]
     assert guard.card.said == [f'It starts another copy of the guard, in {points[0]}: that copy\'s own menu, or its Uninstall.cmd, removes it.', 'To have this copy start with Windows in its place, install it: Install.cmd in its folder, or "install".']
-    points[0] = ''; guard = guard_with(); guard.toggle_autostart()                           # PowerShell cannot read it: whose it is cannot be told
+    points[0] = ''; guard = guard_with(); guard.toggle_autostart()                           # it cannot be read: whose it is cannot be told
     assert lnk.exists() and guard.card.said == ['Where it points could not be read, so it was not removed.']
     points[0] = fg.HERE; guard = guard_with(); guard.toggle_autostart()
     assert not lnk.exists() and guard.card.shown == [] and made == []                         # this copy's own: removed, as before
     guard.toggle_autostart(); assert made == [1] and guard.card.shown == []                   # and none there: made
+
+@pytest.mark.windows
+def test_the_menu_ticks_start_automatically_only_for_a_shortcut_that_starts_this_copy(state, tmp_path, monkeypatch):
+    """The tick stood whenever a Startup shortcut existed: also for one that starts another copy of the guard, in another
+    folder, of which the same menu item then says that it was left alone. It stands for this copy's own shortcut. The
+    menu asks at every change of the icon, so the shortcut is read again only when its file has changed."""
+    lnk, points, read = tmp_path / 'Bambu Filament Guard.lnk', [str(tmp_path / 'new' / 'app')], []
+    monkeypatch.setattr(fg, 'STARTUP_LNK', str(lnk)); monkeypatch.setattr(fg, 'shortcut_folder', lambda: (read.append(1), points[0])[1])
+    guard = guard_with(); settings = next(i.action for i in icon_menu(monkeypatch, guard).items if i.text == 'Settings')
+    item = next(i for i in settings.items if i.text == 'Start automatically'); ticked = lambda: item.how['checked'](item)
+    assert ticked() is False and read == []                                                   # no shortcut
+    lnk.write_text('another copy'); assert ticked() is False                                  # one that starts another copy
+    points[0] = fg.HERE; lnk.write_text('this copy, made anew'); assert ticked() is True
+    assert [ticked() for _ in range(5)] == [True] * 5 and len(read) == 2                      # read once for each shortcut file
+    points[0] = ''; lnk.write_text('one that cannot be read'); assert ticked() is False
+    lnk.unlink(); assert ticked() is False
+
+def test_what_is_kept_for_the_other_printers_stays_while_bambu_studios_configuration_cannot_be_read(state, monkeypatch):
+    """Which serials are printers is read from Bambu Studio's configuration at every look for an address. While that
+    could not be read (Bambu Studio writing it at that moment), the printer asked for was taken for the only one: the
+    addresses and listen times kept for the others went, and each was listened for again, eight seconds, at its next
+    check. What cannot be told is left as it is; an address that is no local one goes all the same."""
+    monkeypatch.setattr(fg, 'bs_conf', no_studio); listened = []
+    monkeypatch.setattr(fg, 'discover', lambda want, seconds=8.0: listened.append(want) or {}); monkeypatch.setattr(fg.time, 'time', lambda: 1000.0)
+    ips, times = {'SERIAL': '192.0.2.50', 'SERIAL2': '192.0.2.51'}, {'SERIAL': 900.0, 'SERIAL2': 950.0}
+    fg.update_state(lambda st: st.update(ips=dict(ips), listened=dict(times), discovered_at=990.0))
+    assert fg.printer_ip('SERIAL', CFG) == '192.0.2.50' and fg.printer_ip('SERIAL', CFG, refresh=True) == '192.0.2.50' and listened == []   # within its ten minutes
+    st = fg.load_state(); assert (st['ips'], st['listened']) == (ips, times)
+    fg.update_state(lambda st: st['ips'].update(SERIAL2='printer.example.net'))
+    assert fg.printer_ip('SERIAL', CFG) == '192.0.2.50' and fg.load_state()['ips'] == {'SERIAL': '192.0.2.50'} and fg.load_state()['listened'] == times
 
 def test_one_printer_found_does_not_keep_another_from_being_looked_for(state, monkeypatch):
     """A printer whose address is kept is listened for again at most every ten minutes, when it does not answer there.
@@ -2105,3 +2692,17 @@ def test_printing_cannot_fail_on_a_name_outside_the_code_page(monkeypatch):
     assert narrow.buffer.getvalue().endswith(b'starts automatically: C:\\Users\\?ukasz\n')
     monkeypatch.setattr(sys, 'stdout', None); monkeypatch.setattr(sys, 'stderr', None)   # pythonw
     fg.plain_output(); print('Принтер'); assert sys.stdout is not None and sys.stdout is sys.stderr
+
+
+def test_unreleased_entries_stop_only_the_build_that_publishes():
+    """A feature branch adds its changelog entry under [Unreleased]; its pull request's build publishes nothing and goes
+    on. The run that publishes stops on them, as before, and the workflow asks for leniency on pull requests alone."""
+    import importlib.util, os
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location('release_notes', os.path.join(here, '.github', 'scripts', 'release_notes.py'))
+    notes = importlib.util.module_from_spec(spec); spec.loader.exec_module(notes)
+    log = '# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A tab.\n\n## [9.9.9] - 2026-12-17\n\n### Fixed\n\n- A bug.\n'
+    with pytest.raises(SystemExit, match='Unreleased'): notes.section(log, '9.9.9')
+    assert notes.section(log, '9.9.9', pull_request=True) == '### Fixed\n\n- A bug.'
+    flow = open(os.path.join(here, '.github', 'workflows', 'release.yml'), encoding='utf-8').read()
+    assert "github.event_name == 'pull_request' && '--pull-request'" in flow
