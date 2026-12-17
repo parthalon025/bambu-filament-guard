@@ -6,6 +6,7 @@ What the guard does from the moment a plate is sliced, what its card and icon sh
 
 - [How it works](#how-it-works)
 - [The card](#the-card)
+- [Apply recommended, in "Send print job"](#apply-recommended-in-send-print-job)
 - [The icon and its settings](#the-icon-and-its-settings)
 - [What the results mean](#what-the-results-mean)
 - [Before you print](#before-you-print)
@@ -59,6 +60,16 @@ The full card has four tabs. The last one you used is the one the next card open
 ### Adding a tab or a button
 
 A module adds its own tab and button without touching the card: `guard_ui.register_tab(key, label, build, badge, order)`, `guard_ui.register_button(key, label, action_name, show_when, tab)` and `filament_guard.register_action(name, fn)`, and its name in `guard_ui.EXTENSIONS`, which are imported once at the first full card. The card's own tabs and buttons are registered the same way. The signatures are in the docstring at the top of [`guard_ui.py`](../guard_ui.py).
+
+## Apply recommended, in "Send print job"
+
+With "Send print job" open, "Apply recommended" sets each filament's tray in that dialog to the one the guard recommends, as you would by hand: it presses the filament's box, presses the tray in the list that opens, then opens the list once more and reads which tray has Bambu Studio's check mark. A filament counts as set only when the check mark is on the tray asked for. When Bambu Studio took another tray, the guard puts the filament back on the tray it was on. What it did not set, it names, with why, for you to pick: "Set B2 for filament 1; pick C1 for filament 2 yourself (C1 is greyed out in the tray list: Bambu Studio does not offer it for this filament)."
+
+It takes a second or two a filament, and the tray list opens and closes while it works: leave the dialog alone until the card answers. The pointer does not move. The presses go to the box's and the tray's own windows and to no other, so none can land on Send.
+
+It never presses Send or Print, sends the printer nothing, changes nothing in the project, and touches no other setting of the dialog. A filament it was not asked to set, or whose tray it cannot confirm, is left as it was. It sets nothing, and says why, when the dialog is not open; when the dialog's filaments are not those of the plate the card checked (it compares their number and colours: another plate is chosen there, most likely); and when Bambu Studio is not 2.9, the version whose dialog it was written from. It leaves a filament to you when it cannot see which tray that filament is on now (it could not put it back), when the tray is an external spool, when the list greys the tray out for that filament, and when it cannot tell the tray from the others in the list. See [Limits](limits.md).
+
+`python guard_send.py` prints what the guard reads in the open dialog, and in a tray list you opened by hand, without pressing anything. `python guard_send.py 1=C1 2=B2` checks the newest slice against the printer, then sets those trays.
 
 ## The icon and its settings
 
