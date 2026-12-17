@@ -6,8 +6,10 @@ What the guard does from the moment a plate is sliced, what its card and icon sh
 
 - [How it works](#how-it-works)
 - [The card](#the-card)
+- [Apply recommended, in "Send print job"](#apply-recommended-in-send-print-job)
 - [The icon and its settings](#the-icon-and-its-settings)
 - [What the results mean](#what-the-results-mean)
+- [Before you print](#before-you-print)
 
 ## How it works
 
@@ -50,7 +52,7 @@ The full card has four tabs. The last one you used is the one the next card open
 | Copy | The plain-text answer on the clipboard; on the Insights tab, the restock list. |
 | Check all plates | Checks the plates of the project together (where this version has that). |
 | Check again | Asks the printer again, for the same slice: after swapping a spool, no re-slice is needed. |
-| Ignore for this project | This finding, on this plate of the project, shows as one line from now on, and not beside "Send print job". It ends, and the full card shows again, when a filament's result changes or the plate uses other filaments; when a filament falls more than 5 g further short than it was when you ignored it; after 7 days; and with "Stop ignoring" on the full card (Details). Another plate of the project is not covered. A project that was never saved has no name of its own: there the ignore holds for the folder Bambu Studio keeps that project's slices in, and reaches no other unsaved project. |
+| Ignore for this plate | This finding, on this plate of the project, shows as one line from now on, and not beside "Send print job". It ends, and the full card shows again, when a filament's result changes or the plate uses other filaments; when a filament falls more than 5 g further short than it was when you ignored it, whether of the spools AMS auto refill goes on between or of all its spools (filaments that share a spool are measured by what they need together); after 7 days; and with "Stop ignoring" on the full card (Details). Another plate of the project is not covered. The guard tells a plate by the number Bambu Studio gives its sliced file, which another plate of the project can have after Bambu Studio is started again: so the ignore also ends when the plate's layer count is another, or a filament's sliced amount is more than 5 g from what it was. A plate you change that much and slice again is asked about once more. A project that was never saved has no name of its own: there the ignore holds for the folder Bambu Studio keeps that project's slices in, and reaches no other unsaved project. |
 | Amount in A3… | For a spool the printer cannot measure: enter the grams left. See [Spools without a reading](manual-amounts.md). |
 | Weigh C3… | Offered when weighing that spool would settle the answer: enter the grams on it. See [Learning, weigh-ins](learning.md#weigh-ins). |
 | Details | On the one-line card: the full table. |
@@ -58,6 +60,16 @@ The full card has four tabs. The last one you used is the one the next card open
 ### Adding a tab or a button
 
 A module adds its own tab and button without touching the card: `guard_ui.register_tab(key, label, build, badge, order)`, `guard_ui.register_button(key, label, action_name, show_when, tab)` and `filament_guard.register_action(name, fn)`, and its name in `guard_ui.EXTENSIONS`, which are imported once at the first full card. The card's own tabs and buttons are registered the same way. The signatures are in the docstring at the top of [`guard_ui.py`](../guard_ui.py).
+
+## Apply recommended, in "Send print job"
+
+With "Send print job" open, "Apply recommended" sets each filament's tray in that dialog to the one the guard recommends, as you would by hand: it presses the filament's box, presses the tray in the list that opens, then opens the list once more and reads which tray has Bambu Studio's check mark. A filament counts as set only when the check mark is on the tray asked for. When Bambu Studio took another tray, the guard puts the filament back on the tray it was on. What it did not set, it names, with why, for you to pick: "Set B2 for filament 1; pick C1 for filament 2 yourself (C1 is greyed out in the tray list: Bambu Studio does not offer it for this filament)."
+
+It takes a second or two a filament, and the tray list opens and closes while it works: leave the dialog alone until the card answers. The pointer does not move. The presses go to the box's and the tray's own windows and to no other, so none can land on Send.
+
+It never presses Send or Print, sends the printer nothing, changes nothing in the project, and touches no other setting of the dialog. A filament it was not asked to set, or whose tray it cannot confirm, is left as it was. It sets nothing, and says why, when the dialog is not open; when the dialog's filaments are not those of the plate the card checked (it compares their number and colours: another plate is chosen there, most likely); and when Bambu Studio is not 2.9, the version whose dialog it was written from. It leaves a filament to you when it cannot see which tray that filament is on now (it could not put it back), when the tray is an external spool, when the list greys the tray out for that filament, and when it cannot tell the tray from the others in the list. See [Limits](limits.md).
+
+`python guard_send.py` prints what the guard reads in the open dialog, and in a tray list you opened by hand, without pressing anything. `python guard_send.py 1=C1 2=B2` checks the newest slice against the printer, then sets those trays.
 
 ## The icon and its settings
 
@@ -69,18 +81,18 @@ Its colour and tooltip are the last result, with its project and plate; while a 
 - Reserve: 2, 3 or 5 % of the full spool (`spool_reserve_pct`)
 - Learn from prints, tray by tray (`learn`, on; see [Learning](learning.md))
 - Measure the reserve from past prints (experimental) (`measured_reserve`, off; see [Learning, the measured reserve](learning.md#the-measured-reserve) before turning it on)
-- Start automatically (turned off, it removes the Startup shortcut only when that is this copy's own; one that starts another copy of the guard, in another folder, is left alone, and a card says so)
+- Start automatically (ticked when the Startup shortcut starts this copy; turned off, it removes the Startup shortcut only when that is this copy's own; one that starts another copy of the guard, in another folder, is left alone, and a card says so)
 - Forget what was learned…: asks first, on a card with "Forget" and "Keep". Learning then starts again from nothing; what was learned is kept beside it as `learned.json.forgotten`, one copy, replaced the next time something is forgotten (see [Learning](learning.md))
 
 Settings are saved to `config.json` in `%LOCALAPPDATA%\BambuFilamentGuard\`, beside the log and the state, so an update into a new folder keeps them. The file holds only what was changed. Up to 1.4.0 it was beside the script (`app\config.json` in the packaged folder): with no settings in the new place yet, the guard brings that file over when it finds it beside its own script, and `Install.cmd` from the folder of the copy installed before (see [Updating](../README.md#updating)). The keys, their defaults and their meaning are `DEFAULTS` at the top of [`filament_guard.py`](../filament_guard.py). When the file cannot be written (the disk full, the file held by another program), a setting you change is in force until the guard stops, and a card says that it was not kept.
 
-The file can be written by hand; the guard reads it when it starts, so a change made while it runs takes effect at its next start (Quit in the icon's menu, then start it again). A setting changed from the menu meanwhile is set in the file as it then is: the rest of what you wrote stays. Every value is checked. One the guard cannot use (a number in quotes, `"false"` in quotes where `false` belongs, a name in `popup_on` that is no result) is not used: that setting alone stays at its default, and a card when the guard starts and the self-test say which. A file the guard cannot read at all (a comma too many, an encoding other than UTF-8) leaves every setting at its default, and the same card says "config.json cannot be read", with the place where reading stopped; before the guard next saves a setting, it copies that file to `config.json.unreadable`. A printer that does not announce itself on your network can be given its address there, by its serial number:
+The file can be written by hand; the guard reads it when it starts, so a change made while it runs takes effect at its next start: Quit in the icon's menu, then open `Install.cmd` again (from source, `python filament_guard.py install`), which starts it; or it starts at your next logon. A setting changed from the menu meanwhile is set in the file as it then is: the rest of what you wrote stays. When the file as you left it cannot be read (a comma too many), nothing is saved over it: the setting is in force until the guard stops, and a card says that it was not kept and where in the file reading stopped. The amount window still stores the amount; the empty spool's weight alone is not kept, and the log says so. Every value is checked. One the guard cannot use (a number in quotes, `"false"` in quotes where `false` belongs, a name in `popup_on` that is no result) is not used: that setting alone stays at its default, and a card when the guard starts and the self-test say which, until the setting is changed from the menu. They also name a key that is no setting (`margin_pc` for `margin_pct`): it is not used. A file the guard cannot read at all (a comma too many, an encoding other than UTF-8) leaves every setting at its default, and the same card says "config.json cannot be read", with the place where reading stopped; the guard does not change such a file. A printer that does not announce itself on your network can be given its address there, by its serial number:
 
 ```json
 {"printers": {"<serial>": {"ip": "192.168.1.50"}}}
 ```
 
-The address as plain text, `{"printers": {"<serial>": "192.168.1.50"}}`, is read as well. The guard finds a printer by listening for what the printer announces on the local network (UDP ports 2021 and 1990). When a card says that a printer is not announcing itself although it is on, Windows Firewall may be keeping those announcements from the guard: allow the guard (`pythonw.exe`) on private networks, or give the address as above. An announcement is taken only when it names a local address: a printer with a public address must be named in `config.json`. Any device on the network can send such an announcement; with the address in `config.json` the guard does not listen for that printer at all (see [SECURITY.md](../SECURITY.md)).
+The address as plain text, `{"printers": {"<serial>": "192.168.1.50"}}`, is read as well, and the serial number in capitals or small letters. An address under a serial number that is no printer's in Bambu Studio is not used: the card at the start and the self-test say so. The guard finds a printer by listening for what the printer announces on the local network (UDP ports 2021 and 1990). When a card says that a printer is not announcing itself although it is on, Windows Firewall may be keeping those announcements from the guard: allow the guard (`pythonw.exe`) on private networks, or give the address as above. An announcement is taken only when it names a local address: a printer with a public address must be named in `config.json`. Any device on the network can send such an announcement; with the address in `config.json` the guard does not listen for that printer at all (see [SECURITY.md](../SECURITY.md)).
 
 ## What the results mean
 
@@ -105,3 +117,17 @@ For each filament that has enough, the answer names the tray to pick at "Send pr
 ### The reserve
 
 The AMS's figure is an estimate: it counts what it has fed, so its error grows as the spool empties. On 2026-11-19 a 1 kg spool reported at 105 g ran dry after 84-85 g, one gram before the end of a print that needed 85.3 g. So "enough" asks for the need plus the larger of 10 % of the need (`margin_pct`) and 3 % of a spool's full weight (`spool_reserve_pct`: 30 g on a 1 kg spool). The spool is the largest of those the filament could be printed from, whichever of them is the fullest: with a 250 g and a 1 kg spool of one filament loaded, the 3 % is 30 g. A spool whose full weight the printer does not report counts as a 1 kg spool here, and so does a spool whose amount you entered by hand, unless you entered more than 1 kg: that amount rests on a kitchen scale and a typed empty-spool weight. Below the reserve the result is "tight", and the full card shows. An experimental setting, off unless you turn it on, measures the reserve from the guard's own past forecasts instead (see [Learning, the measured reserve](learning.md#the-measured-reserve)).
+
+## Before you print
+
+Beside "is there enough", the guard reads what the printer already reports and lists what a print could fail on. It shows nothing when nothing is wrong, and nothing where the printer does not say.
+
+| Finding | Level | When |
+| --- | --- | --- |
+| Damp filament | warning | A moisture-sensitive filament (PETG, PA, PC, TPU, PVA, PET-CF, PA-CF and the like) that this print could use sits in an AMS at or above `humidity_warn_pct` (30 %). Where the AMS reports only its 1-5 level (5 is driest), level `humidity_warn_level` (2) or lower. The spool's own drying temperature and time are given when it has them. |
+| Nozzle diameter | danger | The slice's nozzle diameter differs from the nozzle fitted, for each nozzle the print uses. |
+| Abrasive filament | danger | Carbon- or glass-fibre filament (CF, GF) on a nozzle that is not hardened. Hardened steel and tungsten carbide count as hardened; a nozzle whose type the printer does not report is not judged. |
+| Temperature | warning | The slice's nozzle temperature is outside the `nozzle_temp_min` to `nozzle_temp_max` of a spool the filament could be printed from. |
+| Printer errors | by their level | Each active HMS error: fatal and serious are danger, common a warning, with its code and the link to Bambu's wiki. The AMS's come first. |
+
+The two thresholds are in `config.json` like the others. The guard only reads the printer: it never starts a drying cycle, so drying is yours to start. The codes and types are read as Bambu Studio reads them.

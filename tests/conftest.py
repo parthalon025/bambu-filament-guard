@@ -23,6 +23,7 @@ def state(tmp_path, monkeypatch):
     it wrote to the owner's real folder, issue 26). A test that needs the path asks for `state` by name."""
     monkeypatch.setattr(fg, 'STATE_DIR', str(tmp_path)); monkeypatch.setattr(fg, 'CONFIG', str(tmp_path / 'config.json'))
     monkeypatch.setattr(fg, 'CONFIG_BEFORE', str(tmp_path / 'before' / 'config.json'))    # not a config.json that may lie beside the script
+    monkeypatch.setattr(fg, 'BS_DATA', str(tmp_path / 'BambuStudio'))    # nor Bambu Studio's own: its printers would be judged against this machine's
     return tmp_path
 
 
