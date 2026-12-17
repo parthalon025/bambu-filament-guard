@@ -487,11 +487,14 @@ def test_the_card_says_that_an_ignore_is_for_this_plate(state, monkeypatch):
     """An ignore is kept per plate of a project, as the full card's footnote and the docs say: another plate of that
     project still warns. The button said "Ignore for this project", and the one line of an ignored finding "Ignored
     for this project": more than the guard does."""
+    import guard_ui
     first = blue_print(monkeypatch, 60, 55); ignored = dict(first, ignored=True)
-    assert card_shown(monkeypatch, first)[1] == ['Check again', 'Ignore for this plate']
+    tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar
+    bar = lambda buttons: [b for b in buttons if b not in tabs]
+    assert bar(card_shown(monkeypatch, first)[1]) == ['Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
     assert card_shown(monkeypatch, ignored, brief=8)[:2] == (['Not enough filament for this print', 'Ignored for this plate'], ['Details'])
     labels, buttons, _ = card_shown(monkeypatch, ignored)
-    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and buttons == ['Check again', 'Stop ignoring']
+    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and bar(buttons) == ['Copy', 'Check all plates', 'Check again', 'Stop ignoring']
 
 @pytest.mark.windows
 def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_project(state, tmp_path, monkeypatch):
