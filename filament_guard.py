@@ -1644,7 +1644,7 @@ class Guard:
             if new['error']: return refuse(f"The printer could not be asked what {label} reads now ({new['error']})")
             if new['printer']['state'] in BUSY: return refuse(f"The {new['printer']['model']} is printing, and {label}'s reading is moving", 'Weigh the spool from a new check when the print is over.')
             if not now or now.get('reading') is None or (now.get('spool'), now['type'].upper(), now['colour']) != (tray.get('spool'), tray['type'].upper(), tray['colour']):
-                return refuse(f'{label} no longer holds the spool that card showed', 'Put the spool back in its tray, then save again.')
+                return refuse(f'{label} no longer holds the spool that card showed', 'Put the spool back in its tray and, once the printer has read it, save again.')
             if abs(now['reading'] - tray['reading']) > WEIGH_MOVED:
                 return refuse(f"{label} read {tray['reading']:.0f} g on that card and reads {now['reading']:.0f} g now", 'Check again, then weigh from the new card.')
             try: guard_learn.weigh(res['printer']['serial'], label, now['reading'], grams,
