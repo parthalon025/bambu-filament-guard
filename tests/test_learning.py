@@ -269,6 +269,15 @@ def test_a_run_dry_that_was_none_can_be_taken_back_and_the_rest_stays(state, mon
         capsys.readouterr(); assert fg.main(['learned', '--forget-dry'] + args) == 1 and capsys.readouterr().out == why + '\n'
     with pytest.raises(SystemExit): fg.main(['learned', '--forget-weigh', 'C3', '--forget-dry', 'C3'])
 
+def test_a_tray_that_empties_without_a_reading_of_it_makes_the_record_unsound(state):
+    """gone(), for a tray it has no reading of, returned without a word and left the job sound. The recorder follows a
+    tray only from a look that has its reading, so look() does not get there today; gone() is called here as it would
+    be, and the job is then not sound."""
+    benchy(); rec = gn.Recorder('SERIAL'); rec.look(h2d('RUNNING', 3, 40.0), 3.0)
+    tr = rec.job['trays']['C3']; tr.update(last=None, read=None)
+    rec.gone('C3', tr, 3, 6.0, h2d('RUNNING', 3, None))
+    assert not rec.job['sound'] and rec.job['why'] == ['C3 emptied before any reading of it'] and 'SERIAL' not in gn.load()
+
 def test_each_number_is_used_only_past_its_threshold():
     at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
     assert not gn.rules({})['dry']['used'] and gn.rules({'dry': [{'at': at, 'reading': 20.0}]})['dry']['value'] == 20.0         # dry: from the first

@@ -776,7 +776,7 @@ class Recorder:
         in a job followed without a gap. A reading from before the computer slept is what the tray read hours and many
         grams earlier, and went into every tray of the printer as its reading at empty."""
         reading, job = tr['last'], self.job
-        if reading is None: return
+        if reading is None: self.unsound(f'{label} emptied before any reading of it'); return
         if not job['profile']:                                         # what the print draws on, and when, cannot be told
             fg.log(f'{label} emptied during "{job["name"]}", a print not sliced on this computer: nothing learned from it')
             self.unsound(f'{label} emptied'); return
