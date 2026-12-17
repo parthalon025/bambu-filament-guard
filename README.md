@@ -168,7 +168,7 @@ It takes a second or two a filament, and the tray list opens and closes while it
 | Colour not loaded | The material is loaded, this colour of it is not. The nearest spool is named and counts for nothing. |
 | Unknown | The matching spool reports no remaining amount, a print the guard could not count is drawing on it, or Bambu Studio gives the filament no weight. Shown as one line, like "enough", unless "Warn when a spool's amount is unknown" is ticked in the icon's settings. |
 
-The reserve is the larger of 10 % of the need and 3 % of a spool's full weight (30 g on a 1 kg spool). Matching and the reserve are explained in [Using the guard](docs/using.md).
+By default the reserve is the larger of 10 % of the need and 3 % of a spool's full weight (30 g on a 1 kg spool); both are settings. Matching and the reserve are explained in [Using the guard](docs/using.md).
 
 ## Commands
 
