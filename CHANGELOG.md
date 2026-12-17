@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- `guard_send.fill`, for "Apply recommended": puts the recommended trays into an open "Send print job" dialog. It presses each filament's box and its tray, then opens the tray list again and reads Bambu Studio's check mark: a filament counts as set only when the mark is on the tray asked for, and one that Bambu Studio set to another tray is put back. It never presses Send or Print, sends the printer nothing and changes nothing in the project. What it does not set it names, with why, to pick by hand (`guard_send.summary`). Bambu Studio 2.9 only; on another version, with the dialog closed, or with another plate chosen there, it sets nothing. `python guard_send.py` shows what it reads in the open dialog without pressing anything. Not yet run on Bambu Studio's own dialog: see "Limits".
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
