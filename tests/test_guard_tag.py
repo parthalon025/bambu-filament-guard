@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
@@ -37,6 +39,17 @@ def build(**over):
 def test_spec_is_vendored_beside_the_code():
     assert ot.SPEC_FILE.exists(), "the spec must ship with the code, never be fetched"
     assert ot.SPEC_FILE.parent == ot.Path(ot.__file__).parent
+
+
+def test_the_built_guard_ships_the_spec():
+    # build.py copies a fixed tuple of files into the zip beside the code. A merge that takes the other side of that
+    # line drops the spec without a word: the built guard then reads no spool tag, and every other test still passes,
+    # as they run from the source folder. The tuple itself is read, not the file's text, where a comment naming the
+    # spec would keep a text search green.
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "build.py").read_text(encoding="utf-8"))
+    tuples = [{e.value for e in n.elts if isinstance(e, ast.Constant)} for n in ast.walk(tree) if isinstance(n, ast.Tuple)]
+    copied = [names for names in tuples if "README.md" in names]          # the files copied beside the code
+    assert len(copied) == 1 and ot.SPEC_FILE.name in copied[0], copied
 
 
 def test_spec_loads_and_declares_its_version():

@@ -18,7 +18,7 @@ for m in (tkinter, _tkinter, six, pystray, mqtt, Image, fg, guard_ui, guard_ledg
 for name in ('Install.cmd', 'Uninstall.cmd', 'README.txt'):
     data = open(os.path.join(home, name), 'rb').read()
     assert b'\r\n' in data and b'\r\r' not in data, f'{name}: line ends'
-for name in ('README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md', 'docs'): assert os.path.exists(os.path.join(home, 'app', name)), f'app/{name} is not in the zip'
+for name in ('opentag3d_spec.json', 'README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md', 'docs'): assert os.path.exists(os.path.join(home, 'app', name)), f'app/{name} is not in the zip'   # the spec: else a built guard reads no spool tag
 for name in ('LICENSE.txt', os.path.join('tcl', 'tk8.6', 'license.terms')): assert os.path.exists(os.path.join(home, name)), f'{name} is not in the zip'
 held = sorted(d[:-len('.dist-info')] for d in os.listdir(os.path.join(home, 'Lib', 'site-packages')) if d.endswith('.dist-info'))
 mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='ci')            # the call printer_link makes
