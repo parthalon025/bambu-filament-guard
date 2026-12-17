@@ -689,6 +689,8 @@ class Recorder:
     cancelled, or replaced by another job."""
     def __init__(self, serial):
         self.serial, self.job, self.last = serial, None, None          # last: (when, state, layer, {label: tray}) of the look before
+        self.told = None                                                # the key of the last job open() was asked about: a job matched to
+                                                                        # no slice is said once, also when no record opens and it is asked again
 
     def look(self, status, now=None):
         now = time.time() if now is None else now
@@ -746,9 +748,14 @@ class Recorder:
     def open(self, status, key, now):
         """A job record, or None when the job's trays cannot be named: then nothing of it can be told by tray. Not sound
         from the start when the plate is kept in several slices that fit the job and differ (gl.versions): which of them
-        the printer runs cannot be read, and the record took the newest one's grams."""
+        the printer runs cannot be read, and the record took the newest one's grams. A job matched to no slice
+        (gl.unmatched) is said in the log, with why: only how low its trays fed is recorded of it. Up to now that went
+        unsaid, and learning had nothing of most prints of a project with several plates."""
         trays, slices = fg.trays_of(status)[0], fg.load_state().get('slices', [])
         s, pairs, _ = gl.paired(status, slices, [t['label'] for t in trays])
+        why = '' if s or key == self.told else gl.unmatched(status, slices)
+        self.told = key
+        if why: fg.log(f'{why}; learning records only how low its trays fed')
         again = ['the plate was sliced again: which of its slices is printed cannot be told'] if len(gl.versions(status, slices)) > 1 else []
         labels = gl.mapped_labels(status)
         drawn = {l for l, _ in pairs} or ({l for l in labels if l} if labels and None not in labels else set())
@@ -792,7 +799,7 @@ class Recorder:
         reading, job = tr['last'], self.job
         if reading is None: self.unsound(f'{label} emptied before any reading of it'); return
         if not job['profile']:                                         # what the print draws on, and when, cannot be told
-            fg.log(f'{label} emptied during "{job["name"]}", a print not sliced on this computer: nothing learned from it')
+            fg.log(f'{label} emptied during "{job["name"]}", a print matched to no slice with a per-layer profile: nothing learned from it')
             self.unsound(f'{label} emptied'); return
         feeding = sum(self.given(job, label, max(0, layer - 1), layer + 1)) > 0
         if reading > DRY_MOST or not feeding:

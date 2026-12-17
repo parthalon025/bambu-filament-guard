@@ -75,6 +75,22 @@ def test_a_whole_print_is_recorded_tray_by_tray(state):
     assert job['samples'] == [[n, 498 - 4 * (n - 1)] for n in range(1, 11)]                                      # the start of each layer
     assert job['sliced'] == {'from': 1, 'to': None, 'printed': pytest.approx(40.0), 'purge': 0.0} and job['layer0'] == pytest.approx(1.0)
 
+def test_a_job_is_recorded_from_its_slice_whatever_plate_the_printer_names(state):
+    """Modu_Pot, 2026-12-14: the guard kept its slice as plate 3, a number Bambu Studio gives its temporary file, and the
+    printer named the job's file another plate. Nothing matched it, and learning kept only how low C3 fed: no record of
+    the print, and nothing in the log. The job is now matched by its project, layers and filaments, and recorded."""
+    fg.remember_slice('Modu_Pot', 3, {'layers': 10, 'filaments': [{'slot': 7, 'grams': 41.0}]}, kept({7: [1.0] + [4.0] * 10}))
+    modu_pot = lambda state, layer, status, t: (dict(status, subtask_name='Modu_Pot_140mm', gcode_file='/data/Metadata/plate_1.gcode'), t)
+    run_job(gn.Recorder('SERIAL'), fault=modu_pot)
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert job['job'] == 'Modu_Pot_140mm' and job['sound'] and job['whole'] and job['sliced']['printed'] == pytest.approx(40.0) and job['score']
+    assert 'matched to no slice' not in (state / 'guard.log').read_text()
+    gn.forget(); taller = lambda state, layer, status, t: (dict(modu_pot(state, layer, status, t)[0], total_layer_num=12), t)
+    run_job(gn.Recorder('SERIAL'), fault=taller, task='32')                                   # a job of 12 layers: no slice fits it
+    assert 'jobs' not in gn.load()['SERIAL']['C3'] and (state / 'guard.log').read_text().count(
+        'job "Modu_Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Modu_Pot" fits it: plate 3, 10 layers, 41 g; '
+        'learning records only how low its trays fed') == 1
+
 def test_the_end_reading_is_the_one_a_minute_after_the_print_finished(state):
     """The end routine unloads the filament, and the AMS may correct its figure then: both readings are kept."""
     benchy(); rec, seen = gn.Recorder('SERIAL'), []
@@ -431,7 +447,12 @@ def test_a_low_spool_taken_out_is_not_a_run_dry(state):
     gn.forget(); rec, t = gn.Recorder('SERIAL'), 0.0
     for st, n, g in [('RUNNING', 5, 30.0), ('RUNNING', 6, 26.0), ('RUNNING', 7, None), ('PAUSE', 7, None)]:   # not sliced here, followed from its middle
         t += 3; rec.look(dict(h2d(st, n, g), subtask_name='Sent from the phone'), t)
-    assert gn.load() == {} and 'C3 emptied during "Sent from the phone", a print not sliced on this computer' in (state / 'guard.log').read_text()
+    log = (state / 'guard.log').read_text()
+    assert gn.load() == {} and 'C3 emptied during "Sent from the phone", a print matched to no slice with a per-layer profile' in log
+    assert 'job "Sent from the phone" (10 layers, 1 filament) is matched to no slice: no project of that name was sliced on this computer while the guard watched' in log
+    rec = gn.Recorder('SERIAL')                                         # no tray mapping reported: no record opens, at any look
+    for n in range(1, 5): rec.look(dict(h2d('RUNNING', n, 30.0, task='41'), subtask_name='Sent from the phone', mapping=None), 10.0 + n)
+    assert rec.job is None and (state / 'guard.log').read_text().count('job "Sent from the phone" (10 layers) is matched to no slice') == 1
 
 def test_forget_takes_one_tray_and_asks_which_printer_when_two_have_it(state):
     for serial, label in (('S1', 'C3'), ('S1', 'B2'), ('S2', 'C3')): gn.keep(serial, label, 'jobs', whole(500, 400), gn.KEEP_JOBS)

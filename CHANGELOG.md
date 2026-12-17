@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- A print of a project with several plates was mostly not counted, and learning kept no record of it, with nothing in the log. The guard matched a job to its slice by plate, but the number it gives a slice is that of Bambu Studio's temporary file, one count over every plate that copy of Bambu Studio has sliced since it started; the printer names the plate's number in its project. On 2026-12-16 the plate of Shoe_Rack named after its plate 1 printed as `plate_1`, and the guard kept the project's slices as plates 2 and 3. A job is now matched by project name, layer count and filaments (as many as its tray mapping names). Where slices of different plates fit it alike and need different amounts, the plates that could go at the latest "Send print job" decide; until they do, the running print is counted by the one that needs most and learning records nothing of it. A followed job that is matched to no slice is said in the log once, with why.
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
