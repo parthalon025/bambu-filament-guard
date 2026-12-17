@@ -400,6 +400,26 @@ def test_with_auto_refill_off_two_spools_are_not_enough():
         assert (row['status'], row['note']) == ('SHORT', 'only across B4 + C2, and AMS auto refill is off: turn it on, or load a fuller spool') and 'use' not in row
     assert fg.assess(fil(40, '#FFFFFF'), PAIR, CFG, refill={'on': False, 'groups': []})['status'] == 'TIGHT'   # one spool holds it: auto refill does not matter
 
+def test_with_auto_refill_off_reach_is_the_fullest_spool_not_the_sum_of_the_pair():
+    """#35. reach is what the print gets without a spool changed by hand, and with auto refill off the printer feeds one
+    spool and stops when it runs out. It was the sum of the spools it would pair (85 g), which the ignore's "short by"
+    (shortfalls) counted as held. The status and the note, which says to turn auto refill on, are as they were."""
+    for groups in ([['B4', 'C2']], [], None):
+        row = fg.assess(fil(50, '#FFFFFF'), PAIR, CFG, refill={'on': False, 'groups': groups})
+        assert (row['reach'], row['best'], row['total']) == (45, 45, 85) and row['status'] == 'SHORT'
+        assert row['note'] == 'only across B4 + C2, and AMS auto refill is off: turn it on, or load a fuller spool'
+        assert fg.shortfalls({'plate': {}, 'rows': [row]}) == [[2, 'SHORT', 'PLA', '#FFFFFF', None, 50, 5.0, 0.0]]   # 50 g less the fullest spool; the spools together hold it
+
+def test_with_auto_refill_on_or_not_reported_reach_is_still_the_sum_of_the_spools_the_printer_pairs():
+    """The guard for #35: only refill off changes what reach is."""
+    for refill, status in ((PAIRED, 'SPLIT'), (None, 'SPLIT')):
+        row = fg.assess(fil(50, '#FFFFFF'), PAIR, CFG, refill=refill)
+        assert (row['reach'], row['best'], row['total'], row['status']) == (85, 45, 85, status)
+        assert fg.shortfalls({'plate': {}, 'rows': [row]})[0][6:] == [0.0, 0.0]
+    row = fg.assess(fil(50, '#FFFFFF'), PAIR, CFG, refill=NONE)                                   # on, and it pairs none of them
+    assert (row['reach'], row['status']) == (45, 'SHORT')
+    assert fg.assess(fil(40, '#FFFFFF'), PAIR, CFG, refill={'on': False, 'groups': []})['reach'] == 45   # one spool holds it: the same either way
+
 def test_the_tray_to_pick_is_the_spool_with_the_least_on_it_that_holds_the_print_with_the_reserve():
     """So that near-empty spools get used up and the full ones keep for larger prints. Where none holds the reserve as
     well, the fullest."""

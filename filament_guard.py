@@ -1107,7 +1107,9 @@ def assess(fil, trays, cfg, times=1, refill=None):
     refilled = ('AMS auto refill is on' if on else 'AMS auto refill must be on') + (
         '' if groups is not None else "; which spools the AMS pairs is the guard's guess: this printer does not report it")
     beside = (f"AMS auto refill does not go on from {across} to " + ', '.join(f"{t['label']} ({t['grams']:.0f} g)" for t in apart)) if apart else ''   # named, not counted
-    row['reach'] = reach                                     # beside the fullest spool and all of them: what the print gets without a spool changed by hand
+    # beside the fullest spool and all of them: what the print gets without a spool changed by hand. With auto refill off
+    # the printer feeds one spool and stops when it runs out: the fullest, not the sum of the spools it would pair (#35).
+    row['reach'] = row['best'] if on is False else reach
     if row['best'] >= need + reserve: row['status'] = 'OK'
     elif row['best'] >= need: row['status'] = 'TIGHT'; row['note'] = f"{row['best'] - need:.0f} g to spare, and {out}"
     elif len(chain) > 1 and reach >= need and on is False:
