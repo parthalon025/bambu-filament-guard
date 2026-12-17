@@ -16,8 +16,9 @@ short. The card comes back beside the "Send print job" dialog while a warning st
                                        or a command line that cannot be read: one line says why).
   filament_guard.py trays              the spools every known printer reports
   filament_guard.py learned [--forget [TRAY]] what was learned from previous prints, per tray (--forget: start again,
-                                       for one tray only when named; --forget-weigh TRAY: take back that tray's latest
-                                       weigh-in; --printer names the printer where two have the tray)
+                                       for one tray only when named; --forget-weigh TRAY, --forget-dry TRAY: take back
+                                       that tray's latest weigh-in, or run-dry; --printer names the printer where two
+                                       have the tray, and with --forget alone has that printer only forgotten)
   filament_guard.py selftest           can the guard read this Bambu Studio and reach the printers? Exit code 1 = no
   filament_guard.py watch              the guard itself (what the shortcut runs; --no-start-line: setup's card says it)
   filament_guard.py setup              install, and say so on a card (what Install.cmd of the packaged guard runs)
@@ -152,8 +153,9 @@ def load_config():
     """The settings: DEFAULTS, with what config.json holds in their place; with none in the state folder yet, a
     config.json beside the script is brought over first (bring_settings). Every value is checked (SETTINGS,
     fixed_addresses): one that is not what its setting takes leaves that setting alone at its default. cfg['_wrong'] has
-    a line for each, and for a file that cannot be read (and is not there when nothing is wrong): the guard shows them
-    on a card when it starts, the self-test as failures. They are logged here and never saved."""
+    a line for each, for a name that is no setting, for an address under a serial number that is no printer's in Bambu
+    Studio (in any case of letters), and for a file that cannot be read (and is not there when nothing is wrong): the
+    guard shows them on a card when it starts, the self-test as failures. They are logged here and never saved."""
     cfg, wrong = dict(DEFAULTS), []
     try: bring_settings(CONFIG_BEFORE); held, why = config_held()
     except OSError as e: held, why = {}, f'{e.__class__.__name__}: {e}'
@@ -161,7 +163,13 @@ def load_config():
     for key, (fits, what) in SETTINGS.items():
         if key in held and fits(held[key]): cfg[key] = held[key] if key != 'popup_on' else list(dict.fromkeys(s.upper() for s in held[key]))
         elif key in held: wrong.append(f'{key} in config.json is {shown(held[key])}, not {what}: the default is in use')
-    if 'printers' in held: cfg['printers'] = fixed_addresses(held['printers'], wrong)
+    wrong += [f'"{key}" in config.json is no setting of the guard: it is not used' for key in held if key not in SETTINGS and key != 'printers']   # "margin_pc": 25 left the margin at 10 without a word
+    if 'printers' in held:
+        cfg['printers'] = fixed_addresses(held['printers'], wrong)
+        try: known = {s.upper() for s in bs_conf().get('access_code', {})}
+        except Exception: known = None                       # which printers there are cannot be told now: the self-test says that
+        wrong += [f'printers in config.json: Bambu Studio holds no LAN access code for a printer …{serial[-4:]}: its address is not used'
+                  for serial in cfg['printers'] if known is not None and serial.upper() not in known]
     for line in wrong: log(line)
     if wrong: cfg['_wrong'] = wrong
     return cfg
@@ -197,20 +205,24 @@ def weigh_doubt(grams, reading):
     if apart <= guard_learn.DRY_MOST: return ''
     return f'{grams:.0f} g weighed, {reading:.0f} g read by the printer: {apart:.0f} g apart. Save again if the weight is right.'
 
+class SettingsUnreadable(OSError):
+    """config.json holds what cannot be read as settings (written by hand, with a comma too many): no setting is saved
+    over it. The message says where reading stopped."""
+
 def save_config(cfg, key=None):
     """Sets one setting (key) in config.json to what cfg has for it; without a key, every setting cfg has. The file is
     read again and that key alone changed in it: the guard's own copy is as old as its start, and writing that would
     undo what was edited by hand since. Only what differs from DEFAULTS is in the file (a full copy would pin today's
     defaults for good), so a setting back at its default leaves it. The new file is written beside the old one, flushed
     to the disk and put in place by a replace: a guard ended meanwhile leaves the settings as they were, not an empty
-    file. A file that cannot be read (written by hand, with a comma too many) is copied to config.json.unreadable
-    first: what was written in it can then be put right, where the saved setting alone would have taken its place."""
+    file. A file that cannot be read (written by hand, with a comma too many) is not written over: SettingsUnreadable.
+    Replaced by the one setting saved, with a copy kept beside it, it read well at the next start, and nothing then
+    said that what was written in it by hand (a margin of 25, a printer's address) was no longer in use."""
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     held, why = config_held()
-    if why:
-        with open(CONFIG, 'rb') as f, open(CONFIG + '.unreadable', 'wb') as copy: copy.write(f.read())
-        log('config.json could not be read: copied to config.json.unreadable before a setting was saved')
-    for k in ([key] if key else [k for k in DEFAULTS if k in cfg]):
+    if why: raise SettingsUnreadable(f'config.json cannot be read ({why}), and is not written over: what was written in it by hand would be lost')
+    saved = [key] if key else [k for k in DEFAULTS if k in cfg]
+    for k in saved:
         if cfg[k] == DEFAULTS[k]: held.pop(k, None)
         else: held[k] = cfg[k]
     temp = f'{CONFIG}.{os.getpid()}.new'
@@ -219,6 +231,9 @@ def save_config(cfg, key=None):
         os.replace(temp, CONFIG)
     finally:
         with contextlib.suppress(OSError): os.remove(temp)
+    left = [line for line in cfg.get('_wrong') or [] if not any(line.startswith(f'{k} in config.json is ') for k in saved)]   # what was wrong with a setting saved is no longer in the file
+    if left: cfg['_wrong'] = left
+    else: cfg.pop('_wrong', None)
 
 LOST = [0]                                                # the lines guard.log did not take since the last one it took
 CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')   # line breaks and the other control characters: none of them goes into the log
@@ -431,8 +446,11 @@ def parse_plate(text):
         if grams <= 0:
             # 0.00 g is also what Bambu Studio writes for a filament that is printed, when its profile has density 0 (a
             # profile made by hand, until one is entered). Dropped as not in use, a two-colour plate once read "enough" on
-            # the other colour alone. In use: named by "; filament:", and with a length, or a density of 0.
-            if not used or not (at(lengths, n, 0.0) > 0 or at(densities, slot, None) == 0): continue
+            # the other colour alone. In use: with a length above 0, whether or not "; filament:" names the slots (a header
+            # without that line gives every slot a total); or named by "; filament:" and of density 0. A header without
+            # that line and without a length for each total has nothing to tell a slot that is not used from one that
+            # cannot be weighed: there a slot at 0 is left out, as it always was (docs/limits.md).
+            if not (at(lengths, n, 0.0) > 0 or used and at(densities, slot, None) == 0): continue
             grams = None
         filaments.append({'slot': slot, 'type': at(types, slot, '?'), 'fid': at(fids, slot), 'colour': at(colours, slot, '#808080')[:7].upper(),
                           'name': re.sub(r'\s*@.*$', '', at(names, slot)), 'grams': grams,
@@ -469,13 +487,15 @@ def plates_of_file(path):
 def plates_together(plates):
     """One plate that needs what the plates of a file need together, for "Print all plates": the grams of each filament
     added up over the plates. A filament is one material, colour, product and nozzle, whichever slot it is in; without
-    a weight on one plate (parse_plate) it has none in all."""
+    a weight on one plate (parse_plate) it has none in all. 'plates' of a filament: the plates it is printed on, by
+    their place in the file. Each of them is a print of its own, with a start of its own (assess)."""
     sums = {}
-    for plate in plates:
+    for n, plate in enumerate(plates, start=1):
         for f in plate['filaments']:
             key = (f['type'].upper(), f['colour'], f['fid'], f['nozzle'])
-            if key in sums: sums[key]['grams'] = None if None in (sums[key]['grams'], f['grams']) else sums[key]['grams'] + f['grams']
-            else: sums[key] = dict(f)
+            if key not in sums: sums[key] = dict(f, plates=[n]); continue
+            sums[key]['grams'] = None if None in (sums[key]['grams'], f['grams']) else sums[key]['grams'] + f['grams']
+            if n not in sums[key]['plates']: sums[key]['plates'].append(n)
     return {'printer_model': plates[0]['printer_model'], 'time': '', 'layers': None, 'filaments': list(sums.values())}
 
 def lines_of(stream, size=1 << 20):
@@ -687,9 +707,14 @@ def local_address(text):
     except ValueError: return None
     return text if a.version == 4 and not (a.is_global or a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved) else None
 
+BAMBU_DEVICE = ['urn', 'bambulab-com', 'device', '3dprinter']         # how a Bambu printer's announcement names its kind, before the version
+
 def discover(want, seconds=8.0):
     """{serial: ip} of those of the printers `want` (serials) that announce themselves on the LAN (SSDP notices on UDP
-    2021 / 1990). Only a notice whose NT is Bambu's counts: other devices announce themselves on these ports too.
+    2021 / 1990). Only a notice of Bambu's kind of device counts, where it names one (NT, or ST in an answer to a
+    search): other devices announce themselves on these ports too. The kind is "urn:bambulab-com:device:3dprinter"
+    with a version after it (":1"), as UPnP device types have; asked for without the version, to the letter, no
+    printer that sends one would ever have been found, and no announcement of a printer was at hand to test with.
     An announcement is not authenticated, and the access code is sent to the address it names. So it counts only for
     a serial that was asked for, and only with a local address (local_address): its Location, taken as it came, let
     one packet from any device on the network name a host on the internet. A device on the network that names itself
@@ -708,9 +733,9 @@ def discover(want, seconds=8.0):
         for s in socks:
             try: data, addr = s.recvfrom(4096)
             except OSError: continue
-            h = {k.strip().lower(): v.strip() for k, v in (l.split(':', 1) for l in data.decode('utf-8', 'replace').split('\r\n') if ':' in l)}
-            where = local_address(h.get('location') or addr[0])
-            if h.get('usn') in want and where and h.get('nt', '').lower() == 'urn:bambulab-com:device:3dprinter': found[h['usn']] = where
+            h = {k.strip().lower(): v.strip() for k, v in (l.split(':', 1) for l in data.decode('utf-8', 'replace').splitlines() if ':' in l)}
+            where, kind = local_address(h.get('location') or addr[0]), (h.get('nt') or h.get('st') or '').lower()
+            if h.get('usn') in want and where and (not kind or kind.split(':')[:4] == BAMBU_DEVICE): found[h['usn']] = where
     for s in socks: s.close()
     return found
 
@@ -721,13 +746,14 @@ def printer_ip(serial, cfg, refresh=False):
     earlier version kept is not used and goes from the state file at this look, listened or not: an address that is no
     local one (it took whatever an announcement named), and whatever is kept under a key that is no serial Bambu
     Studio knows (it kept every USN it heard, for good: a burst of junk made the state file, read whole every 3
-    seconds, hundreds of MB)."""
-    fixed = cfg.get('printers', {}).get(serial, {}).get('ip')
+    seconds, hundreds of MB). While Bambu Studio's configuration cannot be read, no key is taken for such a one."""
+    fixed = next((entry.get('ip') for s, entry in cfg.get('printers', {}).items() if s.upper() == serial.upper()), None)   # written in small letters, it is this printer's all the same
     if fixed: return fixed
     try: known = set(bs_conf().get('access_code', {})) | {serial}
-    except Exception: known = {serial}
-    tidy = lambda kept: {s: a for s, a in (kept.items() if isinstance(kept, dict) else ()) if s in known and local_address(a)}
-    times = lambda kept: {s: t for s, t in (kept.items() if isinstance(kept, dict) else ()) if s in known and type(t) in (int, float)}
+    except Exception: known = None           # which serials are printers cannot be told now (Bambu Studio may be writing its configuration): what is kept for the others stays
+    ours = lambda s: known is None or s in known
+    tidy = lambda kept: {s: a for s, a in (kept.items() if isinstance(kept, dict) else ()) if ours(s) and local_address(a)}
+    times = lambda kept: {s: t for s, t in (kept.items() if isinstance(kept, dict) else ()) if ours(s) and type(t) in (int, float)}
     state = load_state(); ips = tidy(state.get('ips', {}))
     listen = (refresh or serial not in ips) and time.time() - times(state.get('listened')).get(serial, 0) > (0 if serial not in ips else 600)
     if not listen and ips == state.get('ips', {}): return ips.get(serial)
@@ -778,10 +804,15 @@ def has_spools(status):
     return isinstance(status.get('ams'), dict) and isinstance(status['ams'].get('ams'), list)
 
 def can_judge(status):
-    """Can the spools of this status be judged? With the list of its AMS units (has_spools); or with no "ams" at all and
-    an external spool named (vt_tray, vir_slot), which is a printer that has no AMS: judged on its external spool,
-    and no amount entered for an AMS tray ends on it. "ams" there without its list is the report still in pieces."""
-    return has_spools(status) or ('ams' not in status and bool(status.get('vir_slot') or isinstance(status.get('vt_tray'), dict)))
+    """Can the spools of this status be judged? With the list of its AMS units (has_spools). Or as a printer that has no
+    AMS, judged on its external spool, on which no amount entered for an AMS tray ends: an external spool is named
+    (vt_tray, vir_slot), and there is no "ams" at all, or the AMS data itself says that no unit exists (ams_exist_bits
+    "0", as text or as a number). No capture shows whether an A1 mini or a P1 without an AMS sends the empty list:
+    without this, one that does not was "the report still in pieces" at every check, for ever. "ams" without its list
+    and without that word is the report in pieces."""
+    if has_spools(status): return True
+    ams, external = status.get('ams'), bool(status.get('vir_slot') or isinstance(status.get('vt_tray'), dict))
+    return external and ('ams' not in status or (isinstance(ams, dict) and str(ams.get('ams_exist_bits')) == '0'))
 
 def code_refused(why):
     """Is this refusal of a connection about the access code? why: the reason as the link gives it, paho 2's name for it
@@ -790,25 +821,35 @@ def code_refused(why):
     return str(why).strip().lower() in ('4', '5', 'bad user name or password', 'not authorized')
 
 def read_status(ip, serial, code, wait=10.0):
-    """The printer's full status, read once: waited for until it has its spools (has_spools), three seconds at most
-    after its first piece, and returned as it then is. The caller asks can_judge before it judges by it: a printer
-    without an AMS never has that list, and is told from a report in pieces only once the three seconds are over."""
-    state, lock, full, refused = {}, threading.Lock(), threading.Event(), []
+    """The printer's full status, read once. A printer sends its report in pieces (the H2D its nozzles and its external
+    holders in pieces of their own): it is read until it can be judged (can_judge) and no piece has come for half a
+    second, three seconds at most after its first piece, and returned as it then is. Returned a second after the first
+    piece once it had its AMS list, it left out a piece that followed a late list. The caller asks can_judge before it
+    judges by it, and evaluate asks for the nozzles where the plate names one."""
+    state, lock, full, refused, pieces = {}, threading.Lock(), threading.Event(), [], [0]
     def on_report(d):
-        with lock: merge(state, d)
+        with lock: merge(state, d); pieces[0] += 1
         if 'gcode_state' in state: full.set()
     # a name of its own for every link: a printer drops the older of two links with one name, and checks do overlap
     c = printer_link(ip, serial, code, f'bambu-filament-guard-{os.getpid()}-{next(LINK_NUMBER)}', on_report, lambda rc: (refused.append(rc), full.set()))
     try:
         if not full.wait(wait): raise PrinterError(f'{ip} did not report its status')
         if refused: raise PrinterError(f'{ip} refused the access code Bambu Studio holds for it' if code_refused(refused[0]) else f'{ip} refused the connection ({refused[0]})')
-        for tenth in range(30):                           # the H2D sends its report in pieces: a second at least, three at most, for the spools
+        with lock: had, silent = pieces[0], 0
+        for tenth in range(30):
             time.sleep(0.1)
             with lock:
-                if tenth >= 9 and has_spools(state): break
+                silent, had = (silent + 1 if pieces[0] == had else 0), pieces[0]
+                if silent >= 5 and can_judge(state): break
         with lock: return json.loads(json.dumps(state))
     finally:
         c.loop_stop(); c.disconnect()
+
+def nozzles_shown(status):
+    """How many nozzles the status lists (device.extruder.info, where trays_of reads which AMS feeds which); 0 when it
+    lists none: that piece of the report has not come, or this firmware says it elsewhere."""
+    try: return len(status['device']['extruder']['info'])
+    except (KeyError, TypeError): return 0
 
 def grams_left(t):
     """Grams on a spool, or None when the printer does not know. Newer firmware reports grams (remain_g); older reports
@@ -831,6 +872,21 @@ def spool_id(t):
 def ams_label(aid):
     """An AMS as Bambu Studio names it: A..D for the AMS units counted from 0, HT-A.. for the AMS HT (ids from 128)."""
     return f'HT-{chr(65 + aid - 128)}' if aid >= 128 else chr(65 + aid)
+
+def pos_label(code, status):
+    """The tray a printer's tray number names, labelled as trays_of labels it, or None when it names none the guard can
+    tell. The number is AMS id * 256 + tray, as the job's tray mapping and RefillInfo give it: 514 = AMS C, tray 3 =
+    "C3" (read on the H2D, firmware 01.04). External spools: 254 and 255, alone or as the AMS id; that numbering has not
+    been seen on a print."""
+    if not isinstance(code, int): return None
+    external = status.get('vir_slot') or ([status['vt_tray']] if isinstance(status.get('vt_tray'), dict) else [])
+    ext = {str(t.get('id')): ('Ext' if i == 0 else f'Ext{i + 1}') for i, t in enumerate(external)}
+    ams, tray = code >> 8, code & 0xFF
+    if code in (254, 255): return ext.get(str(code))
+    if ams in (254, 255): return ext.get(str(ams))
+    if ams >= 128: return ams_label(ams)
+    if 0 <= ams < 26 and tray < 4: return f'{ams_label(ams)}{tray + 1}'
+    return None
 
 def trays_of(status):
     """([{'label', 'type', 'fid', 'colour', 'name', 'grams', 'weight', 'nozzle', 'switch', 'spool'}], two_nozzles) for
@@ -876,6 +932,52 @@ def trays_of(status):
     for i, t in enumerate(external): add('Ext' if i == 0 else f'Ext{i + 1}', t, None if switched else {'254': 'left', '255': 'right'}.get(str(t.get('id'))))
     return out, two
 
+def refill_of(status):
+    """{'on', 'groups'}: AMS auto refill as the printer reports it, read as Bambu Studio reads it (DeviceManager.cpp,
+    DevFilaAutoRefillMgr.cpp).
+      on      True or False; None when the status does not say. Bit 10 of 'home_flag'; without it, bit 18 of 'cfg'
+              (hexadecimal text). The owner's H2D reports both.
+      groups  the printer's backup groups: the spools the AMS goes on with, one after the other, when one runs out. A
+              list of tray labels per group, in the order the printer lists them. [] when it reports none (no two
+              spools of one filament are loaded); None when it does not report them (older firmware), and which spools
+              it pairs is then the guard's guess (same_filament).
+    Where bit 25 of 'fun2' (hexadecimal text) is 0, or there is no 'fun2', each extruder's 'filam_bak' holds the groups
+    (device.extruder.info; on a printer with one nozzle the top-level 'filam_bak'): a bit mask per group, bit AMS id *
+    4 + tray, of an AMS HT 16 + id - 128. Only bits 0-31 count, as in Bambu Studio, so an external spool (ids 254 and
+    255) is never in one. Where it is 1, the top-level 'RefillInfo' lists the groups, each spool's 'pos' AMS id * 256 +
+    tray (pos_label). A group with a spool the guard cannot name leaves the groups unknown (None): a group short of a
+    spool would leave the running print's leftover on a spool that does not get it. Not read so, the numbering Bambu
+    Studio gives an AMS Lite of mixed trays (bits 24-27) and the AMS-3H and 3P units (28 on)."""
+    on = None
+    try:
+        if isinstance(status.get('home_flag'), int): on = bool(status['home_flag'] >> 10 & 1)
+        elif status.get('cfg'): on = bool(int(str(status['cfg']), 16) >> 18 & 1)
+    except ValueError: pass
+    try: listed = int(str(status.get('fun2') or '0'), 16) >> 25 & 1
+    except ValueError: listed = 0
+    if listed:
+        info = status.get('RefillInfo')
+        if info is None: return {'on': on, 'groups': None}
+        found = [[pos_label(s.get('pos'), status) for s in g.get('spool') or [] if isinstance(s, dict)]
+                 for g in (info if isinstance(info, list) else []) if isinstance(g, dict)]
+    else:
+        extruders = status.get('device', {}).get('extruder', {}).get('info', []) or []
+        baks = [bak for bak in [e.get('filam_bak') for e in extruders if isinstance(e, dict)] + [status.get('filam_bak')] if isinstance(bak, list)]
+        if not baks: return {'on': on, 'groups': None}
+        bits = {}
+        for a in status.get('ams', {}).get('ams', []) or []:
+            for t in a.get('tray', []) or []:
+                try: aid, slot = int(a['id']), int(t.get('id', 0))
+                except (ValueError, KeyError, TypeError): continue
+                bits[16 + aid - 128 if aid >= 128 else aid * 4 + slot] = ams_label(aid) if aid >= 128 else f'{ams_label(aid)}{slot + 1}'
+        found = [[bits.get(b) for b in range(32) if m >> b & 1] for bak in baks for m in bak if isinstance(m, int)]
+    if any(label is None for g in found for label in g): return {'on': on, 'groups': None}   # a spool it cannot name: the guess, not a group short of it
+    groups = []
+    for g in found:
+        g = list(dict.fromkeys(g))                                # in order, each tray once
+        if g and g not in groups: groups.append(g)                # a group two extruders both list is one group
+    return {'on': on, 'groups': groups}
+
 
 # ---------------------------------------------------------------- need against left
 
@@ -886,23 +988,32 @@ def colour_distance(a, b):
     rm = (r1 + r2) / 2.0
     return (((512 + rm) * (r1 - r2) ** 2) / 256 + 4 * (g1 - g2) ** 2 + ((767 - rm) * (b1 - b2) ** 2) / 256) ** 0.5
 
-def assess(fil, trays, cfg, times=1):
+def assess(fil, trays, cfg, times=1, refill=None):
     """One filament of the print against the loaded spools.
     OK       one spool holds the need plus the reserve (see DEFAULTS)
-    TIGHT    one spool holds the need, without the reserve
-    SPLIT    no single spool holds it; matching spools that AMS auto refill goes on between do together (same_filament,
-             both in an AMS)
+    TIGHT    one spool holds the need, without the reserve; or, where none does, spools that AMS auto refill goes on
+             between hold the need together, without the reserve ("tight across two spools")
+    SPLIT    no single spool holds it; spools that AMS auto refill goes on between hold it and the reserve together
     SHORT    the matching spools together hold less than the need, or hold it only with a spool the AMS does not go
-             on to by itself (another product or shade, the external spool): those are named, with their amounts
+             on to by itself (another product or shade, the external spool, a spool outside the printer's backup
+             group): those are named, with their amounts; or only across spools while AMS auto refill is off
     MISSING  no spool of this material is loaded where the print's nozzle can reach it
     COLOUR   the material is loaded, this colour of it is not: the nearest spool is named, and counts for nothing
     UNKNOWN  the matching spool reports no remaining amount, or Bambu Studio gives the filament no weight (parse_plate)
     Matching: same material type, on the nozzle that prints it, of the project's colour. Of the project's own product
     while a spool of it is loaded; otherwise of any product, since that spool can be picked at "Send print job", and
-    the note then names it, whatever the answer."""
+    the note then names it, whatever the answer.
+    refill: refill_of's {'on', 'groups'}. The spools that hold the need together are a backup group of the printer's
+    where it reports them; where it does not, the spools of one filament both in an AMS (same_filament), and the note
+    says that is a guess. With auto refill off and no group listed, the guess names the spools it would go on between
+    once turned on. Without refill (None) both are unknown.
+    'use' ({'trays', 'why'}, with OK, TIGHT and SPLIT only): the trays to pick at "Send print job", in order. The
+    spool with the least on it that holds the need and the reserve, so that near-empty spools get used up; the
+    fullest, where it holds the need only; for two spools, the lower first: the AMS empties it, then goes on to the
+    fuller one."""
     need = fil['grams'] * times if fil['grams'] is not None else None
     row = {'slot': fil['slot'], 'type': fil['type'], 'name': fil['name'], 'colour': fil['colour'], 'nozzle': fil['nozzle'], 'need': need,
-           'trays': [], 'best': None, 'total': None, 'note': ''}
+           'trays': [], 'best': None, 'reach': None, 'total': None, 'note': ''}
     same = [t for t in trays if t['type'].upper() == fil['type'].upper()]
     reach = [t for t in same if not fil['nozzle'] or t['nozzle'] in (None, fil['nozzle'])]
     if not reach:
@@ -935,8 +1046,10 @@ def assess(fil, trays, cfg, times=1):
     row['sliced'] = need                                     # what the slicer says; the need below never falls under it
     # What was learned of the trays (guard_learn): the largest rate and loss before layer 1 of the matching spools, as
     # which of them the print draws on first cannot be read; so learning another tray first never lowers the need.
+    # The loss comes at every start: once for each copy, and of "all plates together" (plates_together) for each plate
+    # the filament is printed on. Added once for all of them, three plates together needed less than one by one.
     rho, pre = max(group, key=lambda t: t.get('rho') or 0), max(group, key=lambda t: t.get('pre') or 0)
-    need = row['need'] = need * max(1.0, rho.get('rho') or 1.0) + (pre.get('pre') or 0) * times
+    need = row['need'] = need * max(1.0, rho.get('rho') or 1.0) + (pre.get('pre') or 0) * times * len(fil.get('plates') or [1])
     if not known:
         whys = {}                                            # why each entered amount is out of date (guard_ledger.lapse): {reason: [trays]}
         for t in group:
@@ -953,35 +1066,64 @@ def assess(fil, trays, cfg, times=1):
     # A spool whose full weight the printer does not report counts as a 1 kg spool, and so does one whose amount was
     # entered by hand: that figure rests on a kitchen scale and a typed empty-spool weight, and its "full weight" is
     # only the amount first entered. Either had nothing of the spool for a reserve, or 3 % of what was typed.
-    full = max(1000.0 if t.get('entered') or not t.get('weight') else t['weight'] for t in group)
+    full = max(max(1000.0, t.get('weight') or 0.0) if t.get('entered') or not t.get('weight') else t['weight'] for t in group)   # at least 1 kg, never less than was entered: 3 kg entered kept 90 g before, and keeps it
     reserve = max(need * cfg['margin_pct'] / 100.0, full * cfg['spool_reserve_pct'] / 100.0)
-    # Measured from the guard's own past forecasts (guard_learn), within its floor. In use ('margin': the setting on, and
-    # earned) it replaces the fixed reserve and may be smaller. Otherwise ('floor') it can only raise the fixed one:
-    # where past prints fell further short than the fixed reserve covers, the answer must not be the looser of the two.
+    # Measured from the guard's own past forecasts (guard_learn). In use ('margin': the setting on, and earned) it
+    # replaces the fixed reserve and may be smaller, within its own minimum of 5 g and 2 % of the need. Otherwise
+    # ('floor') it can only raise the fixed one: where past prints fell further short than the fixed reserve covers, the
+    # answer must not be the looser of the two. The minimum is not part of that: it lifted a fixed reserve of 2 g to
+    # 5 g, as "past prints", when every past print had fallen long.
     fixed, floors = reserve, [t['floor'] for t in group if t.get('floor') is not None]
     if group[0].get('margin') is not None or floors:
         import guard_learn
         floor_g, floor_share = guard_learn.RESERVE_FLOOR
-        measure = lambda q: max(floor_g, floor_share * need, q * (row['sliced'] + guard_learn.MARGIN_K))
-        reserve = measure(group[0]['margin']) if group[0].get('margin') is not None else max(fixed, measure(max(floors)))
+        forecast = lambda q: q * (row['sliced'] + guard_learn.MARGIN_K)
+        reserve = max(floor_g, floor_share * need, forecast(group[0]['margin'])) if group[0].get('margin') is not None else max(fixed, forecast(max(floors)))
     row['reserve'], row['measured'], row['raised'] = reserve, group[0].get('margin') is not None, group[0].get('margin') is None and reserve > fixed
-    # Two spools hold it together only where the AMS goes on from one to the other by itself: the spools of one filament
-    # (same_filament), both in an AMS. The sum of any others once read "AMS auto refill must be on" across an AMS tray
-    # and the external spool, and across two products 31 apart in colour.
-    in_ams = lambda t: t['grams'] is not None and not t['label'].startswith('Ext')
-    chain = max(([t] + [o for o in group if in_ams(t) and in_ams(o) and same_filament(t, o)] for t in group if t['grams'] is not None), key=lambda c: sum(t['grams'] for t in c))
+    # Two spools hold it together only where the AMS goes on from one to the other by itself: a backup group of the
+    # printer's, where it reports them; else the spools of one filament (same_filament), both in an AMS, the guess. The
+    # sum of any others once read "AMS auto refill must be on" across an AMS tray and the external spool, and across
+    # two products 31 apart in colour. The reserve is asked of their total as of one spool: 1 g over the need was
+    # "needs two spools".
+    on, groups = (refill or {}).get('on'), (refill or {}).get('groups')
+    if on is False and not groups: groups = None             # with auto refill off a printer may list no group: which it would pair is the guess
+    measured = [t for t in group if t['grams'] is not None]
+    if groups is not None: chains = [[t for t in measured if t['label'] in g] for g in groups] + [[t] for t in measured]
+    else:
+        in_ams = lambda t: not t['label'].startswith('Ext')
+        chains = [[t] + [o for o in measured if in_ams(t) and in_ams(o) and same_filament(t, o)] for t in measured]
+    chain = max(chains, key=lambda c: sum(t['grams'] for t in c))
     reach, apart = sum(t['grams'] for t in chain), [t for t in group if t['grams'] and t not in chain]
+    out = f"past prints put the figure up to {reserve:.0f} g out" if row['measured'] or row['raised'] else f"the AMS's figure can be {reserve:.0f} g out"
+    across = ' + '.join(t['label'] for t in chain)
+    refilled = ('AMS auto refill is on' if on else 'AMS auto refill must be on') + (
+        '' if groups is not None else "; which spools the AMS pairs is the guard's guess: this printer does not report it")
+    beside = (f"AMS auto refill does not go on from {across} to " + ', '.join(f"{t['label']} ({t['grams']:.0f} g)" for t in apart)) if apart else ''   # named, not counted
+    row['reach'] = reach                                     # beside the fullest spool and all of them: what the print gets without a spool changed by hand
     if row['best'] >= need + reserve: row['status'] = 'OK'
-    elif row['best'] >= need: row['status'] = 'TIGHT'; row['note'] = (f"{row['best'] - need:.0f} g to spare, and " + (
-        f"past prints put the figure up to {reserve:.0f} g out" if row['measured'] or row['raised'] else f"the AMS's figure can be {reserve:.0f} g out"))
-    elif reach >= need:
-        row['status'] = 'SPLIT'
-        row['note'] = f"only across {'these spools' if len(chain) == len(group) else ' + '.join(t['label'] for t in chain)}: AMS auto refill must be on"
-    elif row['total'] >= need:
+    elif row['best'] >= need: row['status'] = 'TIGHT'; row['note'] = f"{row['best'] - need:.0f} g to spare, and {out}"
+    elif len(chain) > 1 and reach >= need and on is False:
         row['status'] = 'SHORT'
-        row['note'] = (f"short by {need - reach:.0f} g; AMS auto refill does not go on from {' + '.join(t['label'] for t in chain)} to "
-                       + ', '.join(f"{t['label']} ({t['grams']:.0f} g)" for t in apart))
+        row['note'] = f"only across {across}, and AMS auto refill is off: turn it on, or load a fuller spool"
+    elif len(chain) > 1 and reach >= need + reserve:
+        row['status'] = 'SPLIT'
+        row['note'] = f"only across {'these spools' if len(chain) == len(group) else across}: {refilled}" + (f'; {beside}' if beside else '')
+    elif len(chain) > 1 and reach >= need:
+        row['status'] = 'TIGHT'
+        row['note'] = (f"tight across {'two' if len(chain) == 2 else len(chain)} spools, {across}: {reach - need:.0f} g to spare, and {out}; {refilled}"
+                       + (f'; {beside}' if beside else ''))
+    elif row['total'] >= need: row['status'] = 'SHORT'; row['note'] = f"short by {need - reach:.0f} g; {beside}"
     else: row['status'] = 'SHORT'; row['note'] = f"short by {need - row['total']:.0f} g"
+    if row['status'] == 'OK':
+        fit = sorted((t for t in measured if t['grams'] >= need + reserve), key=lambda t: (t['grams'], t['label']))
+        row['use'] = {'trays': [fit[0]['label']], 'why': 'the only spool that holds it with the reserve' if len(fit) == 1 else
+                      f"of the {len(fit)} spools that hold it with the reserve, the one with the least on it: the fuller ones keep for larger prints"}
+    elif row['status'] == 'TIGHT' and row['best'] >= need:
+        row['use'] = {'trays': [max(measured, key=lambda t: t['grams'])['label']], 'why': 'the fullest spool: it holds the need, not the reserve'}
+    elif row['status'] in ('SPLIT', 'TIGHT'):
+        lower = sorted(chain, key=lambda t: (t['grams'], t['label']))
+        row['use'] = {'trays': [t['label'] for t in lower], 'why': f"start on {lower[0]['label']}, the {'lower' if len(lower) == 2 else 'lowest'} spool: "
+                                                                     f"the AMS empties it, then goes on to {' and '.join(t['label'] for t in lower[1:])}"}
     if unknown and row['status'] in ('SHORT', 'SPLIT', 'TIGHT'): row['note'] += f"; {', '.join(unknown)} holds an unknown amount more"
     said = [x for x in (tray_note(t) for t in group) if x]
     if rho.get('rho'): said.append(f"{rho['label']}: {rho['rho_note']}, which the need is counted by")
@@ -1006,26 +1148,44 @@ def tray_note(t):
     text = f"{t['label']} " + (f"holds {t['reads']:.0f} g as entered" if t.get('entered') else f"reads {t['reads']:.0f} g")
     if learned: text += f", counted as {t['credited']:.0f} g: {t['evidence']}"
     if round(owes - own):                                    # the running print needs more than the tray holds: the AMS goes on from another spool
-        took = [(label, g) for label, g in t.get('taken') or [] if round(g)]
+        took, how = [(label, g) for label, g in t.get('taken') or [] if round(g)], t.get('backup')   # how the spools it goes on with were told (credit)
+        if not round(t.get('beyond') or 0): rest = ''
+        elif how == 'off': rest = (f"; {t['beyond']:.0f} g more than that" if took else '') + ', and AMS auto refill is off'
+        elif took: rest = f"; {t['beyond']:.0f} g more than {'its backup spools' if how == 'printer' else 'the other spools of this filament'} hold"
+        else: rest = ', and the printer pairs no other spool with it' if how == 'printer' else ', and no other spool of this filament is loaded'
         text += (f"; the running print still needs {owes:.0f} g: {owes - own:.0f} g more than it holds"
-                 + (', taken off ' + ' and '.join(f'{label}' if len(took) == 1 else f'{label} ({g:.0f} g)' for label, g in took) if took else '')
-                 + (f"; {t['beyond']:.0f} g more than the other spools of this filament hold" if took and round(t.get('beyond') or 0) else
-                    ', and no other spool of this filament is loaded' if round(t.get('beyond') or 0) else ''))
+                 + (', taken off ' + ' and '.join(f'{label}' if len(took) == 1 else f'{label} ({g:.0f} g)' for label, g in took) if took else '') + rest)
     elif round(own): text += (f"; the running print still needs {own:.0f} g of it" if learned else f", of which the running print still needs {own:.0f} g")
     if round(given):
         text += f"{'; and' if learned or round(owes) else ', of which'} the running print takes {given:.0f} g once " + ' and '.join(label for label, _ in t['refills']) + ' runs out'
     return text
 
-def same_filament(a, b):
-    """Two loaded spools the AMS goes on with, one after the other, when one runs out (auto refill): the same material
-    and colour, the same product where both name one, for the same nozzle (or one that may feed either). Used for
-    what the running print needs beyond its own tray, and by assess for the spools that hold the checked print's need
-    together ("needs two spools": both must be in an AMS as well). Which spools match the checked print at all is
-    assess's own, looser rule."""
-    return (a['label'] != b['label'] and a['type'].upper() == b['type'].upper() and a['colour'] == b['colour']
+def same_filament(a, b, groups=None):
+    """Two loaded spools the AMS goes on with, one after the other, when one runs out (auto refill). groups: the groups
+    it goes on by (backup_groups): where the printer reports them, only two spools of one group; with auto refill off,
+    none. None: the guard's guess, the same material and colour, the same product where both name one, for the same
+    nozzle (or one that may feed either). Used for what the running print needs beyond its own tray, and by assess for
+    the spools that hold the checked print's need together ("needs two spools": with the guess, both must be in an AMS
+    as well). Which spools match the checked print at all is assess's own, looser rule."""
+    if a['label'] == b['label']: return False
+    if groups is not None: return any(a['label'] in g and b['label'] in g for g in groups)
+    return (a['type'].upper() == b['type'].upper() and a['colour'] == b['colour']
             and (not a['fid'] or not b['fid'] or a['fid'] == b['fid']) and (a.get('nozzle') is None or b.get('nozzle') is None or a['nozzle'] == b['nozzle']))
 
-def credit(trays, owed, learned=None, running=None, order=None, taken=True, gone=()):
+def backup_groups(refill):
+    """The groups the AMS goes on by when a spool runs out, for same_filament, from refill_of: none while auto refill is
+    off; the printer's own where it reports them; None where it does not, and same_filament guesses."""
+    refill = refill or {}
+    return [] if refill.get('on') is False else refill.get('groups')
+
+def backup_order(label, others, groups, amount):
+    """others, the labels of the spools the AMS may go on with once tray `label` runs out, in the order it takes them:
+    where the printer reports its groups (groups: backup_groups), the order its group lists them in; where it does not,
+    the fullest first (amount: {label: grams})."""
+    group = next((g for g in groups or [] if label in g), None)
+    return sorted(others, key=(lambda o: group.index(o) if o in group else len(group)) if group else (lambda o: -amount.get(o, 0.0)))
+
+def credit(trays, owed, learned=None, running=None, order=None, taken=True, gone=(), refill=None):
     """What each tray is counted with, for the moment the checked print could start: its reading, corrected by what was
     learned of it (learned: guard_learn.corrections; only ever lower, and never an amount entered by hand), less what the
     print running now still needs of it (owed).
@@ -1040,17 +1200,23 @@ def credit(trays, owed, learned=None, running=None, order=None, taken=True, gone
         From then on only what the ledger could take off no entered spool is owed here: what the print needs beyond
         that entry ('over') goes on to the spools the printer measures, and what an entry gave for a measured tray
         ('gave') is not taken off again.
-      - What the running print needs beyond a tray's amount comes, with AMS auto refill, from the loaded spools of the
-        same filament (same_filament), the fullest first: it is taken off them ('taken' on the tray, 'refills' on
-        theirs); what none of them holds is 'beyond' (assess and the card say so).
+      - What the running print needs beyond a tray's amount comes, with AMS auto refill, from the spools the AMS goes on
+        with (same_filament): where the printer reports its backup groups (refill: refill_of), the others of the
+        tray's group, in the printer's order; where it does not, the loaded spools of the same filament, the fullest
+        first; with auto refill off, none. It is taken off them ('taken' on the tray, 'refills' on theirs); what none
+        of them holds is 'beyond' (assess and the card say so), and 'backup' then says how the spools it could go on
+        with were told: 'off' (auto refill is off), 'printer' (the printer's groups), absent (the guess).
       - What the print needs of a tray whose amount is not known (no tag and no entry, or an entry out of date), or of
         one that is no longer loaded (gone: such trays as the slice names their filament, with what they are owed), is
         all taken as beyond it: left out, it vanishes, and the spool the AMS has gone on with reads "enough". For a
         tray that is gone, what no loaded spool holds is its 'beyond'; of a tray of unknown amount nobody knows that.
+        A tray that is gone is in no backup group the printer reports now: the print has gone on from a loaded spool
+        of its filament, the guess.
     Keeps the amount before any of this ('reads') whenever something was corrected or taken off. The spools a print
     goes on with are taken in the order they would be without learning (`order`), so that no tray is ever counted
     higher for what was learned of another."""
-    if learned: order = {t['label']: t.get('left', t['grams']) for t in credit([dict(t) for t in trays], owed, None, running, taken=taken)}
+    groups = backup_groups(refill)
+    if learned: order = {t['label']: t.get('left', t['grams']) for t in credit([dict(t) for t in trays], owed, None, running, taken=taken, refill=refill)}
     counted, blind = set(), {}                                   # the entered trays guard_ledger has taken the running print off; what is owed to trays of unknown amount
     for t in trays:
         if t['grams'] is None or t.get('stale'): blind[t['label']] = owed.get(t['label'], 0.0); continue
@@ -1068,20 +1234,23 @@ def credit(trays, owed, learned=None, running=None, order=None, taken=True, gone
         if over: t['owes'] = over
         t['grams'] = t['left'] = base - t.get('reserved', 0.0)
     order = order or {t['label']: t['left'] for t in trays if 'left' in t}
-    for t in trays + list(gone):
+    by = {o['label']: o for o in trays}
+    for t, pairs in [(t, groups) for t in trays] + [(t, None) for t in gone]:
         excess = blind.get(t['label'], 0.0) + (t.get('owes') or 0.0) - (t.get('reserved') or 0.0)
         if excess <= 1e-6: continue
         for o in trays:
             g = min(excess, (o.get('gave') or {}).get(t['label'], 0.0)) if o['label'] in counted else 0.0
             if g > 0: excess -= g; t.setdefault('taken', []).append((o['label'], g))
-        for o in sorted((o for o in trays if 'left' in o and same_filament(t, o)), key=lambda o: -order.get(o['label'], 0.0)):
-            g = min(o['grams'], excess)
+        for label in backup_order(t['label'], [o['label'] for o in trays if 'left' in o and same_filament(t, o, pairs)], pairs, order):
+            o = by[label]; g = min(o['grams'], excess)
             if g <= 0: continue
             o.setdefault('reads', o['grams'])                         # not yet set: nothing was taken off it, so this is its amount
             o['grams'] -= g; excess -= g
             o.setdefault('refills', []).append((t['label'], g)); t.setdefault('taken', []).append((o['label'], g))
             if excess <= 1e-6: break
-        if excess > 1e-6 and t['label'] not in blind: t['beyond'] = excess
+        if excess > 1e-6 and t['label'] not in blind:
+            t['beyond'] = excess
+            if pairs is not None: t['backup'] = 'off' if (refill or {}).get('on') is False else 'printer'
     return trays
 
 def pick_printer(model, printers):
@@ -1090,13 +1259,22 @@ def pick_printer(model, printers):
     this model in Bambu Studio's configuration. The others of the model are not asked: the answer names the one that was."""
     return next((p for p in printers if p['model'] == model), None)
 
-def share_spools(rows, filaments, trays, cfg, times):
+def severity(row):
+    """How bad an assess row's answer is, for telling whether one answer is worse than another: SEVERITY by status,
+    except that "tight across two spools" (TIGHT where no one spool holds the need) ranks above "needs two spools": it
+    needs two spools and lacks the reserve as well. No new status: both stay TIGHT and SPLIT to the card and exit code."""
+    across = row['status'] == 'TIGHT' and row.get('best') is not None and row.get('need') is not None and row['best'] < row['need']
+    return SEVERITY['SPLIT'] + 0.5 if across else SEVERITY[row['status']]
+
+def share_spools(rows, filaments, trays, cfg, times, refill=None):
     """Filaments that can draw on a spool in common are judged on what they need together: each alone can fit a spool
     that does not hold both. Two slots of one colour share all their spools; one spool is enough to share (a spool that
-    stands in for another product, the external spool for both nozzles, two shades within the tolerance of one spool).
+    stands in for another product, two shades within the tolerance of one spool, a spool that counts for both nozzles:
+    behind the track switch, or an external one where trays_of cannot give it a nozzle; not an external holder as such).
     Which of them the print takes from the shared spool cannot be read, so each filament is judged against its own
-    spools with the need of every filament it shares one with added. One that Bambu Studio gives no weight (parse_plate)
-    adds nobody knows what: a filament that shares a spool with it is not "enough" either, and says which that is."""
+    spools with the need of every filament it shares one with added, and the trays to pick ('use') are those for that
+    need, where that answer is the worse one (severity). One that Bambu Studio gives no weight (parse_plate) adds nobody
+    knows what: a filament that shares a spool with it is not "enough" either, and says which that is."""
     labels = [{t['label'] for t in row['trays']} for row in rows]
     for i, (row, fil) in enumerate(zip(rows, filaments)):
         if fil['grams'] is None: continue                    # its own row says so
@@ -1105,12 +1283,17 @@ def share_spools(rows, filaments, trays, cfg, times):
         shared = lambda them: ' + '.join(t['label'] for t in row['trays'] if any(t['label'] in labels[n] for n in them if n != i))
         if len(with_it) > 1:
             total = sum(filaments[n]['grams'] for n in with_it)
-            joint = assess(dict(fil, grams=total), trays, cfg, times)
-            if SEVERITY[joint['status']] > SEVERITY[row['status']]: row['status'] = joint['status']
+            starts = sorted({p for n in with_it for p in filaments[n].get('plates') or ()})    # of all plates together: the plates any of them is printed on
+            joint = assess(dict(fil, grams=total, plates=starts), trays, cfg, times, refill)
+            if severity(joint) > severity(row): row['status'] = joint['status']
             row['note'] = (f"filaments {', '.join(str(rows[n]['slot']) for n in with_it)} share {shared(with_it)} and need {total * times:.0f} g together"
                            + (f": {joint['note']}" if joint['note'] else ''))
+            if 'use' in joint and row['status'] == joint['status']: row['use'] = joint['use']
+            else: row.pop('use', None)
+            row['together'] = joint['need']                  # the need its result and its note are of, and the reserve: what an ignore and
+            if 'reserve' in joint: row['reserve'] = joint['reserve']   # the offer of a weigh-in go by (shortfalls, guard_learn.weigh_offer)
         if unweighed:
-            if row['status'] == 'OK': row['status'] = 'UNKNOWN'
+            if row['status'] == 'OK': row['status'] = 'UNKNOWN'; row.pop('use', None)
             one = len(unweighed) == 1
             row['note'] += ('; ' if row['note'] else '') + (f"filament{'' if one else 's'} {', '.join(str(rows[n]['slot']) for n in unweighed)} can also print from "
                                                             f"{shared(unweighed)}, and Bambu Studio gives {'it' if one else 'them'} no weight")
@@ -1119,12 +1302,14 @@ def uncounted(rows, drawn):
     """A print the guard could not count is on the printer, and of the trays it may draw on (drawn) nobody knows what
     will be left: no filament that rests on one of them is "enough". Such a row is UNKNOWN, and one that warns already
     keeps its warning; both say why. (Else it is the incident of 2026-11-19 over again: with a 450 g job sent from
-    elsewhere on a spool reading 500 g, a 300 g plate reads "enough" on that spool, exit code 0.)"""
+    elsewhere on a spool reading 500 g, a 300 g plate reads "enough" on that spool, exit code 0.) Nor are its trays
+    recommended ('use')."""
     for row in rows:
         on = [t['label'] for t in row['trays'] if t['label'] in drawn]
         if not on or row['status'] not in ('OK', 'TIGHT', 'SPLIT', 'SHORT'): continue
         if row['status'] == 'OK': row['status'] = 'UNKNOWN'
         row['note'] += ('; ' if row['note'] else '') + f"a print the guard could not count is drawing on {', '.join(on)}"
+        row.pop('use', None)
 
 def mark_looked(serial):
     """Notes in the state file that a check looked at the printer (learning follows it, guard_ledger.followed); not again
@@ -1135,8 +1320,13 @@ def mark_looked(serial):
 
 def evaluate(plate, cfg, title='', times=1, seen=None):
     """{'title', 'model', 'time', 'times', 'plate', 'printer', 'rows', 'worst', 'error'}: the whole answer for one sliced plate.
-    seen: a dict that carries the printers' status from one call to the next, for several plates checked in one go."""
-    res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'OK', 'error': None}
+    seen: a dict that carries the printers' status from one call to the next, for several plates checked in one go.
+    Once the printer has answered, also 'plan' ([{'slot', 'tray'}]: the tray to pick for each filament that has one,
+    from its row's 'use') and 'spools' (the trays as trays_of and credit leave them); 'printer' then holds 'refill'
+    and 'groups' (refill_of)."""
+    # The worst result is "unknown" until every row is judged: an answer that ends in an error carried "OK" into
+    # `check --json`, "enough" from a check that never happened to a script that reads that field alone.
+    res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': None}
     if all(f['grams'] is None for f in plate['filaments']):  # no row to judge: the worst of none once read "Enough filament", exit code 0
         res['error'] = 'this plate uses no filament the guard can weigh'
         return res
@@ -1151,7 +1341,9 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
             res['quiet'] = True              # sliced for a printer that is not on this LAN (or not a Bambu printer): nothing to ask, so no card
             if len(printers) == 1:           # but one line where the only printer known is of another model: the wrong preset, most likely
                 res['line'] = f"Not checked: sliced for {sliced}, your printer is a {printers[0]['model']}"
-                raise PrinterError(res['line'][:1].lower() + res['line'][1:])
+            if not printers:                 # and where none is known at all, as after a first install: silence at every slice looked like a guard at work
+                res['line'] = 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab'
+            if 'line' in res: raise PrinterError(res['line'][:1].lower() + res['line'][1:])
             raise PrinterError(f"Bambu Studio holds no LAN access code for a {plate['printer_model'] or 'printer of this kind'}")
         status = (seen or {}).get(printer['serial'])
         if status is None:
@@ -1163,9 +1355,16 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
                 new_ip = printer_ip(printer['serial'], cfg, refresh=True)       # the printer may have a new address
                 if not new_ip or new_ip == ip: raise
                 status = read_status(new_ip, printer['serial'], code)
-            if seen is not None: seen[printer['serial']] = status
         if cfg.get('learn'): mark_looked(printer['serial'])
-        if not can_judge(status): raise PrinterError(f"the {printer['name']} did not report its spools")
+        # A plate that names a nozzle is for a printer with two, and which of them a spool feeds is read from the list of
+        # nozzles in the status. Without that list (its piece of the report not there yet, or a firmware that says it
+        # elsewhere) every spool counted for either nozzle: "enough" on a spool the filament's nozzle cannot reach.
+        lacks = 'spools' if not can_judge(status) else 'nozzles' if any(f.get('nozzle') for f in plate['filaments']) and nozzles_shown(status) < 2 else None
+        # Only a status that was judged is kept for the next plate: kept in pieces, the second try at "Send print job"
+        # got the same pieces again without the printer being asked.
+        if lacks and seen: seen.pop(printer['serial'], None)
+        elif seen is not None and not lacks: seen[printer['serial']] = status
+        if lacks: raise PrinterError(f"the {printer['name']} did not report its {lacks}")
     except Exception as e:                   # whatever goes wrong before the printer has answered is an answer too: a card with the reason, not a line in the log
         res['error'] = str(e) if isinstance(e, PrinterError) else f'{e.__class__.__name__}: {e}'
         return res
@@ -1191,15 +1390,21 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
             except Exception as e:           # what was learned may make a check stricter, never cost it: the check goes on as with learning off, and says so
                 unlearned = f'what was learned from previous prints could not be used ({e.__class__.__name__}): this check is as without it'
                 log(f'learning: {e.__class__.__name__}: {e}: this check is as with learning off')
-        credit(trays, owed, learned, running, taken=guard_ledger.taken_off(status, state, printer['serial']), gone=gone)
-        rows = [assess(f, trays, cfg, times) for f in plate['filaments']]
-        share_spools(rows, plate['filaments'], trays, cfg, times)
+        refill = refill_of(status)
+        credit(trays, owed, learned, running, taken=guard_ledger.taken_off(status, state, printer['serial']), gone=gone, refill=refill)
+        rows = [assess(f, trays, cfg, times, refill) for f in plate['filaments']]
+        share_spools(rows, plate['filaments'], trays, cfg, times, refill)
         preflight = guard_preflight.check(status, plate, trays, cfg)   # before the print: damp filament, nozzle, temperature, abrasives, errors
         if counted is False: uncounted(rows, guard_ledger.drawn_on(status))
         if cfg.get('learn') and not unlearned:
-            reserve = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None
-            offer = guard_learn.weigh_offer(printer['serial'], rows, cfg, busy=status.get('gcode_state') in BUSY)
-            if offer: res['weigh'] = offer
+            # The rows are judged by now. The card's words on the reserve and the offer of a weigh-in are beside the
+            # answer, and what fails in them must not cost it: a 'weigh_asked' note in state.json that the guard did
+            # not write once ended every check of the printer as "could not be worked out", with the settings as they come.
+            try:
+                reserve, offer = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None, guard_learn.weigh_offer(printer['serial'], rows, cfg, busy=status.get('gcode_state') in BUSY)
+                if offer: res['weigh'] = offer
+            except Exception as e:
+                reserve = None; log(f'learning: {e.__class__.__name__}: {e}: this answer is without the words on its reserve and without the offer of a weigh-in')
     except Exception as e:                   # a status the guard does not understand must end as a card that says so, not as a line in the log
         res['error'] = f"the {printer['name']}'s report could not be worked out ({e.__class__.__name__}: {e})"
         return res
@@ -1207,10 +1412,14 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
     res['printer'] = {'model': printer['model'], 'name': printer['name'], 'serial': printer['serial'], 'state': status.get('gcode_state', '?'), 'job': status.get('subtask_name', ''),
                       'percent': status.get('mc_percent'), 'layer': status.get('layer_num'), 'layers': status.get('total_layer_num'), 'counted': counted, 'dated': dated,
                       'beyond': {t['label']: t['beyond'] for t in trays + gone if round(t.get('beyond') or 0)}, 'reserve': reserve, 'unlearned': unlearned,
-                      'switch': sorted({t['label'].rstrip('0123456789') for t in trays if t.get('switch')})}
+                      'switch': sorted({t['label'].rstrip('0123456789') for t in trays if t.get('switch')}), 'refill': refill['on'], 'groups': refill['groups']}
     res['rows'] = rows
     res['preflight'] = preflight
-    res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='OK')
+    res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='UNKNOWN')
+    # The trays to pick at "Send print job" for the whole plate: the first of each filament's 'use' (assess). A filament
+    # without one (not enough, not loaded, unknown) is left out: no tray of the plate is good for it.
+    res['plan'] = [{'slot': r['slot'], 'tray': r['use']['trays'][0]} for r in rows if r.get('use')]
+    res['spools'] = trays
     return res
 
 def headline(res):
@@ -1242,8 +1451,12 @@ def job_text(p):
     return f' ({words})' if words else ''
 
 def beyond_text(p):
-    """The running print's own shortfall, in words: what it needs beyond every loaded spool of a tray's filament."""
-    return ''.join(f"; it needs {g:.0f} g more of {label}'s filament than the loaded spools hold" for label, g in (p.get('beyond') or {}).items())
+    """The running print's own shortfall, in words: what it needs beyond every spool the AMS goes on with once a tray runs
+    out (credit): the loaded spools of the tray's filament, or the tray's backup group where the printer reports them;
+    with AMS auto refill off, beyond the tray itself."""
+    if p.get('refill') is False: return ''.join(f"; it needs {g:.0f} g more than {label} holds, and AMS auto refill is off" for label, g in (p.get('beyond') or {}).items())
+    if p.get('groups') is None: return ''.join(f"; it needs {g:.0f} g more of {label}'s filament than the loaded spools hold" for label, g in (p.get('beyond') or {}).items())
+    return ''.join(f"; it needs {g:.0f} g more than {label} and the spools the AMS goes on with from it hold" for label, g in (p.get('beyond') or {}).items())
 
 def known_text(p):
     """The proviso to "less what the print running there still needs" where a filament is unknown because its entered
@@ -1273,6 +1486,8 @@ def report_text(res):
         lines.append(f"  {r['slot']:>2} {r['type']:<8} {r['colour']} {r['name'][:22]:<22} needs {need_text(r):>9}   {tray_text(r):<10} has {has_text(r):<22} {STATUS_WORD[r['status']]}"
                      + (f"  ({r['note']})" if r['note'] else ''))
     for f in res.get('preflight') or []: lines.append(f"  {f['level'].upper():<6} {f['title']}: {f['detail']}")
+    picks = [f"filament {r['slot']} {', then '.join(r['use']['trays'])}" for r in res['rows'] if r.get('use')]   # assess's 'use': res['plan'], with the spools the AMS goes on to
+    if picks: lines.append('  trays to pick: ' + '; '.join(picks))
     return '\n'.join(lines)
 
 def exit_code(res):
@@ -1291,7 +1506,11 @@ def studio_pid(gcode_path):
     return int(m.group(1)) if m else None
 
 def plate_number(gcode_path):
-    """The plate a temporary G-code belongs to, counted from 1 as Bambu Studio shows it (the name counts from 0)."""
+    """The number of a temporary G-code, counted from 1 (the name counts from 0). It tells the plates of one copy of
+    Bambu Studio apart, and is not the plate's number in its project: the name's number is one count over every plate
+    that copy has sliced since it started, of any project (GLOBAL_PLATE_INDEX in PartPlate::get_tmp_gcode_path, which
+    the temporary project files count too). One project's two plates were 1 and 2 on 2026-12-14, and the plate of another
+    sliced next, its plate 5, was 3. The printer names the file it prints by the project's plate (guard_ledger.job_plate)."""
     m = temp_name(gcode_path)
     return int(m.group(2)) + 1 if m else None
 
@@ -1308,16 +1527,19 @@ def plate_at(path):
     except (OSError, ValueError): return None
 
 def printer_for(plate):
-    """The printer a plate is checked against, as Bambu Studio's configuration knows it (the printer is not asked), or None."""
+    """The printer a plate is checked against, as Bambu Studio's configuration knows it (the printer is not asked), or
+    None; None as well whatever keeps it from being told. This look only names the printer on the "Checking…" line:
+    an error it let through (a configuration of another shape) ended the slice's check before evaluate, which says
+    the same error on a card, was reached."""
     try: return pick_printer(plate['printer_model'], known_printers(bs_conf())) if plate else None
-    except (OSError, ValueError, KeyError): return None
+    except Exception: return None
 
 def checking_text(printer):
     return f"Checking the spools on the {printer['name']}…" if printer else 'Checking the spools…'
 
 def studio_version():
     try: return str(bs_conf().get('app', {}).get('version', ''))
-    except (OSError, ValueError): return ''
+    except Exception: return ''              # whatever its shape: asked while a slice is remembered, on the watcher's thread
 
 def profile_name(title, plate_no, plate):
     """The file that holds a slice's per-layer profile, named from the slice: its title, plate, layers and grams."""
@@ -1341,7 +1563,8 @@ def remember_slice(title, plate_no, plate, profile=None):
     (an unchanged re-slice takes the place of its like): the job on the printer may be printed from an earlier one, and
     guard_ledger counts it by the one that needs most (versions). And no slice is let go, for either limit, that a job
     a printer was last seen with may be printed from (the state's 'on', guard_ledger.note_job): the nine-up that
-    prints for a day is still there after thirty other plates."""
+    prints for a day is still there after thirty other plates. A slice that a "Send print job" offered before it was
+    remembered is marked as offered then (guard_ledger.note_send)."""
     import guard_ledger
     version, folder = studio_version(), os.path.join(STATE_DIR, 'profiles')
     name = profile_name(title, plate_no, plate) if profile else None
@@ -1357,8 +1580,10 @@ def remember_slice(title, plate_no, plate, profile=None):
             mine = {'title': title, 'plate': plate_no, 'layers': plate.get('layers'), 'at': time.time(),
                     'filaments': [{k: f[k] for k in ('slot', 'grams', 'type', 'colour', 'fid', 'nozzle') if k in f} for f in plate['filaments']]}
             if name: mine['profile'] = name
+            sent = guard_ledger.offered(mine, st.get('sent'))
+            if sent: mine['sent'] = sent
             same = lambda s: (s['title'], s.get('plate')) == (title, plate_no)
-            held = lambda s: any(guard_ledger.fits(s, job.get('name') or '', job.get('layers'), job.get('plate')) for job in st.get('on', {}).values())
+            held = lambda s: any(guard_ledger.fits(s, job.get('name') or '', job.get('layers')) for job in st.get('on', {}).values())
             rest = [s for s in st.get('slices', []) if not (same(s) and (s.get('layers'), s['filaments']) == (mine['layers'], mine['filaments']))]
             older = [s for s in rest if same(s)]
             gone = [id(s) for s in older[2:] if not held(s)]
@@ -1403,7 +1628,7 @@ class Watcher:
 
 SEND_MOST = 30                                            # the plates of a project checked again when "Send print job" opens: the ones sliced last
 WEIGH_MOVED = 2.0                                         # grams a tray's reading may have moved since its card for a weigh-in to be kept against it
-IGNORE_DAYS, IGNORE_GROWTH = 7, 5.0                       # "Ignore for this project" ends after as many days, or with a filament as many grams further short
+IGNORE_DAYS, IGNORE_GROWTH = 7, 5.0                       # "Ignore for this plate" ends after as many days, or with a filament as many grams further short
 UNSAVED = 'Unsaved project'                               # what project_title calls every project that was never saved
 
 def plate_key(res):
@@ -1416,17 +1641,28 @@ def written(path):
     except OSError: return 0.0
 
 def ignore_key(res):
-    """(project, plate) under which "Ignore for this project" is kept for an answer, both as the state file names them;
+    """(project, plate) under which "Ignore for this plate" is kept for an answer, both as the state file names them;
     None when there is nothing to tell the project by. A project that was never saved shares its title with every other
     such project (one ignored at 5 g short muted them all): it is told by the session folder of its G-code, and not at
-    all when the answer comes from no temporary G-code (`check --popup`)."""
+    all when the answer comes from no temporary G-code (`check --popup`). The plate is plate_number: Bambu Studio's
+    count of the temporary files it has written, not the plate's place in its project. It tells the plates of one
+    running copy of Bambu Studio apart and no more, so what is kept under it says which plate it was (shortfalls)."""
     project = res['title'] if res['title'] != UNSAVED else os.path.dirname(os.path.dirname(res['gcode'])) if res.get('gcode') else None
     return (project, str(res.get('plate_no'))) if project else None
 
 def shortfalls(res):
-    """What an ignore accepts of an answer: per row its slot, its result and the grams it falls short by (the need less
-    what its spools hold; 0 when they hold it)."""
-    return [[r['slot'], r['status'], round(max(0.0, (r['need'] or 0.0) - (r['total'] or 0.0)), 1)] for r in res['rows']]   # no need: a filament without a weight (parse_plate)
+    """What an ignore accepts of an answer: per row its slot, its result, its material and colour, the plate's layer count,
+    the row's need as sliced, and the grams it falls short by, twice: of the spools AMS auto refill goes on between,
+    and of all its spools (0 where they hold the need, all of it where no spool counts). That need is the one the row
+    was judged by, with the filaments that share its spools (share_spools). The second figure alone was kept before:
+    an ignore at "short by 5 g; AMS auto refill does not go on from A1 to A2" stood at 95 g, since A2 held it. The
+    card's "short by" is the first figure while all the spools hold the need and the second from there on, so it falls
+    back to nothing where the need passes them: kept alone, an ignore at 95 g would stand with the need 105 g larger.
+    The layer count and the sliced need are what is known of the plate itself: after a restart of Bambu Studio another
+    plate of the project can have this plate's number (ignore_key)."""
+    layers, grams = (res.get('plate') or {}).get('layers'), lambda g: g if g is None else round(g, 2)   # no need: a filament without a weight (parse_plate)
+    def short(r, held): return round(max(0.0, (r.get('together') or r['need'] or 0.0) - (r[held] or 0.0)), 1)
+    return [[r['slot'], r['status'], r['type'], r['colour'], layers, grams(r.get('sliced', r['need'])), short(r, 'reach'), short(r, 'total')] for r in res['rows']]
 
 def ignore_lasts(entry):
     """Whether an ignore kept in the state file ({'at', 'rows': shortfalls}) is still in its IGNORE_DAYS. 1.4 kept a bare
@@ -1434,11 +1670,17 @@ def ignore_lasts(entry):
     return isinstance(entry, dict) and isinstance(entry.get('at'), (int, float)) and 0 <= time.time() - entry['at'] <= IGNORE_DAYS * 86400
 
 def ignore_covers(entry, res):
-    """Whether a kept ignore covers an answer: it lasts, the rows and their results are the ones accepted, and no row is
-    more than IGNORE_GROWTH further short than it was then."""
+    """Whether a kept ignore covers an answer: it lasts; the rows, their filaments and results and the plate's layer count
+    are the ones accepted; each row's need as sliced is within IGNORE_GROWTH of what it was (the same plate, sliced
+    again with little changed, not another one that has its number); and no row is more than IGNORE_GROWTH further
+    short than it was, by either figure (shortfalls). An entry kept in an earlier shape, without the filament or
+    without the layer count and the need, covers nothing: its plate is asked about once more."""
     if not ignore_lasts(entry): return False
     was, now = entry['rows'], shortfalls(res)
-    return [r[:2] for r in was] == [r[:2] for r in now] and all(new[2] - old[2] <= IGNORE_GROWTH for old, new in zip(was, now))
+    def as_accepted(old, new):
+        return (len(old) == len(new) and old[:5] == new[:5] and (old[5] == new[5] if None in (old[5], new[5]) else abs(new[5] - old[5]) <= IGNORE_GROWTH)
+                and all(new[k] - old[k] <= IGNORE_GROWTH for k in (6, 7)))
+    return len(was) == len(now) and all(as_accepted(old, new) for old, new in zip(was, now))
 
 
 class Guard:
@@ -1630,33 +1872,41 @@ class Guard:
             except OSError as e: log(f"{arg['label']}: that a weigh-in was offered could not be noted ({e.__class__.__name__}: {e}): it may be offered again")
         elif name == 'weigh': self.weigh_in(res, *arg)
 
-    def weigh_in(self, res, tray, grams):
+    def weigh_in(self, res, tray, grams, told=None):
         """A weigh-in saved in its window: kept only against a reading the printer gives now. It was set against the reading
         of the card it came from, however old: C3 at 105 g on the card, a print, the spool weighed at 20 g, and the tray
         was kept as one that reads 105 g with 20 g on it, which counted every tray of the printer 85 g lower. The printer
         is asked again; the weigh-in is kept, against the reading it gives, when no job is on the printer and the tray
         holds the same spool (tag, material, colour) at a reading within WEIGH_MOVED of the one the window showed.
-        Otherwise nothing is kept, and a card says why and offers the new check to weigh from."""
+        Otherwise nothing is kept. The window has stayed open with the weight typed, and is told why and what to do
+        (told, see guard_ui.Card); where it has gone meanwhile, a card says why and offers the new check to weigh from.
+        A weigh-in refused takes back the note that one was offered (guard_learn.unasked): "Check again, then weigh
+        from the new card" led to a card without "Weigh C3…", for a week. One that is kept notes the offer anew, or the
+        next card would ask for the spool just weighed."""
         import guard_ui, guard_learn
         label, beside = tray['label'], self.card.beside
         where = lambda: beside if guard_ui.visible(beside) else None
-        def refuse(why):
+        def refuse(why, do='Save again in a moment.'):
+            log(f'{label}: weigh-in not saved: {why}')
+            try: guard_learn.unasked(res['printer']['serial'], label)
+            except OSError as e: log(f'{label}: that its weigh-in was refused could not be noted ({e.__class__.__name__}: {e}): it may not be offered again this week')
+            if told and told(f'{why}: weigh-in not saved. {do}'): return
             self.say('Weigh-in not saved', [(False, f'{why}: weigh-in not saved. Check again, then weigh from the new card.')], 'warn', res.get('pid'), where(),
                      buttons=[('Check again', lambda: self.recheck(res, where()))])
-            log(f'{label}: weigh-in not saved: {why}')
         def then(new):
             now = None if new['error'] else next((t for r in new['rows'] for t in r['trays'] if t['label'] == label), None)
-            if new['error']: why = f"The printer could not be asked what {label} reads now ({new['error']})"
-            elif new['printer']['state'] in BUSY: why = f"The {new['printer']['model']} is printing, and {label}'s reading is moving"
-            elif not now or now.get('reading') is None or (now.get('spool'), now['type'].upper(), now['colour']) != (tray.get('spool'), tray['type'].upper(), tray['colour']):
-                why = f'{label} no longer holds the spool that card showed'
-            elif abs(now['reading'] - tray['reading']) > WEIGH_MOVED: why = f"{label} read {tray['reading']:.0f} g on that card and reads {now['reading']:.0f} g now"
-            else:
-                try: guard_learn.weigh(res['printer']['serial'], label, now['reading'], grams,
-                                       {'id': now.get('spool'), 'type': now['type'], 'colour': now['colour'], 'fid': now.get('fid'), 'weight': now.get('weight')})
-                except OSError as e: why = f'The weigh-in of {label} could not be written ({e.__class__.__name__})'
-                else: return self.recheck(res, where())
-            refuse(why)
+            if new['error']: return refuse(f"The printer could not be asked what {label} reads now ({new['error']})")
+            if new['printer']['state'] in BUSY: return refuse(f"The {new['printer']['model']} is printing, and {label}'s reading is moving", 'Weigh the spool from a new check when the print is over.')
+            if not now or now.get('reading') is None or (now.get('spool'), now['type'].upper(), now['colour']) != (tray.get('spool'), tray['type'].upper(), tray['colour']):
+                return refuse(f'{label} no longer holds the spool that card showed', 'Put the spool back in its tray and, once the printer has read it, save again.')
+            if abs(now['reading'] - tray['reading']) > WEIGH_MOVED:
+                return refuse(f"{label} read {tray['reading']:.0f} g on that card and reads {now['reading']:.0f} g now", 'Check again, then weigh from the new card.')
+            try: guard_learn.weigh(res['printer']['serial'], label, now['reading'], grams,
+                                   {'id': now.get('spool'), 'type': now['type'], 'colour': now['colour'], 'fid': now.get('fid'), 'weight': now.get('weight')})
+            except OSError as e: return refuse(f'The weigh-in of {label} could not be written ({e.__class__.__name__})')
+            self.act('asked', res, tray)
+            if told: told('')
+            self.recheck(res, where())
         self.later(lambda: self.again(res), then, lambda: refuse(f'The printer could not be asked what {label} reads now'))
 
     def again(self, res):
@@ -1671,7 +1921,7 @@ class Guard:
     def not_read(path, why):
         """The answer for a sliced plate whose G-code could not be read: one that could not be checked, which is not a
         fine one (rank), with nothing of the plate in it but where it is."""
-        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why,
+        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why,
                 'pid': studio_pid(path), 'plate_no': plate_number(path), 'gcode': path, 'at': time.time()}
 
     def recheck(self, res, beside=None):
@@ -1687,8 +1937,8 @@ class Guard:
         sending Bambu Studio has sliced, because which of them is being sent cannot be read; the answer that most asks
         to be seen (rank) shows, when it is a warning, and names its plate. Of more than SEND_MOST plates the ones
         sliced last are checked, and what shows says how many were not: silence beside the dialog means every sliced
-        plate is fine."""
-        import guard_ui
+        plate is fine. The plates read there are what could go: guard_ledger.note_send keeps them."""
+        import guard_ui, guard_ledger
         key = None if beside else 'icon'                      # beside the dialog only a warning shows: no line while it is checked
         if key in self.busy: self.checking(key, self.busy[key][1]); return     # asked again while its check runs: it says so, and starts nothing
         newest = newest_gcode(pid)
@@ -1700,7 +1950,7 @@ class Guard:
         paths, older = plates[:SEND_MOST], len(plates[SEND_MOST:])
         if key: self.checking(key, checking_text(printer_for(plate_at(newest))), studio_pid(newest))
         def work():
-            seen, out, unread, failed = {}, [], [], {}
+            seen, out, unread, failed, offer = {}, [], [], {}, []
             for path in paths:
                 try:
                     with open(path, 'rb') as f: plate = parse_plate(read_head(f))
@@ -1714,6 +1964,7 @@ class Guard:
                     continue
                 if not plate['filaments']: continue
                 title, model = project_title(path), plate['printer_model']
+                offer.append((title, plate_number(path), plate))
                 # A check that fails is tried once more: one reading that timed out once dropped the plate being sent. A
                 # printer that gave no reading either time is not asked again for each plate (30 plates, 10 s a try):
                 # its other plates get that answer.
@@ -1724,6 +1975,9 @@ class Guard:
                 res['pid'], res['plate_no'], res['gcode'], res['at'] = studio_pid(path), plate_number(path), path, time.time()
                 if not res['error']: res['ignored'] = self.ignored(res)
                 out.append(res)
+            if beside and offer and not unread and not older:                    # every plate that can go was read: kept, to tell apart the slices a job fits alike
+                try: guard_ledger.note_send(offer)
+                except Exception as e: log(f'the plates that could go at "Send print job" could not be kept ({e.__class__.__name__}: {e})')
             return (max(out, key=self.rank) if out else None), unread, out        # the newest of those that most ask to be seen
         def then(found):
             res, unread, out = found
@@ -1823,6 +2077,9 @@ class Guard:
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
         try: self.keep(key, value)
+        except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
+            log(f'setting {key} = {value}: not kept, {e}: in force until the guard stops')
+            self.say('This setting was not kept', [(False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
         except OSError as e:
             log(f'setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): in force until the guard stops')
             self.say('This setting was not kept', [(False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
@@ -2005,6 +2262,18 @@ def autostart():
     points = shortcut_folder()
     return True if here(points) else points
 
+_STARTS = [None, False]                                   # the Startup shortcut's file as it was when last read, and whether it starts this copy
+
+def starts_here():
+    """Does the Startup shortcut start this copy? For the tick at "Start automatically" in the icon's menu, which stood
+    for any shortcut, another copy's too. The menu asks at every change of the icon, on the guard's own thread, so
+    the shortcut is read again only when its file has changed."""
+    try: st = os.stat(STARTUP_LNK)
+    except OSError: return False
+    mark = (STARTUP_LNK, st.st_mtime_ns, st.st_size)
+    if _STARTS[0] != mark: _STARTS[:] = [mark, autostart() is True]
+    return _STARTS[1]
+
 def is_running():
     import ctypes
     h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, MUTEX)                # SYNCHRONIZE
@@ -2096,33 +2365,56 @@ def start(start_line=True):
     if is_running(): return
     subprocess.Popen(own_command('watch', *([] if start_line else ['--no-start-line'])), cwd=HERE, close_fds=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
-def powershell():
-    """Windows' own PowerShell, by its full path under %SystemRoot%. Started by its bare name, the one that ran was the
-    first Windows found, and it looks in the folder of the running Python and in the current folder before System32:
-    a powershell.exe lying where `install` is run from. The bare name only where that file is not."""
-    own = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    return own if os.path.isfile(own) else 'powershell'
+def shell_link(lnk, make=None):
+    """Makes a shortcut file (make: the program, its arguments, the folder it starts in, a description) or reads one,
+    through Windows' own IShellLinkW, and returns (program, arguments, folder) as the file holds them. The guard asked
+    PowerShell's WScript.Shell for this until 1.5.0, which writes a shortcut in the ANSI code page: a guard unzipped
+    into "Łódź" on an English Windows got a shortcut into "Lódz", a folder that is not there, and did not start with
+    Windows. It also cost a PowerShell start at every install and status, and failed where a policy blocks PowerShell.
+    Raises OSError when Windows refuses, or this is not Windows."""
+    if not hasattr(ctypes, 'OleDLL'): raise OSError('a shortcut is made and read by Windows')
+    ole, void, text = ctypes.OleDLL('ole32'), ctypes.c_void_p, ctypes.c_wchar_p
+    def guid(name): g = (ctypes.c_byte * 16)(); ole.CLSIDFromString(text(name), g); return g
+    def method(obj, n, *types, gives=ctypes.HRESULT):                        # the n-th entry of a COM object's table of methods
+        return ctypes.WINFUNCTYPE(gives, void, *types)(ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(void)))[0][n])
+    started = ctypes.windll.ole32.CoInitialize(None) in (0, 1)              # any other answer: this thread has COM in its own way, which serves
+    link, file = void(), void()
+    try:
+        ole.CoCreateInstance(guid('{00021401-0000-0000-C000-000000000046}'), None, 1, guid('{000214F9-0000-0000-C000-000000000046}'), ctypes.byref(link))
+        method(link, 0, void, ctypes.POINTER(void))(link, guid('{0000010B-0000-0000-C000-000000000046}'), ctypes.byref(file))   # its IPersistFile
+        if make:
+            for n, value in zip((20, 11, 9, 7), make): method(link, n, text)(link, value)   # SetPath, SetArguments, SetWorkingDirectory, SetDescription
+            method(file, 6, text, ctypes.c_int)(file, lnk, 1)                # Save
+        else: method(file, 5, text, ctypes.c_uint32)(file, lnk, 0)           # Load
+        got = [ctypes.create_unicode_buffer(4096) for _ in range(3)]
+        for how in (4, 0):                                                   # GetPath: as it was written (SLGP_RAWPATH), else as Windows finds it
+            if not got[0].value: method(link, 3, text, ctypes.c_int, void, ctypes.c_uint32)(link, got[0], 4096, None, how)
+        method(link, 10, text, ctypes.c_int)(link, got[1], 4096); method(link, 8, text, ctypes.c_int)(link, got[2], 4096)   # GetArguments, GetWorkingDirectory
+        return tuple(b.value for b in got)
+    finally:
+        for obj in (file, link):
+            if obj: method(obj, 2, gives=ctypes.c_ulong)(obj)               # Release
+        if started: ctypes.windll.ole32.CoUninitialize()
 
 def shortcut_folder():
     """The folder the Startup shortcut starts a guard from (its working directory: where that guard's script is), or ''
-    when there is no shortcut or it cannot be read. Asked of the same WScript.Shell object that makes it; the answer
-    comes as the bytes of its UTF-8 in hex, because the console's code page would garble a folder name outside it."""
+    when there is no shortcut or it cannot be read."""
     if not os.path.exists(STARTUP_LNK): return ''
-    try:
-        out = subprocess.run([powershell(), '-NoProfile', '-Command', "$d=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FG_LNK).WorkingDirectory; "
-                              "[BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($d))"], env=dict(os.environ, FG_LNK=STARTUP_LNK),
-                             capture_output=True, text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
-        return bytes.fromhex(out.stdout.strip().replace('-', '')).decode('utf-8')
-    except (OSError, ValueError, subprocess.SubprocessError): return ''
+    try: return shell_link(STARTUP_LNK)[2]
+    except (OSError, ValueError, AttributeError): return ''
 
 def make_shortcut():
     """The Startup shortcut. The guard starts with Windows and waits; its icon shows while Bambu Studio runs."""
     cmd = own_command('watch')
-    env = dict(os.environ, FG_LNK=STARTUP_LNK, FG_EXE=cmd[0], FG_ARGS=subprocess.list2cmdline(cmd[1:]), FG_DIR=HERE)
-    subprocess.run([powershell(), '-NoProfile', '-Command',
-                    "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FG_LNK); $s.TargetPath=$env:FG_EXE; $s.Arguments=$env:FG_ARGS; "
-                    "$s.WorkingDirectory=$env:FG_DIR; $s.Description='Warns when the loaded spools do not hold enough filament for a sliced print'; $s.Save()"],
-                   env=env, check=True, capture_output=True, text=True, errors='replace', timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))
+
+def no_printer_yet():
+    """What keeps every plate from being checked however well the guard is installed, as a line for setup's card and for
+    `install`: Bambu Studio holds no access code for a printer, or its configuration is not there. None when a printer
+    is known, and when that cannot be told (a configuration of another shape: every check then says so on a card)."""
+    try: return None if known_printers(bs_conf()) else 'Bambu Studio holds no LAN access code for a printer yet: open the printer once on its Device tab in Bambu Studio. No plate is checked until then.'
+    except (OSError, ValueError): return "Bambu Studio's configuration was not found: is Bambu Studio installed for this Windows user? No plate is checked until it holds a LAN access code for a printer."
+    except Exception: return None
 
 def install(start_line=True):
     """Makes the guard start automatically, from where it is, and starts it. start_line: the guard says so on a card of
@@ -2130,7 +2422,7 @@ def install(start_line=True):
     started run?, what there is to say besides, as lines of setup's card: [(mark, text)]). The settings of a copy
     installed before, up to 1.4.0 beside its script, are brought over when there are none yet: the shortcut still
     points into that copy's folder, so it is read before it is made to point here. A shortcut that cannot be made
-    (PowerShell not found, blocked by a policy or in Constrained Language Mode) is said and logged, and the guard is
+    (Windows refuses it: a Startup folder that cannot be written, a policy) is said and logged, and the guard is
     started all the same: it then runs until Windows is next started. A guard that already runs (it may be an older
     version) is asked to stop and waited for, a minute at most: started while that one still ran, the new one would
     end at once, and the old one go when its check ended, with no guard left. One that does not go is left running,
@@ -2140,16 +2432,18 @@ def install(start_line=True):
         if before and bring_settings(os.path.join(before, 'config.json')): said.append((True, f'Your settings are kept: config.json was brought over from {before}.'))
     except OSError as e: said.append((False, f'Your settings in {before} could not be brought over ({e.__class__.__name__}): the defaults are in use.'))
     try: make_shortcut(); print('starts automatically:', STARTUP_LNK)
-    except (OSError, subprocess.SubprocessError) as e:
-        shortcut = 'the Startup shortcut could not be made (' + (f'PowerShell ended with code {e.returncode}' if isinstance(e, subprocess.CalledProcessError) else f'{e.__class__.__name__}: {e}') + ')'
-        log(shortcut + (': ' + ' '.join(str(e.stderr).split())[:300] if getattr(e, 'stderr', None) else '')); print(shortcut)
-    try:
-        conf, cfg = bs_conf(), load_config()
-        for p in known_printers(conf):
-            ip = printer_ip(p['serial'], cfg, refresh=True)
-            print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
-    except (OSError, ValueError): print("  Bambu Studio's configuration was not found: the guard waits for it")
-    except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
+    except OSError as e:
+        shortcut = f'the Startup shortcut could not be made ({e.__class__.__name__}: {e})'
+        log(shortcut); print(shortcut)
+    lacking = no_printer_yet()
+    if lacking: print('  ' + lacking)
+    else:                                    # a printer is known, or that cannot be told: what goes wrong from here is not a missing Bambu Studio (a state file held elsewhere once read so)
+        try:
+            cfg = load_config()
+            for p in known_printers(bs_conf()):
+                ip = printer_ip(p['serial'], cfg, refresh=True)
+                print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
+        except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}: {e}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
     was, ours, logfile = guard_folder(), False, os.path.join(STATE_DIR, 'guard.log')
     if stop(60) == 'still running':
         with contextlib.suppress(OSError): os.remove(os.path.join(STATE_DIR, 'stop'))    # it is not replaced, so it is not left to stop later either
@@ -2190,7 +2484,7 @@ def setup():
     and the card takes the line's place. A second double click meanwhile must not install beside the first: setup
     holds a named mutex of its own while it installs (the guard's own is held by whichever guard runs), and one that
     finds it held leaves; the line of the first is on the screen."""
-    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, 'w')       # pythonw has no console to print to
+    plain_output()                                                               # pythonw has no console to print to
     mutex = sole_guard(MUTEX + '-setup')
     if mutex is None: return 0
     def installed(start_line=False):         # no console shows it: whatever kept install from its end is said on the card, and in the log
@@ -2207,17 +2501,21 @@ def setup():
         installed(start_line=True); let_go(mutex)
         return 0
     done = queue.Queue()
-    threading.Thread(target=lambda: done.put(installed()), daemon=True).start()
+    threading.Thread(target=lambda: done.put((installed(), no_printer_yet())), daemon=True).start()
     def tick():
         card.follow()
         if not done.empty():
-            running, said = done.get(); failed = any(mark is False for mark, _ in said)
+            (running, said), lacking = done.get(); failed = any(mark is False for mark, _ in said)
+            other = not running and is_running()                                 # a guard runs, and it is not the one this install started: the one that ran before did not go
             let_go(mutex); card.on_close = root.quit                             # the next double click installs again; closing this card ends setup
-            card.note('Bambu Filament Guard did not start' if not running else 'Bambu Filament Guard runs, but is not fully installed' if failed else 'Bambu Filament Guard is installed', [
-                *([(True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
+            # With no printer known the tick at "It checks every plate" was untrue: no slice then showed anything at all.
+            card.note('The guard that ran before is still the one that runs' if other else 'Bambu Filament Guard did not start' if not running
+                      else 'Bambu Filament Guard runs, but is not fully installed' if failed
+                      else 'Bambu Filament Guard is installed, but knows no printer yet' if lacking else 'Bambu Filament Guard is installed', [
+                *([(False, lacking) if lacking else (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
                    (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')] if running else []), *said,
                 (None, f'It runs from this folder, so the folder has to stay: {os.path.dirname(HERE) if os.path.basename(HERE) == "app" else HERE}'),
-                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'danger' if not running else 'warn' if failed else 'ok')
+                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'warn' if other or running and (failed or lacking) else 'danger' if not running else 'ok')
         root.after(400, tick)
     tick(); root.mainloop()
     return 0
@@ -2232,10 +2530,10 @@ def number_of_prints(text):
 
 def check(a, cfg):
     """The `check` command: the answer for each plate of a file (and for all its plates together), or for the newest
-    slice, as text or as JSON. Returns the exit code: the worst of the answers, 3 with one line of why (with --json,
-    {"error": ...}) when there is nothing to check."""
+    slice, as text or as JSON. Returns the exit code: 2 when an answer is not enough or not loaded, else 3 when one could
+    not be checked, else 1, else 0; 3 with one line of why (with --json, {"error": ...}) when there is nothing to check."""
     def not_checked(why): print(json.dumps({'error': why}) if a.json else why); return 3
-    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why}
+    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why}
     cut = []                                                 # the plates of the file whose G-code is not complete
     if a.file:
         try: found = plates_of_file(a.file)
@@ -2260,13 +2558,27 @@ def check(a, cfg):
                        else evaluate(plates_together([plate for _, plate in plates]), cfg, together, a.times, seen))
     if not a.file: results[0]['pid'], results[0]['plate_no'] = studio_pid(newest), plate_number(newest)
     print(json.dumps(results, indent=1) if a.json else '\n'.join(report_text(r) for r in results))
+    # "Not enough" (2) comes before "could not be checked" (3): by the larger number a file with one plate short and one
+    # plate not complete ended in 3, and a script that stops on 2 went on.
+    worst = max(results, key=lambda r: {2: 3, 3: 2}.get(exit_code(r), exit_code(r)))
     if a.popup:
         import guard_ui
         guard = Guard(cfg, guard_ui.make_root(), standing=False)
-        guard.deliver(max(results, key=exit_code), full=True); guard.loop()
-    return max(exit_code(r) for r in results)
+        guard.deliver(worst, full=True); guard.loop()
+    return exit_code(worst)
+
+def plain_output():
+    """Makes printing unable to fail on what is printed. Without a console (pythonw) there is nowhere to print: the
+    output goes to nothing. To nothing, and through a pipe, Python writes in the ANSI code page, and a Windows user
+    name, a folder or a project named outside it raised UnicodeEncodeError: for C:\\Users\\Łukasz on an English Windows
+    that ended Install.cmd once the shortcut was made, before any guard was started. Such a character is written "?"."""
+    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, 'w', encoding='utf-8', errors='replace')
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            with contextlib.suppress(Exception): stream.reconfigure(errors='replace')
 
 def main(argv=None):
+    plain_output()
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0]); sub = ap.add_subparsers(dest='cmd')
     c = sub.add_parser('check'); c.add_argument('file', nargs='?'); c.add_argument('--times', type=number_of_prints, default=1)
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')
@@ -2274,7 +2586,8 @@ def main(argv=None):
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
     forgets.add_argument('--forget-weigh', metavar='TRAY', help="take back that tray's latest weigh-in (e.g. C3): the rest of what was learned stays")
-    learned.add_argument('--printer', help='with --forget TRAY or --forget-weigh TRAY: the printer, by serial or model, when more than one has that tray')
+    forgets.add_argument('--forget-dry', metavar='TRAY', help="take back that tray's latest run-dry (e.g. C3), when it was none: the rest of what was learned stays")
+    learned.add_argument('--printer', help='with --forget TRAY, --forget-weigh TRAY or --forget-dry TRAY: the printer, by model, serial or the last four characters of its serial, when more than one has that tray; with --forget alone: forget that printer only')
     for name in ('install', 'uninstall', 'setup', 'status', 'stop', 'trays', 'selftest'): sub.add_parser(name)
     try: a = ap.parse_args(argv)
     except SystemExit as e: raise SystemExit(3 if e.code == 2 else e.code)        # argparse ends a command line it cannot read with 2, which is "not enough" to a script that gates on `check`
@@ -2295,10 +2608,11 @@ def main(argv=None):
         return 1 if any(mark is False for mark, _ in lines) else 0
     if a.cmd == 'learned':
         import guard_learn
-        try: names = {p['serial']: p['model'] for p in known_printers(bs_conf())}
+        try: names = {p['serial']: p['name'] for p in known_printers(bs_conf())}    # the model, with the end of the serial where two share one
         except (OSError, ValueError): names = {}
-        if a.forget is not None or a.forget_weigh:
-            try: print(guard_learn.forget_weigh(a.forget_weigh, a.printer, names) if a.forget_weigh else guard_learn.forget(a.forget or None, a.printer, names), 'is forgotten'); return 0
+        if a.forget is not None or a.forget_weigh or a.forget_dry:
+            try: print(guard_learn.forget_weigh(a.forget_weigh, a.printer, names) if a.forget_weigh else guard_learn.forget_dry(a.forget_dry, a.printer, names) if a.forget_dry
+                       else guard_learn.forget(a.forget or None, a.printer, names), 'is forgotten'); return 0
             except ValueError as e: print(e); return 1
         try: lines = guard_learn.report(guard_learn.load(), names, cfg.get('learn'), cfg)
         except Exception as e:               # a history that cannot be shown must still say so, and how to start again
