@@ -588,20 +588,25 @@ def reserve_words(serial, rows, history=None, cfg=None):
     """The card's footnote on the reserve, in one clause: which reserve the rows of this check used, and what the measured
     one still lacks. With the measured reserve off, as it is unless turned on, the reserve is the fixed one and there
     is nothing to add to what the results say ('') unless past prints raised it for a row. '' also when no row came
-    to a reserve (nothing loaded to judge)."""
+    to a reserve (nothing loaded to judge). With it on, the rows past prints raised are named as well: said only with
+    it off, a reserve of 44 g was "the fixed one" while the measured reserve was not yet earned."""
     judged = [r for r in rows if r.get('reserve') is not None]
     if not judged: return ''
-    if not (cfg or {}).get('measured_reserve', False):
-        raised = sorted({r['trays'][0]['label'] for r in judged if r.get('raised')})
-        return f"for {', '.join(raised)} the reserve is larger than the fixed one: its past prints put the printer's figure further out" if raised else ''
+    of = lambda rs: ', '.join(sorted({r['trays'][0]['label'] for r in rs}))
+    raised = [r for r in judged if r.get('raised')]
+    larger = f"for {of(raised)} the reserve is larger than the fixed one: its past prints put the printer's figure further out" if raised else ''
+    if not (cfg or {}).get('measured_reserve', False): return larger
     p = estimates((load() if history is None else history).get(serial, {}))['printer']
     used = [r for r in judged if r.get('measured')]
-    if used:
-        measured = f"the reserve is measured from {many(p['scored'], 'scored print')} and readings at empty of {many(p['spools'], 'spool')}"
-        if len(used) == len(judged): return measured
-        return f"for {', '.join(sorted({r['trays'][0]['label'] for r in used}))} {measured}; for the other filaments it is the fixed one"
-    need = lacking(p)
-    return 'the reserve is the fixed one; ' + (f"to be measured it still needs {' and '.join(need)}" if need else 'it is measured only for a tray that has a reading at empty of its own')
+    measured = f"the reserve is measured from {many(p['scored'], 'scored print')} and readings at empty of {many(p['spools'], 'spool')}"
+    if used and len(used) == len(judged): return measured
+    parts = [f'for {of(used)} {measured}'] if used else []
+    if raised: parts.append(larger)
+    if len(judged) > len(used) + len(raised): parts.append('for the other filaments it is the fixed one' if parts else 'the reserve is the fixed one')
+    if not used:
+        need = lacking(p)
+        parts.append(f"to be measured it still needs {' and '.join(need)}" if need else 'it is measured only for a tray that has a reading at empty of its own')
+    return '; '.join(parts)
 
 
 # ---------------------------------------------------------------- weigh-ins

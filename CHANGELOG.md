@@ -93,6 +93,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A tray that emptied before the first layer, while the print's start ran, was never taken for emptied: a spool that ran dry there was not recorded as a run-dry, and one taken out left the print's record in use. It is now seen as at any other layer.
 - `learned --forget c3` answered "nothing is learned of a tray c3": a tray's name was matched letter for letter. `--forget`, `--forget-weigh` and `--forget-dry` now take a tray's name in any case of letters.
 - With two printers of one model, `learned` headed both with the model alone, and `learned --forget C3` asked for `--printer` with the choices "(Bambu Lab H2D, Bambu Lab H2D)"; only a serial was taken, which no output of the guard shows. Each is now named with the last four characters of its serial, as on the card ("Bambu Lab H2D (…0002)"), and `--printer` takes those four characters (or more of the serial's end) beside the model and the whole serial.
+- With the measured reserve turned on and not yet earned, the card called a reserve that past prints had raised "the fixed one": 44 g on a row whose note said "past prints put the figure up to 44 g out". It now names the filaments whose reserve is larger than the fixed one, as it does with the setting off, before it says what the measured reserve still lacks.
 
 ## [1.4.0] - 2026-11-20
 

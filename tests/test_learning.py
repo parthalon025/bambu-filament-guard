@@ -606,6 +606,25 @@ def test_past_prints_that_fell_short_raise_the_reserve_with_the_measured_reserve
     even = {'SERIAL': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(19)]}}}
     r = row(even); assert (r['raised'], r['reserve']) == (False, 30.0) and gn.reserve_words('SERIAL', [r], even, CFG) == ''
 
+def test_the_card_names_a_reserve_that_past_prints_raised_with_the_measured_reserve_on_too():
+    """The measured reserve turned on and not yet earned (no reading at empty): the row's reserve is the fixed one, or
+    more where past prints raised it. The card's line on the reserve looked at that only with the setting off, and with
+    it on called a reserve of 44 g "the fixed one". It names the rows that were raised, then the fixed ones, then
+    what the measured reserve still lacks."""
+    short = {'S': {'C3': {'jobs': [scored(150.0, at=float(i)) for i in range(19)]}}}
+    raised = fg.assess(BLUE['filaments'][0], fg.credit([tray('C3', 135, colour='#0A2989', weight=1000)], {}, gn.corrections('S', [tray('C3', 135, colour='#0A2989', weight=1000)], short, MEASURED)), MEASURED)
+    assert (raised['measured'], raised['raised']) == (False, True) and raised['reserve'] > 30
+    larger, lacks = "for C3 the reserve is larger than the fixed one: its past prints put the printer's figure further out", 'to be measured it still needs readings at empty of 3 spools in one tray, or of 2 in each of two'
+    fixed = {'reserve': 30.0, 'measured': False, 'raised': False, 'trays': [{'label': 'B1'}]}
+    assert gn.reserve_words('S', [raised], short, MEASURED) == f'{larger}; {lacks}'
+    assert gn.reserve_words('S', [raised, fixed], short, MEASURED) == f'{larger}; for the other filaments it is the fixed one; {lacks}'
+    assert gn.reserve_words('S', [fixed], short, MEASURED) == f'the reserve is the fixed one; {lacks}'
+    dries = [empty_at(r, 50.0 + i, f'S{i}') for i, r in enumerate((20.0, 22.0, 18.0))]
+    earned = {'S': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(9)], 'dry': dries}}}
+    measured, up = {'reserve': 5.0, 'measured': True, 'trays': [{'label': 'C3'}]}, {'reserve': 44.0, 'measured': False, 'raised': True, 'trays': [{'label': 'A2'}]}
+    assert gn.reserve_words('S', [measured, up, fixed], earned, MEASURED) == ('for C3 the reserve is measured from 9 scored prints and readings at empty of 3 spools; '
+        "for A2 the reserve is larger than the fixed one: its past prints put the printer's figure further out; for the other filaments it is the fixed one")
+
 def test_one_print_that_fell_short_among_fewer_than_nineteen_does_not_raise_the_reserve():
     """With 9 to 18 scored prints the bound of one in ten is the single largest score. Eight prints fell as forecast and
     one of 20 g fell 10 g further (a flush before the first layer): 10 g on 40, a quarter, and an 800 g print on a
