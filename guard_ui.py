@@ -432,6 +432,7 @@ class Card:
     def select(self, key):
         """Shows another tab of the full card, and remembers it: the next card opens on it."""
         if key not in TABS or self.res is None or not self.is_open(): return
+        if self.told is not None: self.told.destroy()          # a told line belongs to the tab it was said on
         self.tab, self.told = key, None
         self._tabs(); self._buttons(); self._fit()
         self.act('tab', self.res, key)

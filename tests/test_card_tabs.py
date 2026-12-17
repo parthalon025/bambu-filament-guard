@@ -256,3 +256,12 @@ def test_apply_shows_the_sentence_guard_send_gives_when_it_has_one(state, monkey
     monkeypatch.setitem(sys.modules, 'guard_send', send); monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {77: 1}); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
     guard.act('apply', res); queued(guard)
     assert guard.card.told[-1] == ('Filled 1 of 1.', 'ok')
+
+
+def test_a_told_line_goes_with_its_tab_and_never_stacks(root, monkeypatch):
+    res = full(monkeypatch); card = card_of(root, res)
+    card.tell('Answer copied.'); assert 'Answer copied.' in texts(card, 'Label')
+    card.select('spools')
+    assert 'Answer copied.' not in texts(card, 'Label') and card.told is None
+    card.tell('One.'); card.tell('Two.')
+    assert 'One.' not in texts(card, 'Label') and texts(card, 'Label').count('Two.') == 1

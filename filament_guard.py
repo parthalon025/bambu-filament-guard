@@ -2335,33 +2335,48 @@ def start(start_line=True):
     if is_running(): return
     subprocess.Popen(own_command('watch', *([] if start_line else ['--no-start-line'])), cwd=HERE, close_fds=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
-def powershell():
-    """Windows' own PowerShell, by its full path under %SystemRoot%. Started by its bare name, the one that ran was the
-    first Windows found, and it looks in the folder of the running Python and in the current folder before System32:
-    a powershell.exe lying where `install` is run from. The bare name only where that file is not."""
-    own = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    return own if os.path.isfile(own) else 'powershell'
+def shell_link(lnk, make=None):
+    """Makes a shortcut file (make: the program, its arguments, the folder it starts in, a description) or reads one,
+    through Windows' own IShellLinkW, and returns (program, arguments, folder) as the file holds them. The guard asked
+    PowerShell's WScript.Shell for this until 1.5.0, which writes a shortcut in the ANSI code page: a guard unzipped
+    into "Łódź" on an English Windows got a shortcut into "Lódz", a folder that is not there, and did not start with
+    Windows. It also cost a PowerShell start at every install and status, and failed where a policy blocks PowerShell.
+    Raises OSError when Windows refuses, or this is not Windows."""
+    if not hasattr(ctypes, 'OleDLL'): raise OSError('a shortcut is made and read by Windows')
+    ole, void, text = ctypes.OleDLL('ole32'), ctypes.c_void_p, ctypes.c_wchar_p
+    def guid(name): g = (ctypes.c_byte * 16)(); ole.CLSIDFromString(text(name), g); return g
+    def method(obj, n, *types, gives=ctypes.HRESULT):                        # the n-th entry of a COM object's table of methods
+        return ctypes.WINFUNCTYPE(gives, void, *types)(ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(void)))[0][n])
+    started = ctypes.windll.ole32.CoInitialize(None) in (0, 1)              # any other answer: this thread has COM in its own way, which serves
+    link, file = void(), void()
+    try:
+        ole.CoCreateInstance(guid('{00021401-0000-0000-C000-000000000046}'), None, 1, guid('{000214F9-0000-0000-C000-000000000046}'), ctypes.byref(link))
+        method(link, 0, void, ctypes.POINTER(void))(link, guid('{0000010B-0000-0000-C000-000000000046}'), ctypes.byref(file))   # its IPersistFile
+        if make:
+            for n, value in zip((20, 11, 9, 7), make): method(link, n, text)(link, value)   # SetPath, SetArguments, SetWorkingDirectory, SetDescription
+            method(file, 6, text, ctypes.c_int)(file, lnk, 1)                # Save
+        else: method(file, 5, text, ctypes.c_uint32)(file, lnk, 0)           # Load
+        got = [ctypes.create_unicode_buffer(4096) for _ in range(3)]
+        for how in (4, 0):                                                   # GetPath: as it was written (SLGP_RAWPATH), else as Windows finds it
+            if not got[0].value: method(link, 3, text, ctypes.c_int, void, ctypes.c_uint32)(link, got[0], 4096, None, how)
+        method(link, 10, text, ctypes.c_int)(link, got[1], 4096); method(link, 8, text, ctypes.c_int)(link, got[2], 4096)   # GetArguments, GetWorkingDirectory
+        return tuple(b.value for b in got)
+    finally:
+        for obj in (file, link):
+            if obj: method(obj, 2, gives=ctypes.c_ulong)(obj)               # Release
+        if started: ctypes.windll.ole32.CoUninitialize()
 
 def shortcut_folder():
     """The folder the Startup shortcut starts a guard from (its working directory: where that guard's script is), or ''
-    when there is no shortcut or it cannot be read. Asked of the same WScript.Shell object that makes it; the answer
-    comes as the bytes of its UTF-8 in hex, because the console's code page would garble a folder name outside it."""
+    when there is no shortcut or it cannot be read."""
     if not os.path.exists(STARTUP_LNK): return ''
-    try:
-        out = subprocess.run([powershell(), '-NoProfile', '-Command', "$d=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FG_LNK).WorkingDirectory; "
-                              "[BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($d))"], env=dict(os.environ, FG_LNK=STARTUP_LNK),
-                             capture_output=True, text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
-        return bytes.fromhex(out.stdout.strip().replace('-', '')).decode('utf-8')
-    except (OSError, ValueError, subprocess.SubprocessError): return ''
+    try: return shell_link(STARTUP_LNK)[2]
+    except (OSError, ValueError, AttributeError): return ''
 
 def make_shortcut():
     """The Startup shortcut. The guard starts with Windows and waits; its icon shows while Bambu Studio runs."""
     cmd = own_command('watch')
-    env = dict(os.environ, FG_LNK=STARTUP_LNK, FG_EXE=cmd[0], FG_ARGS=subprocess.list2cmdline(cmd[1:]), FG_DIR=HERE)
-    subprocess.run([powershell(), '-NoProfile', '-Command',
-                    "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FG_LNK); $s.TargetPath=$env:FG_EXE; $s.Arguments=$env:FG_ARGS; "
-                    "$s.WorkingDirectory=$env:FG_DIR; $s.Description='Warns when the loaded spools do not hold enough filament for a sliced print'; $s.Save()"],
-                   env=env, check=True, capture_output=True, text=True, errors='replace', timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))
 
 def install(start_line=True):
     """Makes the guard start automatically, from where it is, and starts it. start_line: the guard says so on a card of

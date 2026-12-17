@@ -185,9 +185,10 @@ def test_only_the_files_that_cannot_be_had_again_keep_a_last_good_copy(state):
     gn.forget()
     assert gn.load() == {} and not (state / 'learned.json.bak').exists()
 
-def test_the_settings_file_is_with_the_state_not_beside_the_script():
+def test_the_settings_file_is_with_the_state_not_beside_the_script(monkeypatch):
     """Beside the script, config.json stayed behind in the old folder at every update into a new one: the reserve, the
     warnings and a printer's fixed address silently went back to the defaults."""
+    monkeypatch.undo()                                    # the places as the guard has them, not as the test folder's fixture set them (only read here)
     assert fg.CONFIG == os.path.join(fg.STATE_DIR, 'config.json') and fg.CONFIG_BEFORE == os.path.join(fg.HERE, 'config.json')
 
 def test_settings_found_beside_the_script_are_brought_over_once(state):
