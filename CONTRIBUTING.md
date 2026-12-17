@@ -21,7 +21,7 @@ python -m pytest -m "not simulation"      # without the simulated printer: a sec
 python -m pytest tests/test_learning.py   # one area
 ```
 
-They need no printer and no Bambu Studio. The full run is on every push and pull request, on Windows.
+They need no printer and no Bambu Studio. The full run is on every pull request and on every push to `main`, on Windows.
 
 Tests marked `windows` drive the card, the icon or the state file's named mutex, which call the Windows API. On another system they are skipped, with the reason, and the rest run.
 
@@ -48,6 +48,7 @@ A new test goes in the file of what it tests. A helper used by one file stays in
 | `guard_ui.py` | the card and the icon |
 | `guard_ledger.py` | the prints that draw on the spools: entered amounts counted down, what the running print still needs; the link that follows a printer |
 | `guard_learn.py` | learning from previous prints, per tray: the record, the model and its scores, what they change, weigh-ins, `learned` |
+| `guard_insights.py` | the reports of a check: purge share, spool forecast, track switch swaps, printer facts (`res['insights']`); plain functions |
 | `guard_stats.py` | the estimators learning uses: shrinkage, the conformal bound, Kaplan-Meier, change points, Fieller's interval; plain arithmetic |
 | `build.py`, `requirements-bundle.txt` | makes the packaged folder and its zip, from the Python and the wheels they name by SHA-256 |
 | `.github/` | `tests.yml` runs the tests on Windows; `release.yml` builds the zip on every pull request, starts the guard from it, and publishes the release when run by hand on `main` (it makes the tag) |
@@ -70,7 +71,7 @@ A useful report holds:
 - the guard's version (`VERSION` in `filament_guard.py`, or the number in the zip's name)
 - the Bambu Studio version
 - the printer model and its firmware version
-- the output of `python filament_guard.py selftest`
+- the output of `python filament_guard.py selftest` (with the packaged guard: `.\python.exe app\filament_guard.py selftest`, in a terminal opened in its folder)
 - the lines of `%LOCALAPPDATA%\BambuFilamentGuard\guard.log` around the event
 
 **Remove printer serial numbers and IP addresses** from everything you paste, and never post a LAN access code. The log and the output of `selftest`, `trays`, `learned` and `check --json` can hold serials and IP addresses. The log also holds project titles, print job names and file paths under the Windows user's folder, with the user name in them.

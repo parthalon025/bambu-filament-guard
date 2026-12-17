@@ -617,31 +617,53 @@ def weigh(serial, label, reading, grams, spool, now=None):
     fg.log(f'{label}: weighed, {grams:.0f} g on a spool that read {reading:.0f} g')
 
 def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False, history=None):
-    """The tray whose weighing can settle a check, or None: a row the check finds short of enough (tight, two spools,
-    not enough) that would be enough, by its own need and its own reserve, were its fullest spool to hold what it
-    reads. A weigh-in only ever counts a spool lower, or takes the place of an earlier weigh-in of it; it lifts neither
-    what the tray reads at empty nor a fixed reserve. So only a row that used the measured reserve is offered one
-    (r['measured']: with the settings as they come, none is), and only where an earlier weigh-in of that spool is what
-    keeps it short: the hopeful figure is what the model counts the tray with, that weigh-in left out (counted). On a
-    spool the printer measures; at most once a week per tray and once a day in all, never for a quiet guard (no
-    one-line cards) or with learning off, and never while a job is on the printer (busy): its readings are moving, and
-    a spool weighed then is set against a reading it no longer has."""
+    """The tray whose weighing can settle a check, or None. A weigh-in only ever counts a spool lower, or takes the place
+    of an earlier weigh-in of it; it lifts neither what the tray reads at empty nor a fixed reserve. So one is offered
+    only for a row the check finds short of enough (tight, two spools, not enough) that used the measured reserve
+    (r['measured']: with the settings as they come, none does), and by one rule: its fullest spool, counted with the
+    earlier weigh-in left out (the hopeful figure, from counted), is counted higher than it is now, and then holds
+    the need and the reserve the row was judged by. For filaments that share a spool that need is what they need
+    together (fg.share_spools): by each row's own, a weigh-in was offered for a spool never weighed, which no weight
+    on a scale could make enough for both, and the offer used up the week's and the day's. On a spool the printer
+    measures; at most once a week per tray and once a day in all, never for a quiet guard (no one-line cards) or with
+    learning off, and never while a job is on the printer (busy): its readings are moving, and a spool weighed then is
+    set against a reading it no longer has."""
     if not cfg.get('learn') or not cfg.get('ok_seconds') or busy: return None
     now, est = time.time() if now is None else now, None
-    asked = ((state if state is not None else fg.load_state()).get('weigh_asked') or {}).get(serial, {})
-    if now - asked.get('', 0) < WEIGH_ANY: return None
+    # The note of what was offered when ('weigh_asked' in state.json: {serial: {tray: time, '': the latest}}) is read as
+    # the guard wrote it and no further: in another shape (a hand edit, a damaged file) it once ended every check of
+    # the printer as an error. What is no time there was never asked.
+    note = (state if state is not None else fg.load_state()).get('weigh_asked')
+    note = note.get(serial) if isinstance(note, dict) else None
+    asked = lambda label: note[label] if isinstance(note, dict) and moment(note.get(label)) else 0        # moment: number()'s own bounds end before today
+    if now - asked('') < WEIGH_ANY: return None
     for r in rows:
         if r['status'] not in ('TIGHT', 'SPLIT', 'SHORT') or not r['trays'] or not r.get('measured'): continue
         t = r['trays'][0]
-        if t.get('entered') or t.get('reading') is None or now - asked.get(t['label'], 0) < WEIGH_TRAY: continue
+        if t.get('entered') or t.get('reading') is None or now - asked(t['label']) < WEIGH_TRAY: continue
         est = est or estimates((load() if history is None else history).get(serial, {}))
         hopeful = counted(est['trays'].get(t['label']) or est['blank'], dict(t, grams=t['reading']), weighed=False)[0] - (t.get('reserved') or 0.0)
-        if hopeful >= r['need'] + r['reserve']: return t
+        if (t['grams'] or 0.0) < hopeful >= r.get('together', r['need']) + r['reserve']: return t
     return None
 
 def asked(serial, label, now=None):
+    """Notes that a weigh-in of this tray was offered now (weigh_offer). A note in a shape the guard did not write is
+    begun again: left as it was, the offer it does not hold back could never be noted, and came at every check."""
     now = time.time() if now is None else now
-    fg.update_state(lambda s: s.setdefault('weigh_asked', {}).setdefault(serial, {}).update({label: now, '': now}))
+    def note(s):
+        if not isinstance(s.get('weigh_asked'), dict): s['weigh_asked'] = {}
+        if not isinstance(s['weigh_asked'].get(serial), dict): s['weigh_asked'][serial] = {}
+        s['weigh_asked'][serial].update({label: now, '': now})
+    fg.update_state(note)
+
+def unasked(serial, label):
+    """Takes back that a weigh-in was offered for a tray (asked), the day's one offer with it: its weigh-in was refused,
+    and the next check may offer it again. A note the guard did not write (no dict where the printers, or a printer's
+    trays, should be) is left as it is: this runs inside the refusal, and what it raised kept the refusal from the window."""
+    def change(s):
+        noted = s.get('weigh_asked').get(serial) if isinstance(s.get('weigh_asked'), dict) else None
+        if isinstance(noted, dict): [noted.pop(key, None) for key in (label, '')]
+    fg.update_state(change)
 
 
 # ---------------------------------------------------------------- recording
@@ -689,6 +711,8 @@ class Recorder:
     cancelled, or replaced by another job."""
     def __init__(self, serial):
         self.serial, self.job, self.last = serial, None, None          # last: (when, state, layer, {label: tray}) of the look before
+        self.told = None                                                # the key of the last job open() was asked about: a job matched to
+                                                                        # no slice is said once, also when no record opens and it is asked again
 
     def look(self, status, now=None):
         now = time.time() if now is None else now
@@ -746,9 +770,14 @@ class Recorder:
     def open(self, status, key, now):
         """A job record, or None when the job's trays cannot be named: then nothing of it can be told by tray. Not sound
         from the start when the plate is kept in several slices that fit the job and differ (gl.versions): which of them
-        the printer runs cannot be read, and the record took the newest one's grams."""
+        the printer runs cannot be read, and the record took the newest one's grams. A job matched to no slice
+        (gl.unmatched) is said in the log, with why: only how low its trays fed is recorded of it. Up to now that went
+        unsaid, and learning had nothing of most prints of a project with several plates."""
         trays, slices = fg.trays_of(status)[0], fg.load_state().get('slices', [])
         s, pairs, _ = gl.paired(status, slices, [t['label'] for t in trays])
+        why = '' if s or key == self.told else gl.unmatched(status, slices)
+        self.told = key
+        if why: fg.log(f'{why}; learning records only how low its trays fed')
         again = ['the plate was sliced again: which of its slices is printed cannot be told'] if len(gl.versions(status, slices)) > 1 else []
         labels = gl.mapped_labels(status)
         drawn = {l for l, _ in pairs} or ({l for l in labels if l} if labels and None not in labels else set())
@@ -792,7 +821,7 @@ class Recorder:
         reading, job = tr['last'], self.job
         if reading is None: self.unsound(f'{label} emptied before any reading of it'); return
         if not job['profile']:                                         # what the print draws on, and when, cannot be told
-            fg.log(f'{label} emptied during "{job["name"]}", a print not sliced on this computer: nothing learned from it')
+            fg.log(f'{label} emptied during "{job["name"]}", a print matched to no slice with a per-layer profile: nothing learned from it')
             self.unsound(f'{label} emptied'); return
         feeding = sum(self.given(job, label, max(0, layer - 1), layer + 1)) > 0
         if reading > DRY_MOST or not feeding:

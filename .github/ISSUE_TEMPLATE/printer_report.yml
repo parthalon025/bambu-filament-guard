@@ -47,6 +47,7 @@ body:
     id: selftest
     attributes:
       label: Output of `python filament_guard.py selftest`
+      description: With the packaged guard, open a terminal in its folder and write `.\python.exe app\filament_guard.py selftest`. Self-test in the icon's menu shows the same lines on a card, and they are also in the log, `%LOCALAPPDATA%\BambuFilamentGuard\guard.log`.
       render: text
     validations:
       required: true
