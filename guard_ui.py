@@ -365,7 +365,8 @@ class Card:
         against: what the scale shows and what the empty spool weighs, the filament being the difference. An ordinary
         small window: it has to take the keyboard."""
         import tkinter as tk
-        if self.asking is not None and self.asking.winfo_exists() and self.asked == (tray['label'], weigh): self.asking.lift(); self.asking.focus_force(); return   # every click on the button opened another
+        if self.asking is not None and self.asking.winfo_exists() and self.asked == (tray['label'], weigh):     # every click on the button opened another
+            self.asking.deiconify(); self.asking.lift(); self.asking.focus_force(); return                      # minimised, it is restored first: lifted alone, it stayed in the taskbar
         self._unask(); self.asked = (tray['label'], weigh)                  # another tray's button: its window in the open one's place
         t = self.t; d = self.asking = tk.Toplevel(self.root, bg=t['surface'], padx=3 * SPACE, pady=3 * SPACE)
         d.title('Bambu Filament Guard'); d.attributes('-topmost', True); d.resizable(False, False)

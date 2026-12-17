@@ -1794,6 +1794,17 @@ def test_one_amount_window_at_a_time_and_it_goes_with_its_card(state, monkeypatc
     again = amount_asked(monkeypatch, EXT, card=card); assert w.closed() and not again.closed() and again.made[0] is not w.made[0]
 
 @pytest.mark.windows
+def test_the_button_again_brings_back_an_amount_window_that_was_minimised(state, monkeypatch):
+    """The second click on "Amount in Ext…" lifted the window that is open and gave it the keyboard. One the user had
+    minimised stayed in the taskbar: lifting does not bring a minimised window back, and the button did nothing to
+    see. It is restored first."""
+    import guard_ui
+    card = guard_ui.Card(None); w = amount_asked(monkeypatch, EXT, card=card); window, made, did = w.made[0], len(w.made), []
+    for what in ('deiconify', 'lift', 'focus_force'): monkeypatch.setattr(type(window), what, lambda self, what=what: did.append(what), raising=False)
+    w.scale.set('640'); card.ask_amount(None, EXT)
+    assert did == ['deiconify', 'lift', 'focus_force'] and len(w.made) == made and w.scale.get() == '640' and not w.closed()
+
+@pytest.mark.windows
 def test_an_ampersand_in_a_projects_title_shows_as_one_in_the_icons_menu(state, monkeypatch):
     """A Windows menu takes "&" as "underline the next letter": "Black & White" showed as "Black _White"."""
     guard = guard_with(); menu = icon_menu(monkeypatch, guard); guard.deliver(answer(1, 'OK', 'Black & White'))
