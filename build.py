@@ -70,6 +70,8 @@ open(os.path.join(out, 'README.txt'), 'w', newline='').write('\r\n'.join([
     'Keep it in a folder of your own, inside your user folder: what is in it is started each time you log on, so no other',
     'account of this computer should be able to change it. Move the folder there before you open Install.cmd.',
     'To remove it: open Uninstall.cmd, then delete this folder.', '',
+    "Then slice any plate: a card should answer. If none comes, choose Self-test in the menu of the guard's icon.",
+    "Bambu Studio must hold the printer's LAN access code: open the printer once on its Device tab there.", '',
     'What Windows may ask at the first start:',
     '  "Windows protected your PC", when Install.cmd opens: the file came from the internet and is not signed.',
     '  Choose "More info", then "Run anyway". (Or before unzipping: right-click the zip, Properties, Unblock.)',

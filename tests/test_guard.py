@@ -1191,6 +1191,27 @@ def test_setup_says_on_its_card_whatever_else_kept_it_from_installing(state, mon
     assert 'install failed: ZeroDivisionError: division by zero' in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
+def test_setup_says_when_bambu_studio_knows_no_printer_to_ask(state, monkeypatch, capsys):
+    """A first install, with no LAN access code in Bambu Studio yet: the card ticked "It checks every plate you slice",
+    and then no slice showed anything. A warning stands in that tick's place and says how the access code gets there;
+    another when Bambu Studio's configuration is not found at all. `install` prints the same."""
+    checks = (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window.")
+    icon = (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')
+    no_code = 'Bambu Studio holds no LAN access code for a printer yet: open the printer once on its Device tab in Bambu Studio. No plate is checked until then.'
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}})
+    headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('Bambu Filament Guard is installed, but knows no printer yet', 'warn') and lines[:2] == [(False, no_code), icon] and checks not in lines
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}}); capsys.readouterr()
+    assert fg.install() == (True, []) and no_code in capsys.readouterr().out
+    install_on(monkeypatch); headline, lines, tone = set_up(monkeypatch)[-1]                # Bambu Studio has not run for this Windows user
+    assert (headline, tone) == ('Bambu Filament Guard is installed, but knows no printer yet', 'warn') and checks not in lines
+    assert lines[:2] == [(False, "Bambu Studio's configuration was not found: is Bambu Studio installed for this Windows user? No plate is checked until it holds a LAN access code for a printer."), icon]
+    install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001'); headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('Bambu Filament Guard is installed', 'ok') and lines[:2] == [checks, icon]
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'start', lambda *a, **k: None); headline, lines, tone = set_up(monkeypatch)[-1]
+    assert headline == 'Bambu Filament Guard did not start' and lines[0][1].startswith('The guard did not start.')   # first things first
+
+@pytest.mark.windows
 def test_a_guard_that_fails_while_it_starts_says_so_in_the_log(state, monkeypatch):
     """The guard runs without a console (pythonw): Tk, the icon or a stop file that cannot be removed ended it at its
     start with nothing anywhere."""
@@ -1401,8 +1422,13 @@ def test_a_plate_sliced_for_another_model_than_the_one_printer_known_is_answered
     assert res['error'] == 'not checked: sliced for a Bambu Lab H2D, your printer is a Bambu Lab P1S'
     knows(monkeypatch, 'P1S-ONE-0001', 'P1S-TWO-0002'); res = fg.evaluate(BLUE, CFG, 'Benchy')
     assert res['quiet'] and 'line' not in res and res['error'] == 'Bambu Studio holds no LAN access code for a Bambu Lab H2D'
+
+def test_a_plate_sliced_while_bambu_studio_knows_no_printer_is_answered_in_one_line(state, monkeypatch):
+    """A first install, with no LAN access code in Bambu Studio yet: every slice ended without a card or a line, which
+    is what "enough" with the one line turned off looks like. One line says what is missing and how it gets there."""
     knows(monkeypatch); res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['quiet'] and 'line' not in res
+    assert res['quiet'] and res['line'] == 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab'
+    assert res['error'] == 'not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab' and fg.exit_code(res) == 3
 
 @pytest.mark.windows
 def test_the_one_line_for_a_plate_that_is_not_checked_shows_as_the_enough_line_does(state, tmp_path, monkeypatch):
@@ -1414,6 +1440,8 @@ def test_the_one_line_for_a_plate_that_is_not_checked_shows_as_the_enough_line_d
     res = guard.last; guard = guard_with(); guard.deliver(res, beside=4321)
     assert guard.card.shown == []                                                              # beside "Send print job" only a warning is worth a card
     guard.deliver(res, full=True); assert guard.card.shown == [('show', 0)]                    # asked for: the card, with the reason
+    knows(monkeypatch); guard = guard_with(); guard.take_slice(str(f), plate); run_queued(guard)   # no printer known at all, as after a first install
+    assert guard.card.shown == [('line', 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab', True)]
     guard = guard_with(dict(CFG, ok_seconds=0)); guard.deliver(res)
     assert guard.card.shown == []                                                              # quiet was asked for
 
@@ -2178,7 +2206,7 @@ def test_setup_says_at_once_that_it_installs_and_a_second_one_meanwhile_does_not
     eight seconds of listening for each printer that is off. A second double click in that time started a second
     install beside the first. A line now says at once that the install is under way, the install runs behind it, and
     the card comes as before; while it runs, a second setup finds the first one's mutex and leaves."""
-    done = install_on(monkeypatch); shown = set_up(monkeypatch, shown=done)
+    done = install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001'); shown = set_up(monkeypatch, shown=done)
     assert shown[:2] == [('line', 'Installing Bambu Filament Guard…'), 'shortcut read'] and 'start' in shown           # the line, before anything of the install
     assert shown[-2] == ('mutex let go', 7) and shown[-1][0] == 'Bambu Filament Guard is installed'                    # the next double click installs again
     done = install_on(monkeypatch); assert set_up(monkeypatch, mutex=None, shown=done) == []                           # one is at work: nothing is shown, nothing installed

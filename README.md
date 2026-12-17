@@ -45,7 +45,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 
 - Windows 10 or 11
 - Bambu Studio (not OrcaSlicer)
-- The printer reachable on the local network, with its LAN access code entered in Bambu Studio
+- The printer reachable on the local network, with its LAN access code in Bambu Studio: open the printer once on its **Device** tab there, and Bambu Studio keeps the code
 - Python 3.13 or later, only when running from source
 
 The amount on a spool is read automatically for Bambu spools with an RFID tag, in an AMS. For any other spool, you enter the amount by hand.
@@ -71,6 +71,7 @@ A report from any other model, whether it works or not, is welcome: [Printer rep
 1. Download `BambuFilamentGuard-<version>.zip` from the [latest release](https://github.com/parthalon025/bambu-filament-guard/releases/latest).
 2. Unzip it into a folder of your own where it can stay, inside your user folder (`C:\Users\<you>\…`): the guard runs from that folder and is started from it each time you log on, so it should be one that no other account of the computer can change.
 3. Open `Install.cmd`. A line says at once that it is installing, which can take a minute; a card then says what was done.
+4. Slice any plate: a card should answer. If none comes, choose Self-test in the icon's menu: each of its lines says what works or what is missing.
 
 `Uninstall.cmd` removes it. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
 

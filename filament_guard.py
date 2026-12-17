@@ -1171,7 +1171,9 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
             res['quiet'] = True              # sliced for a printer that is not on this LAN (or not a Bambu printer): nothing to ask, so no card
             if len(printers) == 1:           # but one line where the only printer known is of another model: the wrong preset, most likely
                 res['line'] = f"Not checked: sliced for {sliced}, your printer is a {printers[0]['model']}"
-                raise PrinterError(res['line'][:1].lower() + res['line'][1:])
+            if not printers:                 # and where none is known at all, as after a first install: silence at every slice looked like a guard at work
+                res['line'] = 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab'
+            if 'line' in res: raise PrinterError(res['line'][:1].lower() + res['line'][1:])
             raise PrinterError(f"Bambu Studio holds no LAN access code for a {plate['printer_model'] or 'printer of this kind'}")
         status = (seen or {}).get(printer['serial'])
         if status is None:
@@ -2151,6 +2153,14 @@ def make_shortcut():
                     "$s.WorkingDirectory=$env:FG_DIR; $s.Description='Warns when the loaded spools do not hold enough filament for a sliced print'; $s.Save()"],
                    env=env, check=True, capture_output=True, text=True, errors='replace', timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
 
+def no_printer_yet():
+    """What keeps every plate from being checked however well the guard is installed, as a line for setup's card and for
+    `install`: Bambu Studio holds no access code for a printer, or its configuration is not there. None when a printer
+    is known, and when that cannot be told (a configuration of another shape: every check then says so on a card)."""
+    try: return None if known_printers(bs_conf()) else 'Bambu Studio holds no LAN access code for a printer yet: open the printer once on its Device tab in Bambu Studio. No plate is checked until then.'
+    except (OSError, ValueError): return "Bambu Studio's configuration was not found: is Bambu Studio installed for this Windows user? No plate is checked until it holds a LAN access code for a printer."
+    except Exception: return None
+
 def install(start_line=True):
     """Makes the guard start automatically, from where it is, and starts it. start_line: the guard says so on a card of
     its own, once Bambu Studio is open; setup, which says it on its card, turns that off. Returns (does the guard it
@@ -2175,6 +2185,8 @@ def install(start_line=True):
         for p in known_printers(conf):
             ip = printer_ip(p['serial'], cfg, refresh=True)
             print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
+        lacking = no_printer_yet()
+        if lacking: print('  ' + lacking)
     except (OSError, ValueError): print("  Bambu Studio's configuration was not found: the guard waits for it")
     except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
     was, ours, logfile = guard_folder(), False, os.path.join(STATE_DIR, 'guard.log')
@@ -2234,17 +2246,19 @@ def setup():
         installed(start_line=True); let_go(mutex)
         return 0
     done = queue.Queue()
-    threading.Thread(target=lambda: done.put(installed()), daemon=True).start()
+    threading.Thread(target=lambda: done.put((installed(), no_printer_yet())), daemon=True).start()
     def tick():
         card.follow()
         if not done.empty():
-            running, said = done.get(); failed = any(mark is False for mark, _ in said)
+            (running, said), lacking = done.get(); failed = any(mark is False for mark, _ in said)
             let_go(mutex); card.on_close = root.quit                             # the next double click installs again; closing this card ends setup
-            card.note('Bambu Filament Guard did not start' if not running else 'Bambu Filament Guard runs, but is not fully installed' if failed else 'Bambu Filament Guard is installed', [
-                *([(True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
+            # With no printer known the tick at "It checks every plate" was untrue: no slice then showed anything at all.
+            card.note('Bambu Filament Guard did not start' if not running else 'Bambu Filament Guard runs, but is not fully installed' if failed
+                      else 'Bambu Filament Guard is installed, but knows no printer yet' if lacking else 'Bambu Filament Guard is installed', [
+                *([(False, lacking) if lacking else (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
                    (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')] if running else []), *said,
                 (None, f'It runs from this folder, so the folder has to stay: {os.path.dirname(HERE) if os.path.basename(HERE) == "app" else HERE}'),
-                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'danger' if not running else 'warn' if failed else 'ok')
+                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'danger' if not running else 'warn' if failed or lacking else 'ok')
         root.after(400, tick)
     tick(); root.mainloop()
     return 0
