@@ -1843,19 +1843,20 @@ class Guard:
             if new.get('error'): new = res                    # the printer could not be asked now: the advice of the card stands
             plan = new.get('plan') or res.get('plan') or []
             dialogs = guard_ui.send_dialogs() if plan else {}
-            filled = None
+            filled, guard_send = None, None
             if dialogs:
                 try: import guard_send
-                except ImportError: guard_send = None
+                except ImportError: pass
                 if guard_send:
                     pid = res.get('pid') if res.get('pid') in dialogs.values() else next(iter(dialogs.values()))
-                    filled = guard_send.fill(pid, plan)
-            return new, plan, next(iter(dialogs), None), filled
+                    filled = guard_send.fill(pid, plan, new)          # the fresh answer: fill checks the dialog shows this plate, and names the trays
+            summary = getattr(guard_send, 'summary', None) if filled is not None else None
+            return new, plan, next(iter(dialogs), None), filled, (summary(filled) if summary else None)
         def then(out):
-            new, plan, dialog, filled = out
+            new, plan, dialog, filled, said = out
             beside = dialog if dialog and guard_ui.visible(dialog) else (self.card.beside if guard_ui.visible(self.card.beside) else None)
             self.deliver(new, full=True, beside=beside)
-            text = apply_text(new, plan, filled, bool(dialog))
+            text = said or apply_text(new, plan, filled, bool(dialog))
             self.card.tell(text, 'warn' if not plan or (filled or {}).get('failed') else 'ok')
             log(f"{res['title']}: apply recommended: " + text.replace('\n', ' | '))
             if plan:

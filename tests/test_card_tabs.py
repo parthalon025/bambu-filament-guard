@@ -212,13 +212,13 @@ def test_act_tab_copy_and_all_plates(state, monkeypatch):
 
 
 def test_apply_fills_send_print_job_when_it_is_open_and_says_what_it_could_not(state, monkeypatch):
-    res = full(monkeypatch); guard = guard_with(); calls = []
+    res = full(monkeypatch); guard = guard_with(); calls = []; full_res = [res]       # fill is given the fresh answer, not the card's
     send = types.ModuleType('guard_send')
-    send.fill = lambda pid, plan: (calls.append((pid, plan)), {'filled': plan, 'failed': [{'slot': 2, 'tray': 'B3'}], 'reason': 'tray not offered'})[1]
+    send.fill = lambda pid, plan, res: (calls.append((pid, plan, res['title'], res is not full_res[0])), {'filled': plan, 'failed': [{'slot': 2, 'tray': 'B3'}], 'reason': 'tray not offered'})[1]
     monkeypatch.setitem(sys.modules, 'guard_send', send)
     monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {77: 1}); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
     guard.act('apply', res); queued(guard)
-    assert calls == [(1, [{'slot': 1, 'tray': 'C3'}])] and guard.card.shown == [('show', 77)]               # the card beside the dialog
+    assert calls == [(1, [{'slot': 1, 'tray': 'C3'}], 'Benchy', True)] and guard.card.shown == [('show', 77)]               # the card beside the dialog
     text, tone = guard.card.told[-1]
     assert 'Put into "Send print job": 1 -> C3' in text and 'pick by hand: 2 -> B3 (tray not offered)' in text and 'Send is yours to press' in text and tone == 'warn'
     assert fg.load_state()['advice']['Benchy']['plan'] == [{'slot': 1, 'tray': 'C3'}] and fg.load_state()['advice']['Benchy']['filled'] is True
@@ -226,7 +226,7 @@ def test_apply_fills_send_print_job_when_it_is_open_and_says_what_it_could_not(s
 
 def test_apply_without_the_dialog_shows_the_trays_and_presses_nothing(state, monkeypatch):
     res = full(monkeypatch); guard = guard_with(); calls = []
-    send = types.ModuleType('guard_send'); send.fill = lambda pid, plan: calls.append(plan)
+    send = types.ModuleType('guard_send'); send.fill = lambda pid, plan, res: calls.append(plan)
     monkeypatch.setitem(sys.modules, 'guard_send', send); monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {})
     guard.act('apply', res); queued(guard)
     assert calls == [] and 'Pick these trays in "Send print job" (it is not open):\n1' in guard.card.told[-1][0] and '-> C3' in guard.card.told[-1][0]
@@ -243,3 +243,11 @@ def test_the_running_prints_leftover_is_worded_as_the_guard_words_it(root, monke
                         ({'groups': [['C3', 'C2']], 'refill': False}, 'needs 40 g more than C3 holds, and AMS auto refill is off.')):
         res['printer'].update(extra); card = card_of(root, res)
         assert any(said in x for x in texts(card, 'Label')), extra
+
+
+def test_apply_shows_the_sentence_guard_send_gives_when_it_has_one(state, monkeypatch):
+    res = full(monkeypatch); guard = guard_with()
+    send = types.ModuleType('guard_send'); send.fill = lambda pid, plan, res: {'filled': plan, 'failed': [], 'reason': ''}; send.summary = lambda result: 'Filled 1 of 1.'
+    monkeypatch.setitem(sys.modules, 'guard_send', send); monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {77: 1}); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
+    guard.act('apply', res); queued(guard)
+    assert guard.card.told[-1] == ('Filled 1 of 1.', 'ok')
