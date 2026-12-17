@@ -207,11 +207,9 @@ def test_act_tab_copy_and_all_plates(state, monkeypatch):
     guard.act('copy', res, 'check'); assert guard.root.clip == fg.report_text(res) and guard.card.told[-1][0] == 'Answer copied.'
     guard.act('copy', res, 'insights'); assert guard.root.clip == 'C3 PETG: 90 g left, 60 g a week, 5 days left (order now)'
     del res['insights']; guard.act('copy', res, 'insights'); assert guard.card.told[-1][0] == 'Nothing to copy.'
-    monkeypatch.setitem(sys.modules, 'guard_insights', None)                                 # not there: an ImportError
-    guard.act('all_plates', res); assert 'not available' in guard.card.told[-1][0]
-    found = []
-    ins = types.ModuleType('guard_insights'); ins.check_all = lambda path, cfg: (found.append(path), dict(res, title='All of Benchy'))[1]
-    monkeypatch.setitem(sys.modules, 'guard_insights', ins); monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: 'plate.gcode')
+    found = []                                                                                # the guard's own check_all, the one `check --all` runs
+    monkeypatch.setattr(fg, 'check_all', lambda path, cfg: (found.append(path), dict(res, title='All of Benchy'))[1])
+    monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: 'plate.gcode')
     guard.act('all_plates', res); queued(guard)
     assert found == ['plate.gcode'] and guard.card.res['title'] == 'All of Benchy'
 

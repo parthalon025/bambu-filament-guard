@@ -53,7 +53,9 @@ subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--dis
                        '--target', os.path.join(out, 'Lib', 'site-packages'), '-r', os.path.join(here, 'requirements-bundle.txt')])
 
 os.makedirs(os.path.join(out, 'app'))
-for path in [os.path.join(here, 'filament_guard.py')] + sorted(glob.glob(os.path.join(here, 'guard_*.py'))) + [os.path.join(here, name) for name in ('README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md')]:
+# opentag3d_spec.json is the OpenTag3D memory map guard_tag.py reads at run time. It ships beside the code and is never
+# fetched: the guard makes no internet connection. Without it here, a built guard reads no spool tag at all.
+for path in [os.path.join(here, 'filament_guard.py')] + sorted(glob.glob(os.path.join(here, 'guard_*.py'))) + [os.path.join(here, name) for name in ('opentag3d_spec.json', 'README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md', 'CONTRIBUTING.md')]:
     shutil.copy2(path, os.path.join(out, 'app'))
 shutil.copytree(os.path.join(here, 'docs'), os.path.join(out, 'app', 'docs'))
 # The embeddable Python looks for modules only where this file says: its own library, tkinter, the packages, the guard.
@@ -69,7 +71,19 @@ open(os.path.join(out, 'README.txt'), 'w', newline='').write('\r\n'.join([
     'To install: open Install.cmd. The guard starts now and with Windows, and runs from this folder, so the folder has to stay.',
     'Keep it in a folder of your own, inside your user folder: what is in it is started each time you log on, so no other',
     'account of this computer should be able to change it. Move the folder there before you open Install.cmd.',
-    'To remove it: open Uninstall.cmd, then delete this folder.', '',
+    'To remove it: open Uninstall.cmd, then delete this folder. Your settings, the amounts you entered, what was learned',
+    'and the log stay in %LOCALAPPDATA%\\BambuFilamentGuard: delete that folder as well to remove them.', '',
+    "Then slice any plate: a card should answer. If none comes, choose Self-test in the menu of the guard's icon.",
+    "Bambu Studio must hold the printer's LAN access code: open the printer once on its Device tab there.", '',
+    'To update:',
+    "  Quit the old guard from its icon's menu, or leave it running: the new Install.cmd stops it.",
+    '  Do not run the old Uninstall.cmd.',
+    '  Unzip the new version into a new folder inside your user folder and open its Install.cmd.',
+    '  Delete the old folder.',
+    '  If the old Uninstall.cmd was run first and the old copy is 1.4.0 or earlier, copy config.json from the old',
+    "  folder's app\\ into %LOCALAPPDATA%\\BambuFilamentGuard before you open Install.cmd.", '',
+    'To run a command of app\\README.md: open a terminal in this folder and write .\\python.exe app\\filament_guard.py',
+    'where the page writes python filament_guard.py, as in: .\\python.exe app\\filament_guard.py selftest', '',
     'What Windows may ask at the first start:',
     '  "Windows protected your PC", when Install.cmd opens: the file came from the internet and is not signed.',
     '  Choose "More info", then "Run anyway". (Or before unzipping: right-click the zip, Properties, Unblock.)',

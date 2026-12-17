@@ -81,6 +81,16 @@ def counted_now(res, tray):
     grams = entry.get('grams') if isinstance(entry, dict) and not entry.get('stale') else None
     return grams if isinstance(grams, (int, float)) and not isinstance(grams, bool) else None
 
+def last_counted(res, tray):
+    """What the guard counted last for a tray whose entry in the ledger is out of date, and what made it so
+    (guard_ledger.lapse keeps both): (grams, why), why '' where none was kept. None when the tray has no such entry or
+    it cannot be read. The amount window of such a tray opened empty, and that figure was nowhere to be seen."""
+    try: entry = fg.load_state().get('spools', {}).get(res['printer']['serial'], {}).get(tray['label']) if res else None
+    except (OSError, TypeError, KeyError, AttributeError): return None
+    grams = entry.get('grams') if isinstance(entry, dict) and entry.get('stale') else None
+    if isinstance(grams, bool) or not isinstance(grams, (int, float)) or not 0 <= grams < float('inf'): return None
+    return grams, entry['why'] if isinstance(entry.get('why'), str) else ''
+
 def swatch(colour, t):
     """The colour of the square before a row: the filament's own when it is '#RRGGBB', else the theme's neutral one. The
     G-code's text was passed on as it came, and one Tk refuses (five digits, a name it does not know) raised inside
@@ -220,8 +230,10 @@ def more_text(res):
 
 class Card:
     """One card at a time; each newer answer replaces it. act(name, res, arg) is told what its buttons ask for:
-    'recheck', 'ignore', 'details', 'amount' with arg (tray, grams or None), 'weigh' with arg (tray, grams), 'asked'
+    'recheck', 'ignore', 'details', 'amount' with arg (tray, grams or None), 'weigh' with arg (tray, grams, told), 'asked'
     with the tray a weigh-in is offered for, and 'spool' with the empty spool's weight typed in the amount window.
+    told(why) is what a weigh-in's window waits for, open: called on the Tk thread once the printer was asked, with ''
+    when the weigh-in is kept and else with why it is not; False from it means that the window has gone meanwhile.
     empty_spool is the weight that window starts with. alone: the card of a guard that is not the watcher."""
     def __init__(self, root, act=None, on_close=None):
         self.root, self.win, self.act, self.on_close = root, None, act or (lambda *a: None), on_close
@@ -262,9 +274,11 @@ class Card:
             u32.GetWindowRect(owner, ctypes.byref(r))
             x = r.right + gap if r.right + gap + w <= area.right else r.left - gap - w
             spot = (max(area.left, x), max(area.top, min(r.top, area.bottom - h)))
-        else:                                                                # in the bottom right corner of the main window
-            r, p = wt.RECT(), wt.POINT(); u32.GetClientRect(owner, ctypes.byref(r)); p.x, p.y = r.right, r.bottom; u32.ClientToScreen(owner, ctypes.byref(p))
-            spot = (p.x - int(CARD_RIGHT * scale) - w, p.y - int(CARD_BOTTOM * scale) - h)
+        else:                                                                # in the bottom right corner of the main window, and on the screen that window is on:
+            r, p, area = wt.RECT(), wt.POINT(), work_area(self.owner)        # put by the corner alone, a card larger than the window had its header, ✕ and headline off the screen
+            u32.GetClientRect(owner, ctypes.byref(r)); p.x, p.y = r.right, r.bottom; u32.ClientToScreen(owner, ctypes.byref(p))
+            x, y = p.x - int(CARD_RIGHT * scale) - w, p.y - int(CARD_BOTTOM * scale) - h
+            spot = (max(area.left, min(x, area.right - w)), max(area.top, min(y, area.bottom - h)))
         if spot != self.spot: self.spot = spot; self.win.geometry(f'+{spot[0]}+{spot[1]}')
 
     # -- building blocks
@@ -350,7 +364,7 @@ class Card:
             p = res['printer']
             busy = ((', less what the print running there still needs' + fg.known_text(p) if p.get('counted') else ', which is printing a job the guard could not count')
                     + fg.beyond_text(p)) if p['state'] in fg.BUSY else ''
-            text = 'Ignored for this project' if res.get('ignored') else f"{len(res['rows'])} filament{'s' if len(res['rows']) != 1 else ''} against the spools on the {p.get('name') or p['model']}" + busy
+            text = 'Ignored for this plate' if res.get('ignored') else f"{len(res['rows'])} filament{'s' if len(res['rows']) != 1 else ''} against the spools on the {p.get('name') or p['model']}" + busy
             if p.get('unlearned'): text += '; what was learned could not be used'
             self._label(line, text, 'muted', 9, wrap=520, row=0, column=0)   # with a print running it is some 190 characters: unwrapped, wider than a small window
             self._button(line, 'Details', lambda: self.act('details', res), row=0, column=1, padx=(3 * SPACE, 0))
@@ -362,7 +376,7 @@ class Card:
         else:
             sub = ' · '.join(x for x in (res['title'] + (f" × {res['times']}" if res['times'] != 1 else ''), f"plate {res['plate_no']}" if res.get('plate_no') else '',
                                          res['model'], f"prints in {res['time']}" if res['time'] and res['times'] == 1 else '') if x)
-            self._label(w, sub, 'muted', 9, row=2, column=0, pady=(0, 2 * SPACE))
+            self._label(w, sub, 'muted', 9, wrap=620, row=2, column=0, pady=(0, 2 * SPACE))      # the title is as long as its file's name: unwrapped, it made the card that wide
             load_extensions()
             self._tabs()
         self._buttons()
@@ -418,7 +432,7 @@ class Card:
         again.configure(command=lambda: (again.configure(text='Checking…', state='disabled'), self.act('recheck', res)))
         if not res['error']:
             if res.get('ignored') or (fg.SEVERITY[res['worst']] >= 2 and fg.ignore_key(res)):     # no key: a project never saved, checked from no G-code the guard knows
-                add('Stop ignoring' if res.get('ignored') else 'Ignore for this project', lambda: self.act('ignore', res))
+                add('Stop ignoring' if res.get('ignored') else 'Ignore for this plate', lambda: self.act('ignore', res))
             seen = set()
             for r in res['rows']:
                 for tray in r['trays']:
@@ -481,51 +495,81 @@ class Card:
         against: what the scale shows and what the empty spool weighs, the filament being the difference. An ordinary
         small window: it has to take the keyboard."""
         import tkinter as tk
-        if self.asking is not None and self.asking.winfo_exists() and self.asked == (tray['label'], weigh): self.asking.lift(); self.asking.focus_force(); return   # every click on the button opened another
+        if self.asking is not None and self.asking.winfo_exists() and self.asked == (tray['label'], weigh):     # every click on the button opened another
+            self.asking.deiconify(); self.asking.lift(); self.asking.focus_force(); return                      # minimised, it is restored first: lifted alone, it stayed in the taskbar
         self._unask(); self.asked = (tray['label'], weigh)                  # another tray's button: its window in the open one's place
         t = self.t; d = self.asking = tk.Toplevel(self.root, bg=t['surface'], padx=3 * SPACE, pady=3 * SPACE)
         d.title('Bambu Filament Guard'); d.attributes('-topmost', True); d.resizable(False, False)
         self._label(d, f"Filament {'on the spool' if weigh else 'left'} in {tray['label']} ({tray['name'] or tray['type']})", size=10, bold=True, row=0, column=0, columnspan=3)
         self._label(d, 'Put the spool on a scale. The filament is what the scale shows less the empty spool (a Bambu spool: about 250 g; 0 if you weighed the filament alone). '
                        + (f"The printer reads {tray['reading']:.0f} g; from now on the guard counts this spool with no more than it held, and a spool weighed near empty "
-                          'teaches it what the tray reads at empty.' if weigh else
+                          'teaches it what the tray reads at empty. Before Save the spool must be back in its tray and read by the printer: Save asks the printer what the tray reads then.' if weigh else
                           'The guard counts down from this with every print it sees start; a print it cannot count makes the amount unknown again.'
                           + (' The guard is not running: the amount is kept, and counted down only while the guard runs.' if self.alone and not fg.is_running() else '')),
                     'muted', 9, wrap=420, row=1, column=0, columnspan=3, pady=(SPACE, 2 * SPACE))
         last = self.empty_spool                                             # the last weight above 0; a config.json that holds anything else starts as a new one does
         if isinstance(last, bool) or not isinstance(last, (int, float)) or not 0 < last <= 5000: last = fg.DEFAULTS['empty_spool_g']
         now = None if weigh else counted_now(res, tray)
+        dated = None if weigh or now is not None else last_counted(res, tray)
+        if dated:                                                           # said, and not put in the scale's field: the amount is what the user types, and the guard assumes nothing
+            self._label(d, f'Last counted: {dated[0]:.0f} g, out of date' + (f': {dated[1]}' if dated[1] else '') + '. If this is the same spool and nothing was printed from it since, it still holds that.',
+                        'muted', 9, wrap=420, row=2, column=0, columnspan=3, pady=(0, 2 * SPACE))
         scale, spool = tk.StringVar(value='' if now is None else f'{now + last:.0f}'), tk.StringVar(value=f'{last:g}')
         opened = (scale.get(), spool.get())                                 # with a figure of the guard's own in it: saved as it opened, it is no amount anyone entered
+        own = lambda: bool(opened[0]) and scale.get() == opened[0]          # nor while the scale's field is as it opened: nothing was weighed, whatever the empty spool's field holds by then
         def field(row, text, var):
             self._label(d, text, size=9, row=row, column=0, padx=(0, 2 * SPACE))
             e = tk.Entry(d, textvariable=var, width=10, bg=t['raised'], fg=t['text'], insertbackground=t['text'], relief='flat', font=('Segoe UI', 11),
                          highlightthickness=1, highlightbackground=t['border'], highlightcolor=t['ok'])
             e.grid(row=row, column=1, sticky='w', ipady=SPACE // 2, pady=(0, SPACE)); return e
-        entry, empty = field(2, 'On the scale, in grams', scale), field(3, 'Empty spool, in grams', spool)
-        result = self._label(d, '', size=10, bold=True, row=4, column=0, columnspan=3)
-        wrong = self._label(d, '', 'danger', 9, wrap=420, row=5, column=0, columnspan=3)
+        entry, empty = field(3, 'On the scale, in grams', scale), field(4, 'Empty spool, in grams', spool)
+        result = self._label(d, '', size=10, bold=True, wrap=420, row=5, column=0, columnspan=3)
+        wrong = self._label(d, '', 'danger', 9, wrap=420, row=6, column=0, columnspan=3)
         doubted = []                                                        # a weigh-in far from the reading has had its line shown: Save again saves it
         def tare(): return fg.typed_grams(spool.get()) if spool.get().strip() else 0
         def show(*_):
             grams, _why = fg.filament_on(scale.get(), spool.get())
-            result.configure(text='' if grams is None else f'{grams:.0f} g of filament' + ('' if tare() else ': nothing taken off for the spool'))
+            if own() and spool.get() != opened[1]:                          # the empty spool's weight alone changed: what Save will do with it
+                result.configure(text=f'{now:.0f} g of filament as counted: ' + (f'only the empty spool, {tare():g} g, is kept' if 0 < (tare() or 0) <= 5000 else 'no amount is entered'))
+            else: result.configure(text='' if grams is None else f'{grams:.0f} g of filament' + ('' if tare() else ': nothing taken off for the spool'))
             wrong.configure(text=''); del doubted[:]                        # a number changed: asked anew
         scale.trace_add('write', show); spool.trace_add('write', show); show()
+        def unsaved(e): return f'Not saved: {e if isinstance(e, fg.StateBusy) else e.__class__.__name__}. Save again in a moment.'
         def done(grams):                                                    # stored first, closed after: closed first, the window took the weight typed with it when the state file was held elsewhere
-            try: self.act('weigh' if weigh else 'amount', res, (tray, grams))
-            except OSError as e: wrong.configure(text=f'Not saved: {e if isinstance(e, fg.StateBusy) else e.__class__.__name__}. Save again in a moment.'); return False
+            try: self.act('amount', res, (tray, grams))
+            except OSError as e: wrong.configure(text=unsaved(e)); return False
             d.destroy(); return True
+        # A weigh-in is kept or refused by the guard once it has asked the printer, and until then its window stays open:
+        # closed at Save, it had gone, with the weight typed, before the guard refused a spool that was still on the scale.
+        waits = []                                                          # the weigh-in the guard is asking the printer about: Save does nothing meanwhile
+        def answered(why, spool_g):                                         # from the guard: kept ('') or why not. False when the window has gone all the same (Escape, its card closed)
+            if not d.winfo_exists(): return False
+            del waits[:]; save.configure(text='Save', state='normal')
+            if why: wrong.configure(text=why); return True
+            d.destroy()
+            if spool_g: self.act('spool', res, spool_g)
+            return True
         def accept(*_):
-            if opened[0] and (scale.get(), spool.get()) == opened: d.destroy(); return
+            if waits: return                                                # Return in a field, or on the button, does not ask whether the button can be pressed
+            if own():                                                       # nothing entered, and the plate checked again: the card is older than the figure this window showed.
+                spool_g = tare() if spool.get() != opened[1] else 0         # The empty spool's weight changed beside it is kept for the next window, and no more: 250 changed to
+                if spool_g is None or not 0 <= spool_g <= 5000: wrong.configure(text=fg.filament_on(scale.get(), spool.get())[1]); return   # 212 g was entered as 38 g more filament, weighed now
+                d.destroy()
+                if spool_g: self.act('spool', res, spool_g)
+                self.act('recheck', res); return
             grams, why = fg.filament_on(scale.get(), spool.get())
             if grams is None: wrong.configure(text=why); return
             doubt = fg.weigh_doubt(grams, tray['reading']) if weigh else ''
             if doubt and not doubted: doubted.append(grams); wrong.configure(text=doubt); return
             spool_g = tare()
-            if done(grams) and spool_g: self.act('spool', res, spool_g)     # after the amount, which it must not cost: the next window starts with this spool's weight (not with 0)
-        bar = tk.Frame(d, bg=t['surface']); bar.grid(row=6, column=0, columnspan=3, sticky='w', pady=(SPACE, 0))
-        self._button(bar, 'Save', accept, focus=True, row=0, column=0)
+            if not weigh:
+                if done(grams) and spool_g: self.act('spool', res, spool_g) # after the amount, which it must not cost: the next window starts with this spool's weight (not with 0)
+                return
+            waits.append(grams); save.configure(text='Asking the printer…', state='disabled'); wrong.configure(text='')
+            try: self.act('weigh', res, (tray, grams, lambda why='': answered(why, spool_g)))
+            except OSError as e: answered(unsaved(e), 0)
+        bar = tk.Frame(d, bg=t['surface']); bar.grid(row=7, column=0, columnspan=3, sticky='w', pady=(SPACE, 0))
+        save = self._button(bar, 'Save', accept, focus=True, row=0, column=0)
         if not weigh and (tray.get('entered') or tray.get('stale')): self._button(bar, 'Forget this amount', lambda: done(None), focus=True, row=0, column=1, padx=(SPACE, 0))
         for e in (entry, empty): e.bind('<Return>', accept)
         d.bind('<Escape>', lambda e: d.destroy())
@@ -741,7 +785,7 @@ class Tray:
                 option('Measure the reserve from past prints (experimental)', 'measured_reserve', True, False),
                 Item('Reserve', Menu(*[Item(f'{p} % of the full spool', do(lambda p=p: g.set_option('spool_reserve_pct', p)),
                                             checked=lambda item, p=p: g.cfg['spool_reserve_pct'] == p, radio=True) for p in (2, 3, 5)])),
-                Item('Start automatically', do(g.toggle_autostart), checked=lambda item: os.path.exists(fg.STARTUP_LNK)),
+                Item('Start automatically', do(g.toggle_autostart), checked=lambda item: fg.starts_here()),   # this copy's own shortcut: one that starts another copy is no tick here
                 Item('Forget what was learned…', do(g.forget_learned)))),      # asks first, and here: beside Quit, one slip of the mouse emptied the history
             Item('Pause checks', do(g.toggle_pause), checked=lambda item: g.paused),
             Menu.SEPARATOR,

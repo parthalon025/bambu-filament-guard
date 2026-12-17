@@ -153,14 +153,17 @@ def test_a_spool_that_stands_in_for_another_product_is_shared_with_its_own_filam
                                "A1 is PLA Basic and A2 is Generic PLA, another product than the project's Bambu PLA Basic")
 
 def test_the_external_spool_is_shared_by_the_filaments_of_both_nozzles():
-    """The external spool counts for either nozzle: the left nozzle's filament can also print from B1, the right one's
-    only from Ext, which does not hold both."""
+    """An external spool that counts for either nozzle (beside an AMS behind the track switch, or on a holder that is
+    neither nozzle's own: trays_of): the left nozzle's filament can also print from B1, the right one's only from Ext,
+    which does not hold both. A holder that is one nozzle's own is not shared with the other nozzle's filament."""
     fils = [dict(fil(60, nozzle='left'), slot=1), dict(fil(60, nozzle='right'), slot=2)]
     alone, rows = judged(fils, [tray('B1', 20, nozzle='left', weight=1000), tray('Ext', 100, weight=1000)])
     assert alone == ['OK', 'OK'] and [tray_labels(r) for r in rows] == [['Ext', 'B1'], ['Ext']]
     assert [r['status'] for r in rows] == ['SHORT', 'SHORT']
     assert rows[0]['note'] == 'filaments 1, 2 share Ext and need 120 g together: short by 20 g; AMS auto refill does not go on from Ext to B1 (20 g)'
     assert rows[1]['note'] == 'filaments 1, 2 share Ext and need 120 g together: short by 20 g'
+    alone, rows = judged(fils, [tray('B1', 100, nozzle='right', weight=1000), tray('Ext', 100, nozzle='left', weight=1000)])   # the left nozzle's holder (id 254)
+    assert [tray_labels(r) for r in rows] == [['Ext'], ['B1']] and alone == [r['status'] for r in rows] == ['OK', 'OK'] and rows[0]['note'] == rows[1]['note'] == ''
 
 def test_two_shades_within_tolerance_of_one_spool_share_it():
     """Two greys of the project, both within the colour tolerance of the grey in A1; only the lighter one is also within
@@ -265,10 +268,11 @@ def test_a_filament_that_shares_a_spool_with_one_without_a_weight_is_not_enough_
     assert (rows[2]['status'], rows[2]['note']) == ('UNKNOWN', 'filaments 1, 4 can also print from C3, and Bambu Studio gives them no weight')
     assert rows[0]['note'] == rows[1]['note'] == "Bambu Studio gives no weight for this filament (its profile's density is 0)"   # each says its own
 
-def linked(monkeypatch, reports):
+def linked(monkeypatch, reports, tenths=None):
     """read_status on a stand-in for the link to the printer: `reports` are (tenths of a second after the link is up, the
-    "print" part of a report), on a clock that only time.sleep moves. Returns the status read."""
-    tenths, heard = [0], []
+    "print" part of a report), on a clock that only time.sleep moves (tenths: a list of one, to read it by). Returns
+    the status read."""
+    tenths, heard = tenths if tenths is not None else [0], []
     def link(ip, serial, code, client_id, on_report, on_refused=None):
         heard.append(on_report); told()
         return type('Client', (), {'loop_stop': lambda self: None, 'disconnect': lambda self: None})()
@@ -289,6 +293,18 @@ def test_a_report_still_in_pieces_is_waited_for_until_it_has_its_spools(monkeypa
     status = linked(monkeypatch, [(0, piece), (15, WHOLE)])
     assert fg.has_spools(status) and [t['label'] for t in fg.trays_of(status)[0]] == ['A1']
     assert not fg.has_spools(linked(monkeypatch, [(0, piece), (40, WHOLE)]))               # not within three seconds: returned as it is, and not taken for whole
+
+def test_a_report_is_read_until_no_piece_has_come_for_half_a_second(monkeypatch):
+    """The H2D sends its nozzles and its external holders in pieces of their own. The status was returned a second after
+    its first piece, or as soon after that as it had its AMS list: a piece that followed a late list by 0.3 s was left
+    out, and with it which nozzle each AMS feeds. It is read until it can be judged and nothing has come for half a
+    second: a report that comes whole is not waited for longer, and one that never falls silent for three seconds."""
+    head, spools, nozzles = {'gcode_state': 'IDLE'}, {'ams': WHOLE['ams']}, {'device': {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}, {'id': 1, 'snow': 0xFFFF}]}}}
+    clock = [0]; status = linked(monkeypatch, [(0, head), (12, spools), (15, nozzles), (18, {'vir_slot': [{'id': '254'}, {'id': '255'}]})], clock)
+    assert fg.has_spools(status) and len(status['device']['extruder']['info']) == 2 and len(status['vir_slot']) == 2 and clock == [23]
+    clock = [0]; assert fg.has_spools(linked(monkeypatch, [(0, WHOLE)], clock)) and clock == [5]
+    clock = [0]; assert fg.has_spools(linked(monkeypatch, [(n, dict(WHOLE, mc_percent=n)) for n in range(0, 60, 3)], clock)) and clock == [30]
+    clock = [0]; assert not fg.has_spools(linked(monkeypatch, [(0, head), (3, nozzles)], clock)) and clock == [30]   # silent, but without its spools: waited for to the end
 
 def two_nozzles(infos=(), external=()):
     """The status of a printer with two nozzles: an AMS for each 'info' word, each with one spool of red PLA, and the

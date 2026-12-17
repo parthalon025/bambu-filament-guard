@@ -26,7 +26,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
 - **Compares nozzle sizes.** The card's Nozzles tab ("Compare nozzles") and `compare-nozzles` slice the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and show the print time and grams against your current nozzle.
-- **Read-only and local.** Sends the printer no command that changes it. See [Privacy and security](#privacy-and-security).
+- **Read-only towards the printer, and local.** Sends the printer no command that changes it, and makes no internet connection. The one thing it writes is an [OpenTag3D spool tag](docs/spool-tags.md) you put on a spool yourself. See [Privacy and security](#privacy-and-security).
 
 ## Contents
 
@@ -46,7 +46,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 
 - Windows 10 or 11
 - Bambu Studio (not OrcaSlicer)
-- The printer reachable on the local network, with its LAN access code entered in Bambu Studio
+- The printer reachable on the local network, with its LAN access code in Bambu Studio: open the printer once on its **Device** tab there, and Bambu Studio keeps the code
 - Python 3.13 or later, only when running from source
 
 The amount on a spool is read automatically for Bambu spools with an RFID tag, in an AMS. For any other spool, you enter the amount by hand.
@@ -56,7 +56,7 @@ The amount on a spool is read automatically for Bambu spools with an RFID tag, i
 | Printer | Sliced files | On the printer |
 |---|---|---|
 | H2D | Tried | Tried, with an AMS (firmware 01.04.20.00): prints run with the guard |
-| A1 mini | Tried | Answered a status request; it had no AMS, so no spool amounts were seen |
+| A1 mini | Tried | Answered a status request in November 2026, without an AMS: it named its external spool, with no amount. No check of this version has been run against it (see [Limits](docs/limits.md)) |
 | A1, P1P, P1S, X1, X1 Carbon, X1E, P2S, H2S, H2D Pro, H2C, A2L, X2D, H3C | Tried | Not tried |
 
 **Sliced files:** for every model above, the grams per layer the guard counts from Bambu Studio 02.09.01.70 slices add up to Bambu Studio's own totals, each filament to within 0.005 g.
@@ -72,8 +72,9 @@ A report from any other model, whether it works or not, is welcome: [Printer rep
 1. Download `BambuFilamentGuard-<version>.zip` from the [latest release](https://github.com/parthalon025/bambu-filament-guard/releases/latest).
 2. Unzip it into a folder of your own where it can stay, inside your user folder (`C:\Users\<you>\…`): the guard runs from that folder and is started from it each time you log on, so it should be one that no other account of the computer can change.
 3. Open `Install.cmd`. A line says at once that it is installing, which can take a minute; a card then says what was done.
+4. Slice any plate: a card should answer. If none comes, choose Self-test in the icon's menu: each of its lines says what works or what is missing.
 
-`Uninstall.cmd` removes it. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
+`Uninstall.cmd` removes the Startup shortcut and stops the guard; delete the folder afterwards. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
 
 ### From source
 
@@ -86,17 +87,21 @@ python filament_guard.py install      # start automatically, and now
 
 `python filament_guard.py uninstall` removes the shortcut and stops it.
 
-Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs.
+Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
+
+Uninstalling leaves your settings, the amounts you entered, what was learned and the log in `%LOCALAPPDATA%\BambuFilamentGuard`: delete that folder as well to remove them.
 
 ### Updating
 
-1. Stop the old copy first: Quit in its icon's menu. (`Uninstall.cmd` in its folder stops it too.)
-2. Unzip the new version: into a new folder, or over the old one once the old copy has stopped.
-3. Open the new `Install.cmd`.
+1. Quit the old guard from its icon's menu, or leave it running: the new `Install.cmd` stops it. Do not run the old `Uninstall.cmd`.
+2. Unzip the new version into a new folder inside your user folder and open its `Install.cmd`.
+3. Delete the old folder.
+
+If the old `Uninstall.cmd` was run first and the old copy is 1.4.0 or earlier, copy `config.json` from the old folder's `app\` into `%LOCALAPPDATA%\BambuFilamentGuard` before you open `Install.cmd`.
 
 From source: `python filament_guard.py stop`, update the files, then `python filament_guard.py install`.
 
-Your settings, the amounts you entered and what was learned are kept. From 1.5.0 they are all in `%LOCALAPPDATA%\BambuFilamentGuard\`, not in the guard's folder. Up to 1.4.0 the settings were in the guard's own folder (`app\config.json`; from source, beside the script). `Install.cmd` brings that file over, and says so on its card, when it can tell where the old copy is: you quit it rather than uninstalled it, so its Startup shortcut still points there, or you unzipped over its folder. Otherwise copy `config.json` from the old folder to `%LOCALAPPDATA%\BambuFilamentGuard\` before you delete the old folder.
+Your settings, the amounts you entered and what was learned are kept. From 1.5.0 they are all in `%LOCALAPPDATA%\BambuFilamentGuard\`, not in the guard's folder. Up to 1.4.0 the settings were in the guard's own folder (`app\config.json`; from source, beside the script). `Install.cmd` brings that file over, when there are no settings in the new place yet, and says so on its card. It finds the old folder through the old copy's Startup shortcut, which the old `Uninstall.cmd` removes: that is why it must not be run first.
 
 Do not run the `Uninstall.cmd` of a copy of 1.4.0 or earlier once the new one is installed: it removes the new copy's shortcut and stops the new guard. Delete the old folder instead. From 1.5.0, `Uninstall.cmd` removes the shortcut and stops the guard only where they are its own folder's, and names what it left alone.
 
@@ -129,6 +134,7 @@ python filament_guard.py status       # running? where is the log?
 python filament_guard.py check        # the newest slice of the running Bambu Studio, as text
 python filament_guard.py check FILE.gcode.3mf --times 9   # nine prints of a sliced file
 python filament_guard.py compare-nozzles FILE.3mf   # print time and grams of a saved project with each nozzle size
+python filament_guard.py check FILE.gcode.3mf --all       # only all its plates together, as one ("Print all plates")
 python filament_guard.py trays        # the spools each printer reports
 python filament_guard.py learned      # what was learned from previous prints, per tray; --forget [TRAY] starts again,
                                       # --forget-weigh TRAY takes back that tray's latest weigh-in
@@ -136,7 +142,11 @@ python filament_guard.py selftest     # can the guard read this Bambu Studio and
 python filament_guard.py uninstall    # remove the shortcut and stop
 ```
 
-`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+With the packaged guard there is no `python` command and the scripts are in `app\`: open a terminal in the guard's folder and write `.\python.exe app\filament_guard.py` where this page and the documentation write `python filament_guard.py`, as in `.\python.exe app\filament_guard.py selftest`.
+
+`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is 2 when any of those answers is "not enough" or "not loaded", otherwise 3 when any could not be checked, otherwise the worst of them. `--all` gives only the last of them. With `--json`, each answer has an `insights` part: the plate's purge, when each spool runs out, the swaps through a track switch, and what the printer reports about itself. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+
+With `--json`, read each answer's `error` first: it is `null` for an answer that was checked, and the reason for one that could not be. `worst` is the worst result among the answer's filaments: `OK`, `UNKNOWN`, `TIGHT`, `SPLIT`, `SHORT`, `MISSING` or `COLOUR`. An answer with an error never carries `OK` there: its `worst` is `UNKNOWN`.
 
 | Exit code | Meaning |
 |---|---|
@@ -144,6 +154,8 @@ python filament_guard.py uninstall    # remove the shortcut and stop
 | 1 | Tight, two spools needed, or amount unknown |
 | 2 | Not enough, or the material or colour is not loaded |
 | 3 | Could not be checked: no slice, a file or a printer that cannot be read, or a command line that was not understood (a mistyped option, `--times` below 1) |
+
+Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate that is not enough, whatever else in the file could not be checked.
 
 `compare-nozzles` slices a saved project again with Bambu Studio's own command-line slicer, once for each nozzle size Bambu Studio has a profile for on the project's printer (0.2, 0.4, 0.6 and 0.8 on the X1 Carbon and the H2D), and prints the print time and grams of each, with the change against the current nozzle. Without FILE it compares the project of the newest slice, and that slice's plate; `--plate N` names another, `--json` prints the rows. It exits with 0 when a size was compared and 3 when none could be. How each size is sliced is in [Using the guard](docs/using.md#comparing-nozzle-sizes).
 
@@ -164,7 +176,9 @@ python filament_guard.py uninstall    # remove the shortcut and stop
 
 ## Privacy and security
 
-The guard makes no internet connection, and it sends the printer no command that changes it: no print, pause, stop, temperature or motion command. The LAN access code is read from Bambu Studio's configuration each time and goes only to the address the guard holds for the printer: the one you name in `config.json`, or a local one the printer's announcement names. Announcements are not authenticated, and a device on your own network can answer in the printer's place. What it reads, sends and keeps, and how to report a vulnerability, is in [SECURITY.md](SECURITY.md).
+The guard makes no internet connection, and it sends the printer no command that changes it: no print, pause, stop, temperature or motion command.
+
+It does write one thing, and only when you ask it to: an [OpenTag3D tag](docs/spool-tags.md) you have put on a spool of your own, to record how much is left on that spool. It never writes to the printer, never to your project, and never to a Bambu spool's own tag — that last one it could not do in any case, because Bambu's tags are signed and the AMS rejects any tag whose signature does not match. The OpenTag3D memory map the guard reads ships with the guard and is read from disk, so tag support adds no internet connection either. The LAN access code is read from Bambu Studio's configuration each time and goes only to the address the guard holds for the printer: the one you name in `config.json`, or a local one the printer's announcement names. Announcements are not authenticated, and a device on your own network can answer in the printer's place. What it reads, sends and keeps, and how to report a vulnerability, is in [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
