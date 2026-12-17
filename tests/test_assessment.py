@@ -143,14 +143,17 @@ def test_a_spool_that_stands_in_for_another_product_is_shared_with_its_own_filam
                                "A1 is PLA Basic and A2 is Generic PLA, another product than the project's Bambu PLA Basic")
 
 def test_the_external_spool_is_shared_by_the_filaments_of_both_nozzles():
-    """The external spool counts for either nozzle: the left nozzle's filament can also print from B1, the right one's
-    only from Ext, which does not hold both."""
+    """An external spool that counts for either nozzle (beside an AMS behind the track switch, or on a holder that is
+    neither nozzle's own: trays_of): the left nozzle's filament can also print from B1, the right one's only from Ext,
+    which does not hold both. A holder that is one nozzle's own is not shared with the other nozzle's filament."""
     fils = [dict(fil(60, nozzle='left'), slot=1), dict(fil(60, nozzle='right'), slot=2)]
     alone, rows = judged(fils, [tray('B1', 20, nozzle='left', weight=1000), tray('Ext', 100, weight=1000)])
     assert alone == ['OK', 'OK'] and [tray_labels(r) for r in rows] == [['Ext', 'B1'], ['Ext']]
     assert [r['status'] for r in rows] == ['SHORT', 'SHORT']
     assert rows[0]['note'] == 'filaments 1, 2 share Ext and need 120 g together: short by 20 g; AMS auto refill does not go on from Ext to B1 (20 g)'
     assert rows[1]['note'] == 'filaments 1, 2 share Ext and need 120 g together: short by 20 g'
+    alone, rows = judged(fils, [tray('B1', 100, nozzle='right', weight=1000), tray('Ext', 100, nozzle='left', weight=1000)])   # the left nozzle's holder (id 254)
+    assert [tray_labels(r) for r in rows] == [['Ext'], ['B1']] and alone == [r['status'] for r in rows] == ['OK', 'OK'] and rows[0]['note'] == rows[1]['note'] == ''
 
 def test_two_shades_within_tolerance_of_one_spool_share_it():
     """Two greys of the project, both within the colour tolerance of the grey in A1; only the lighter one is also within

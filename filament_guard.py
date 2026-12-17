@@ -1092,7 +1092,8 @@ def pick_printer(model, printers):
 def share_spools(rows, filaments, trays, cfg, times):
     """Filaments that can draw on a spool in common are judged on what they need together: each alone can fit a spool
     that does not hold both. Two slots of one colour share all their spools; one spool is enough to share (a spool that
-    stands in for another product, the external spool for both nozzles, two shades within the tolerance of one spool).
+    stands in for another product, two shades within the tolerance of one spool, a spool that counts for both nozzles:
+    behind the track switch, or an external one where trays_of cannot give it a nozzle; not an external holder as such).
     Which of them the print takes from the shared spool cannot be read, so each filament is judged against its own
     spools with the need of every filament it shares one with added. One that Bambu Studio gives no weight (parse_plate)
     adds nobody knows what: a filament that shares a spool with it is not "enough" either, and says which that is."""
