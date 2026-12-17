@@ -3,6 +3,7 @@ import io
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -37,9 +38,11 @@ ENOUGH = {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'tray': [{'id': '0'
 def tk_stand_in(monkeypatch):
     """Puts a stand-in in tkinter's place (there is none where no screen is) and returns the widgets made on it, in
     order: each keeps what it was made and configured with (k) and the keys bound to it (keys). A window is 300 by
-    100 pixels on a screen at 100 %, and keeps where it was put (k['geometry'])."""
+    100 pixels on a screen at 100 %, and keeps where it was put (k['geometry']). Text measures 0 pixels, and no font
+    family is installed: the card takes the last of each in FAMILY."""
     made = []
     class Widget:
+        tk = types.SimpleNamespace(call=lambda *a: 0, splitlist=lambda value: ())
         def __init__(self, *a, **k): self.k, self.keys, self.parent = dict(k), {}, (a[0] if a else None); made.append(self)
         def configure(self, **k): self.k.update(k)
         def bind(self, key, then): self.keys[key] = then
@@ -59,7 +62,7 @@ def tk_stand_in(monkeypatch):
         def set(self, value): self.value = value; [w() for w in self.watch]
         def trace_add(self, how, then): self.watch.append(then)
     monkeypatch.setitem(sys.modules, 'tkinter', type(sys)('tkinter'))
-    for name in ('Toplevel', 'Frame', 'Label', 'Button', 'Entry'): setattr(sys.modules['tkinter'], name, type(name, (Widget,), {}))
+    for name in ('Toplevel', 'Frame', 'Label', 'Button', 'Entry', 'PhotoImage'): setattr(sys.modules['tkinter'], name, type(name, (Widget,), {}))
     sys.modules['tkinter'].StringVar = Var
     return made
 
@@ -211,7 +214,7 @@ def test_a_card_held_while_bambu_studio_is_minimised_counts_its_seconds_from_whe
     monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
     def opened(card, pid=None, beside=None, hold=False):
         card.win, card.owner, card.held, card.closes_after = Win(), 1234, False, 0; return card.win
-    monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_label', lambda *a, **k: None)
+    monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_banner', lambda *a, **k: None)
     monkeypatch.setattr(guard_ui.Card, '_attach', lambda card: card._shown())             # on screen: no window here to move
     card = guard_ui.Card(None)
     win = card.line(f'Bambu Filament Guard {fg.VERSION} is watching for sliced plates', 'ok', 8, hold=True)
@@ -827,7 +830,8 @@ def test_a_note_can_ask_with_buttons(monkeypatch):
     monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_place', lambda card: None)
     guard_ui.Card(None).note('Forget what was learned?', [(None, 'It is set aside.')], buttons=[('Forget', lambda: did.append('forget')), ('Keep', lambda: did.append('keep'))])
     buttons = {w.k['text']: w.k['command'] for w in made if type(w).__name__ == 'Button'}
-    assert list(buttons) == ['Forget', 'Keep'] and [w.k['text'] for w in made if type(w).__name__ == 'Label'] == ['Forget what was learned?', '–  It is set aside.']
+    assert list(buttons) == ['Forget', 'Keep'] and [w.k['text'] for w in made if type(w).__name__ == 'Label' and w.k['text']] == ['Forget what was learned?', 'It is set aside.']
+    assert [w.drawn for w in made if w.__dict__.get('drawn', ('',))[0] == 'mark'] == [('mark', 'info', 'muted'), ('mark', 'dash', 'muted')]   # the line's mark is drawn: a dash
     buttons['Keep'](); buttons['Forget'](); assert did == ['keep', 'forget']
 
 @pytest.mark.windows
@@ -1637,7 +1641,7 @@ def test_a_colour_tk_cannot_take_gives_a_neutral_swatch(state, monkeypatch):
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
     for colours, squares in (('#0A2989;#FFFFFF;#C12E1F', ['#0A2989', '#C12E1F']), ('#12345;#FFFFFF;sunset', [guard_ui.THEMES['light']['raised']] * 2), (';;#C12E1FFF', [guard_ui.THEMES['light']['raised'], '#C12E1F'])):
         res = fg.evaluate(fg.parse_plate(gcode(colours=colours)), CFG, 'Benchy')
-        assert [w.k['bg'] for w in card_widgets(monkeypatch, res, theme='light') if type(w).__name__ == 'Frame' and w.k.get('width') == 18] == squares, colours
+        assert [w.drawn[1] for w in card_widgets(monkeypatch, res, theme='light') if w.__dict__.get('drawn', ('',))[0] == 'swatch'] == squares, colours
 
 @pytest.mark.windows
 def test_the_one_line_cards_text_wraps_like_the_others(state, monkeypatch):
@@ -1703,18 +1707,21 @@ def test_an_ampersand_in_a_projects_title_shows_as_one_in_the_icons_menu(state, 
 @pytest.mark.windows
 def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     """In the light theme a button's background is 1.11 to 1 against the card's surface (1.21 to 1 in the dark one), and
-    buttons had no border: they read as plain text. One pixel of the theme's own border colour, in both themes: a
-    frame of that colour around the button, because Windows draws a flat button no highlight ring (the release
-    workflow looks at the real picture)."""
+    buttons had no border: they read as plain text. A secondary button is drawn with one pixel of the theme's border
+    colour around its fill, in both themes (Windows draws a flat button no highlight ring; the release workflow looks at
+    the real picture). The card's one primary button, "Apply recommended", and the amount window's Save are filled with
+    the accent instead."""
     import guard_ui
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2))); res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
-    edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
+    look = lambda w: (w.drawn[1], w.fill, w.edge)
     for theme in ('light', 'dark'):
-        tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar: they have no border
+        t, tabs = guard_ui.THEMES[theme], {tab['label'] for tab in guard_ui.TABS.values()}   # the tabs are no buttons of the bar: they have no border
         buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button' and w.k['text'] not in tabs]
         assert [w.k['text'] for w in buttons] == ['Apply recommended', 'Copy', 'Check all plates', 'Check again', 'Ignore for this project']
-        assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
-    assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
+        assert [look(w) for w in buttons] == [('primary', t['accent'], None)] + [('secondary', t['raised'], t['border'])] * 4
+    tray = dict(EXT, grams=300.0, entered=1e6)
+    assert [look(w) for w in amount_asked(monkeypatch, tray).made if type(w).__name__ == 'Button'] == [('primary', guard_ui.THEMES['dark']['accent'], None),
+                                                                                                     ('secondary', guard_ui.THEMES['dark']['raised'], guard_ui.THEMES['dark']['border'])]
 
 @pytest.mark.windows
 def test_the_icon_is_stopped_whatever_ends_the_cards_loop(state):

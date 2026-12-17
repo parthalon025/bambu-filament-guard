@@ -171,6 +171,154 @@ def test_no_colour_stands_in_guard_ui_outside_its_themes():
     assert set(guard_ui.THEMES['dark']) == set(guard_ui.THEMES['light'])                  # every token has its light and its dark
 
 
+# ---------------------------------------------------------------- the card's look (issue 28): drawn, from tokens, readable
+
+def drawn(card, kind):
+    """What the drawing helpers drew in the card, of one kind ('pill', 'meter', 'mark', ...), in the order made."""
+    return [w.drawn for w in widgets(card.win) if getattr(w, 'drawn', ('',))[0] == kind]
+
+def test_each_row_has_its_mark_its_meter_and_its_result_in_a_pill(root, monkeypatch):
+    """Status is never colour alone: the banner's mark has the shape of its tone (a check, a warning sign, a cross), and
+    each row's result is a word in a pill. The meter is the row's spool against its need, with the reserve's tick."""
+    res = full(monkeypatch); res['rows'].append(dict(res['rows'][0], slot=2, status='SHORT', best=20.0, need=85.3, reserve=30.0, use={}))
+    res['worst'] = 'SHORT'; card = card_of(root, res)
+    assert drawn(card, 'mark') == [('mark', 'cross', 'danger')]                           # the banner's, for "Not enough filament"
+    assert drawn(card, 'pill') == [('pill', 'Enough', 'ok'), ('pill', 'Not enough', 'danger')]
+    first = res['rows'][0]
+    assert drawn(card, 'meter') == [('meter', guard_ui.have_of(first), first['need'], first['reserve'], 'ok'), ('meter', 20.0, 85.3, 30.0, 'danger')]
+    assert [x[1] for x in drawn(card, 'swatch')] == ['#0A2989', '#0A2989']
+    for tone, kind in (('ok', 'check'), ('warn', 'warning'), ('danger', 'cross'), ('muted', 'info')):
+        card.note('A note', [], tone); assert drawn(card, 'mark') == [('mark', kind, tone)], tone
+
+def test_one_primary_button_and_the_rest_secondary(root, monkeypatch):
+    card = card_of(root, full(monkeypatch))
+    kinds = {w.cget('text'): w.drawn[1] for w in widgets(card.win) if w.winfo_class() == 'Button'}
+    assert kinds == {'✕': 'close', 'Check': 'tab_on', 'Before you print': 'tab', 'Spools': 'tab', 'Insights': 'tab', 'Apply recommended': 'primary',
+                     'Copy': 'secondary', 'Check all plates': 'secondary', 'Check again': 'secondary'}
+    t = card.t; apply = next(w for w in widgets(card.win) if w.winfo_class() == 'Button' and w.cget('text') == 'Apply recommended')
+    assert (apply.fill, apply.edge, apply.cget('fg')) == (t['accent'], None, t['on_accent'])
+    card.select('spools')
+    assert {w.cget('text'): w.drawn[1] for w in widgets(card.win) if w.winfo_class() == 'Button' and w.cget('text') in TABS} == {
+        'Check': 'tab', 'Before you print': 'tab', 'Spools': 'tab_on', 'Insights': 'tab'}
+    assert [x for x in drawn(card, 'indicator')] == [('indicator', 'spools')]           # the accent's rule under the tab that shows
+
+def test_the_badges_are_pills_of_their_tone(root, monkeypatch):
+    card = card_of(root, full(monkeypatch))
+    assert drawn(card, 'badge') == [('badge', '✓', 'ok'), ('badge', '2', 'danger'), ('badge', '2', 'muted'), ('badge', '2', 'warn')]
+
+def test_a_button_shows_the_mouse_and_check_again_is_done_with_once_pressed(root, monkeypatch):
+    acts = []; card = card_of(root, full(monkeypatch), acts); t = card.t
+    copy = next(w for w in widgets(card.win) if w.winfo_class() == 'Button' and w.cget('text') == 'Copy'); card.win.update()
+    copy.event_generate('<Enter>'); assert copy.fill == t['hover']
+    copy.event_generate('<ButtonPress-1>'); assert copy.fill == t['pressed']
+    copy.event_generate('<Leave>'); copy.event_generate('<ButtonRelease-1>'); assert copy.fill == t['raised']
+    pressed(card, 'Check again'); assert 'Checking…' in texts(card, 'Button')
+    again = next(w for w in widgets(card.win) if w.winfo_class() == 'Button' and w.cget('text') == 'Checking…')
+    again.invoke(); assert acts == [('recheck', None)] and (again.fill, again.cget('fg')) == (t['raised'], t['muted'])   # once: the second press does nothing
+    assert str(again.cget('state')) == 'normal'                                          # greyed by its look: Tk's disabled state stipples a picture
+
+def test_an_extension_tab_draws_with_the_cards_helpers(root, monkeypatch):
+    """The helpers the module's docstring names, called from a tab of an extension, as its build would."""
+    def build(parent, res, card):
+        card.section(parent, 'Nozzles', row=0, column=0)
+        box = card.panel(parent, 'raised', row=1, column=0, sticky='ew')
+        card.swatch(box, '#C12E1F', row=0, column=0); card.pill(box, 'Hardened', 'ok', row=0, column=1)
+        card.meter(box, 400, 120, 30, 'warn', row=0, column=2); card.bar(box, 0.4, 'muted', row=0, column=3)
+        card.mark(box, 'danger', row=0, column=4); card._label(box, 'Left nozzle', 'muted', row=0, column=5)
+        card._button(box, 'Compare', lambda: None, row=0, column=6)
+    guard_ui.register_tab('nozzles', 'Nozzles', build, order=25)
+    card = card_of(root, full(monkeypatch)); card.select('nozzles')
+    shown = [w.drawn for w in widgets(card.body) if hasattr(w, 'drawn')]
+    assert ('section', 'Nozzles') in shown and ('panel', 'raised') in shown and ('swatch', '#C12E1F') in shown and ('pill', 'Hardened', 'ok') in shown
+    assert ('meter', 400.0, 120.0, 30.0, 'warn') in shown and ('bar', 0.4, 'muted') in shown and ('mark', 'cross', 'danger') in shown and ('button', 'secondary') in shown
+    assert 'This tab could not be drawn.' not in texts(card, 'Label')
+
+def test_the_spools_tab_shows_each_ams_with_its_four_trays(root, monkeypatch):
+    card = card_of(root, full(monkeypatch)); card.select('spools')
+    assert [x[1:] for x in drawn(card, 'tray')] == [(None, guard_ui.swatch(None, card.t)), (0.42, '#0A2989'), (0.09, '#FFFFFF'), (None, guard_ui.swatch(None, card.t))]
+    labels = texts(card, 'Label')
+    assert labels.count('Empty') == 2 and 'AMS C' in labels and 'C1' in labels and 'C4' in labels
+
+def every_card(root, monkeypatch):
+    """Each kind of card and each tab, as built: (what it is, the card)."""
+    res = full(monkeypatch); card = card_of(root, res)
+    for key in TABS: card.select({'Check': 'check', 'Before you print': 'preflight', 'Spools': 'spools', 'Insights': 'insights'}[key]); yield key, card
+    card.tell('Copied.'); yield 'told', card
+    card.show(res, brief=8); yield 'one line', card
+    card.show(dict(res, error='the printer is off', at=1.0)); yield 'error', card
+    card.note('Self-test', [(True, 'Fine.'), (False, 'Not fine.'), (None, 'A path.')], 'ok', buttons=[('Again', lambda: None)]); yield 'note', card
+    card.line('Checking the spools…'); yield 'checking', card
+    card.ask_amount(res, {'label': 'Ext', 'name': '', 'type': 'PETG', 'grams': 412.0, 'entered': 1.0}); yield 'amount', types.SimpleNamespace(win=card.asking, t=card.t)
+
+def hex_of(w, colour):
+    return '#%02X%02X%02X' % tuple(v // 257 for v in w.winfo_rgb(colour))
+
+@pytest.mark.parametrize('mode', ['dark', 'light'])
+def test_every_word_on_every_card_meets_wcag_aa_on_what_it_stands_on(root, monkeypatch, mode):
+    """The card as built, not the token list: each text's colour against the fill under it (a pill's, a button's, a
+    panel's), 4.5 to 1 at least (3 to 1 from the title's size, bold), in both themes."""
+    import guard_draw as draw
+    monkeypatch.setattr(guard_ui, 'theme', lambda: guard_ui.THEMES[mode])
+    seen = 0
+    for what, card in every_card(root, monkeypatch):
+        for w in widgets(card.win):
+            if w.winfo_class() not in ('Label', 'Button') or not str(w.cget('text')).strip(): continue
+            under = getattr(w, 'fill', None) or hex_of(w, w.cget('bg'))
+            size = abs(int(w.tk.call('font', 'actual', w.cget('font'), '-size')))
+            need = guard_ui.LARGE if size >= guard_ui.FONT['title'] else guard_ui.TEXT
+            ratio = draw.contrast(hex_of(w, w.cget('fg')), under)
+            assert ratio >= need, f"{mode} {what}: {w.cget('text')!r} is {ratio:.2f} to 1 on {under}"
+            seen += 1
+    assert seen > 60
+
+@pytest.mark.parametrize('mode', ['dark', 'light'])
+def test_every_pair_of_tokens_the_card_uses_meets_wcag_aa(mode):
+    import guard_draw as draw
+    t = guard_ui.THEMES[mode]
+    low = [(a, b, round(draw.contrast(t[a], t[b]), 2), need) for a, b, need in guard_ui.CONTRAST if draw.contrast(t[a], t[b]) < need]
+    assert low == []
+    assert {a for a, _, _ in guard_ui.CONTRAST} >= {'text', 'muted', 'link', 'on_accent', 'badge_text', 'ok_text', 'warn_text', 'danger_text', 'muted_text', 'focus', 'tick'}
+    assert t['focus'] == t['text'] and draw.contrast(t['on_accent'], t['surface']) < 1.5   # what the keyboard's ring is laid out on (guard_ui.TK_FOCUS_ROW)
+
+def test_the_card_is_drawn_for_the_screens_scale(root, monkeypatch):
+    """At 150 % every distance and picture is half again as large: the pictures are drawn for the screen, not scaled."""
+    before = root.tk.call('tk', 'scaling')
+    try:
+        sizes = {}
+        for scaling in (96 / 72, 1.5 * 96 / 72):
+            root.tk.call('tk', 'scaling', scaling)
+            card = card_of(root, full(monkeypatch))
+            mark = next(w for w in widgets(card.win) if getattr(w, 'drawn', ('',))[0] == 'mark')
+            sizes[scaling] = (round(card.k, 2), mark.winfo_reqwidth(), card.px(guard_ui.PAD['lg']))
+            card.close()
+        assert list(sizes.values()) == [(1.0, guard_ui.SIZE['mark'], guard_ui.PAD['lg']), (1.5, round(guard_ui.SIZE['mark'] * 1.5), round(guard_ui.PAD['lg'] * 1.5))]
+    finally: root.tk.call('tk', 'scaling', before)
+
+def test_no_size_font_or_duration_stands_in_guard_ui_outside_its_tokens():
+    """A deterministic check, as for colours: a distance, a font family or a duration in the card's code is a token
+    (SPACE, PAD, SIZE, RADIUS, FONT, FAMILY, DURATION, WRAP...), never a figure where it is used. 0 is no distance."""
+    import ast
+    source = open(guard_ui.__file__, encoding='utf-8').read()
+    tree = ast.parse(source)
+    sized = {'padx', 'pady', 'ipadx', 'ipady', 'width', 'height', 'wraplength', 'wrap', 'size', 'highlightthickness', 'bd', 'borderwidth', 'minsize', 'font'}
+    def figures(expr):
+        """The numbers in an expression, but 0 and a count of a token (the 2 of 2 * PAD['md'])."""
+        above = {child: node for node in ast.walk(expr) for child in ast.iter_child_nodes(node)}
+        for c in ast.walk(expr):
+            if isinstance(c, ast.Constant) and type(c.value) in (int, float) and c.value != 0:
+                if not (isinstance(above.get(c), ast.BinOp) and isinstance(above[c].op, (ast.Mult, ast.Div, ast.FloorDiv))): yield c.value
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            found += [(node.lineno, k.arg, x) for k in node.keywords if k.arg in sized for x in figures(k.value)]
+            if getattr(node.func, 'attr', '') == 'after' and node.args: found += [(node.lineno, 'after', x) for x in figures(node.args[0])]
+    assert found == []
+    family = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'FAMILY')
+    named = [(c.lineno, c.value) for c in ast.walk(tree) if isinstance(c, ast.Constant) and isinstance(c.value, str) and 'Segoe' in c.value
+             and not family.lineno <= c.lineno <= family.end_lineno and not c.value.startswith('"""') and '\n' not in c.value]
+    assert named == []                                                                   # a family is named in FAMILY only
+
+
 # ---------------------------------------------------------------- Guard.act: copy, tab, all_plates, apply
 
 class FakeCard:

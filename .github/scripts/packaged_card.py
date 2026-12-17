@@ -4,7 +4,7 @@ For the release workflow: proves that the zip, unpacked, holds everything the gu
 pystray, Pillow, paho-mqtt, and the guard's own modules), all of it from that folder and none from this computer's
 Python, and that it opens the guard's own card on this screen. --help, which the workflow ran before, imports none of
 them. Saves a picture of the card and prints what it found."""
-import os, sys
+import os, sys, time
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')              # the folder is named outside the runner's code page on purpose
 home = os.path.dirname(os.path.abspath(sys.executable))
 import tkinter, _tkinter, six, pystray, paho.mqtt.client as mqtt
@@ -25,7 +25,8 @@ folder = sys.argv[1]; os.makedirs(folder, exist_ok=True)
 root = guard_ui.make_root()
 card = guard_ui.Card(root)
 card.note(f'Bambu Filament Guard {fg.VERSION}', [(True, f'Python {sys.version.split()[0]}, Tcl/Tk {root.tk.call("info", "patchlevel")}'), (True, ', '.join(held)), (None, home)], 'ok')
-for _ in range(5): root.update()
+end = time.time() + (guard_ui.DURATION['fade'] + 250) / 1000           # the card fades in: the picture is of it whole
+while time.time() < end: root.update(); time.sleep(0.01)
 assert card.win.winfo_viewable(), 'the card is not on the screen'
 x, y, w, h = card.win.winfo_rootx(), card.win.winfo_rooty(), card.win.winfo_width(), card.win.winfo_height()
 path = os.path.join(folder, 'packaged-card.png')
