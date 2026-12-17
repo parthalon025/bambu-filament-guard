@@ -134,7 +134,9 @@ python filament_guard.py selftest     # can the guard read this Bambu Studio and
 python filament_guard.py uninstall    # remove the shortcut and stop
 ```
 
-`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is 2 when any of those answers is "not enough" or "not loaded", otherwise 3 when any could not be checked, otherwise the worst of them. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+
+With `--json`, read each answer's `error` first: it is `null` for an answer that was checked, and the reason for one that could not be. `worst` is the worst result among the answer's filaments: `OK`, `UNKNOWN`, `TIGHT`, `SPLIT`, `SHORT`, `MISSING` or `COLOUR`. An answer with an error never carries `OK` there: its `worst` is `UNKNOWN`.
 
 | Exit code | Meaning |
 |---|---|
@@ -142,6 +144,8 @@ python filament_guard.py uninstall    # remove the shortcut and stop
 | 1 | Tight, two spools needed, or amount unknown |
 | 2 | Not enough, or the material or colour is not loaded |
 | 3 | Could not be checked: no slice, a file or a printer that cannot be read, or a command line that was not understood (a mistyped option, `--times` below 1) |
+
+Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate that is not enough, whatever else in the file could not be checked.
 
 > [!TIP]
 > **After a Bambu Studio update**, run `selftest` (or Self-test in the icon's menu). When Bambu Studio writes a slice the guard cannot read, a card says so once for that version, the icon goes grey until a slice reads again, and every such file is in the log.

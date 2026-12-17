@@ -418,8 +418,11 @@ def parse_plate(text):
         if grams <= 0:
             # 0.00 g is also what Bambu Studio writes for a filament that is printed, when its profile has density 0 (a
             # profile made by hand, until one is entered). Dropped as not in use, a two-colour plate once read "enough" on
-            # the other colour alone. In use: named by "; filament:", and with a length, or a density of 0.
-            if not used or not (at(lengths, n, 0.0) > 0 or at(densities, slot, None) == 0): continue
+            # the other colour alone. In use: with a length above 0, whether or not "; filament:" names the slots (a header
+            # without that line gives every slot a total); or named by "; filament:" and of density 0. A header without
+            # that line and without a length for each total has nothing to tell a slot that is not used from one that
+            # cannot be weighed: there a slot at 0 is left out, as it always was (docs/limits.md).
+            if not (at(lengths, n, 0.0) > 0 or used and at(densities, slot, None) == 0): continue
             grams = None
         filaments.append({'slot': slot, 'type': at(types, slot, '?'), 'fid': at(fids, slot), 'colour': at(colours, slot, '#808080')[:7].upper(),
                           'name': re.sub(r'\s*@.*$', '', at(names, slot)), 'grams': grams,
@@ -453,13 +456,15 @@ def plates_of_file(path):
 def plates_together(plates):
     """One plate that needs what the plates of a file need together, for "Print all plates": the grams of each filament
     added up over the plates. A filament is one material, colour, product and nozzle, whichever slot it is in; without
-    a weight on one plate (parse_plate) it has none in all."""
+    a weight on one plate (parse_plate) it has none in all. 'plates' of a filament: the plates it is printed on, by
+    their place in the file. Each of them is a print of its own, with a start of its own (assess)."""
     sums = {}
-    for plate in plates:
+    for n, plate in enumerate(plates, start=1):
         for f in plate['filaments']:
             key = (f['type'].upper(), f['colour'], f['fid'], f['nozzle'])
-            if key in sums: sums[key]['grams'] = None if None in (sums[key]['grams'], f['grams']) else sums[key]['grams'] + f['grams']
-            else: sums[key] = dict(f)
+            if key not in sums: sums[key] = dict(f, plates=[n]); continue
+            sums[key]['grams'] = None if None in (sums[key]['grams'], f['grams']) else sums[key]['grams'] + f['grams']
+            if n not in sums[key]['plates']: sums[key]['plates'].append(n)
     return {'printer_model': plates[0]['printer_model'], 'time': '', 'layers': None, 'filaments': list(sums.values())}
 
 def lines_of(stream, size=1 << 20):
@@ -891,7 +896,7 @@ def assess(fil, trays, cfg, times=1):
     the note then names it, whatever the answer."""
     need = fil['grams'] * times if fil['grams'] is not None else None
     row = {'slot': fil['slot'], 'type': fil['type'], 'name': fil['name'], 'colour': fil['colour'], 'nozzle': fil['nozzle'], 'need': need,
-           'trays': [], 'best': None, 'total': None, 'note': ''}
+           'trays': [], 'best': None, 'reach': None, 'total': None, 'note': ''}
     same = [t for t in trays if t['type'].upper() == fil['type'].upper()]
     reach = [t for t in same if not fil['nozzle'] or t['nozzle'] in (None, fil['nozzle'])]
     if not reach:
@@ -924,8 +929,10 @@ def assess(fil, trays, cfg, times=1):
     row['sliced'] = need                                     # what the slicer says; the need below never falls under it
     # What was learned of the trays (guard_learn): the largest rate and loss before layer 1 of the matching spools, as
     # which of them the print draws on first cannot be read; so learning another tray first never lowers the need.
+    # The loss comes at every start: once for each copy, and of "all plates together" (plates_together) for each plate
+    # the filament is printed on. Added once for all of them, three plates together needed less than one by one.
     rho, pre = max(group, key=lambda t: t.get('rho') or 0), max(group, key=lambda t: t.get('pre') or 0)
-    need = row['need'] = need * max(1.0, rho.get('rho') or 1.0) + (pre.get('pre') or 0) * times
+    need = row['need'] = need * max(1.0, rho.get('rho') or 1.0) + (pre.get('pre') or 0) * times * len(fil.get('plates') or [1])
     if not known:
         whys = {}                                            # why each entered amount is out of date (guard_ledger.lapse): {reason: [trays]}
         for t in group:
@@ -962,6 +969,7 @@ def assess(fil, trays, cfg, times=1):
     in_ams = lambda t: t['grams'] is not None and not t['label'].startswith('Ext')
     chain = max(([t] + [o for o in group if in_ams(t) and in_ams(o) and same_filament(t, o)] for t in group if t['grams'] is not None), key=lambda c: sum(t['grams'] for t in c))
     reach, apart = sum(t['grams'] for t in chain), [t for t in group if t['grams'] and t not in chain]
+    row['reach'] = reach                                     # beside the fullest spool and all of them: what the print gets without a spool changed by hand
     if row['best'] >= need + reserve: row['status'] = 'OK'
     elif row['best'] >= need: row['status'] = 'TIGHT'; row['note'] = (f"{row['best'] - need:.0f} g to spare, and " + (
         f"past prints put the figure up to {reserve:.0f} g out" if row['measured'] or row['raised'] else f"the AMS's figure can be {reserve:.0f} g out"))
@@ -1084,7 +1092,8 @@ def pick_printer(model, printers):
 def share_spools(rows, filaments, trays, cfg, times):
     """Filaments that can draw on a spool in common are judged on what they need together: each alone can fit a spool
     that does not hold both. Two slots of one colour share all their spools; one spool is enough to share (a spool that
-    stands in for another product, the external spool for both nozzles, two shades within the tolerance of one spool).
+    stands in for another product, two shades within the tolerance of one spool, a spool that counts for both nozzles:
+    behind the track switch, or an external one where trays_of cannot give it a nozzle; not an external holder as such).
     Which of them the print takes from the shared spool cannot be read, so each filament is judged against its own
     spools with the need of every filament it shares one with added. One that Bambu Studio gives no weight (parse_plate)
     adds nobody knows what: a filament that shares a spool with it is not "enough" either, and says which that is."""
@@ -1096,10 +1105,13 @@ def share_spools(rows, filaments, trays, cfg, times):
         shared = lambda them: ' + '.join(t['label'] for t in row['trays'] if any(t['label'] in labels[n] for n in them if n != i))
         if len(with_it) > 1:
             total = sum(filaments[n]['grams'] for n in with_it)
-            joint = assess(dict(fil, grams=total), trays, cfg, times)
+            starts = sorted({p for n in with_it for p in filaments[n].get('plates') or ()})    # of all plates together: the plates any of them is printed on
+            joint = assess(dict(fil, grams=total, plates=starts), trays, cfg, times)
             if SEVERITY[joint['status']] > SEVERITY[row['status']]: row['status'] = joint['status']
             row['note'] = (f"filaments {', '.join(str(rows[n]['slot']) for n in with_it)} share {shared(with_it)} and need {total * times:.0f} g together"
                            + (f": {joint['note']}" if joint['note'] else ''))
+            row['together'] = joint['need']                  # the need its result and its note are of, and the reserve: what an ignore and
+            if 'reserve' in joint: row['reserve'] = joint['reserve']   # the offer of a weigh-in go by (shortfalls, guard_learn.weigh_offer)
         if unweighed:
             if row['status'] == 'OK': row['status'] = 'UNKNOWN'
             one = len(unweighed) == 1
@@ -1127,7 +1139,9 @@ def mark_looked(serial):
 def evaluate(plate, cfg, title='', times=1, seen=None):
     """{'title', 'model', 'time', 'times', 'plate', 'printer', 'rows', 'worst', 'error'}: the whole answer for one sliced plate.
     seen: a dict that carries the printers' status from one call to the next, for several plates checked in one go."""
-    res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'OK', 'error': None}
+    # The worst result is "unknown" until every row is judged: an answer that ends in an error carried "OK" into
+    # `check --json`, "enough" from a check that never happened to a script that reads that field alone.
+    res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': None}
     if all(f['grams'] is None for f in plate['filaments']):  # no row to judge: the worst of none once read "Enough filament", exit code 0
         res['error'] = 'this plate uses no filament the guard can weigh'
         return res
@@ -1187,9 +1201,14 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
         share_spools(rows, plate['filaments'], trays, cfg, times)
         if counted is False: uncounted(rows, guard_ledger.drawn_on(status))
         if cfg.get('learn') and not unlearned:
-            reserve = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None
-            offer = guard_learn.weigh_offer(printer['serial'], rows, cfg, busy=status.get('gcode_state') in BUSY)
-            if offer: res['weigh'] = offer
+            # The rows are judged by now. The card's words on the reserve and the offer of a weigh-in are beside the
+            # answer, and what fails in them must not cost it: a 'weigh_asked' note in state.json that the guard did
+            # not write once ended every check of the printer as "could not be worked out", with the settings as they come.
+            try:
+                reserve, offer = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None, guard_learn.weigh_offer(printer['serial'], rows, cfg, busy=status.get('gcode_state') in BUSY)
+                if offer: res['weigh'] = offer
+            except Exception as e:
+                reserve = None; log(f'learning: {e.__class__.__name__}: {e}: this answer is without the words on its reserve and without the offer of a weigh-in')
     except Exception as e:                   # a status the guard does not understand must end as a card that says so, not as a line in the log
         res['error'] = f"the {printer['name']}'s report could not be worked out ({e.__class__.__name__}: {e})"
         return res
@@ -1199,7 +1218,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
                       'beyond': {t['label']: t['beyond'] for t in trays + gone if round(t.get('beyond') or 0)}, 'reserve': reserve, 'unlearned': unlearned,
                       'switch': sorted({t['label'].rstrip('0123456789') for t in trays if t.get('switch')})}
     res['rows'] = rows
-    res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='OK')
+    res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='UNKNOWN')
     return res
 
 def headline(res):
@@ -1414,14 +1433,25 @@ def ignore_key(res):
     """(project, plate) under which "Ignore for this project" is kept for an answer, both as the state file names them;
     None when there is nothing to tell the project by. A project that was never saved shares its title with every other
     such project (one ignored at 5 g short muted them all): it is told by the session folder of its G-code, and not at
-    all when the answer comes from no temporary G-code (`check --popup`)."""
+    all when the answer comes from no temporary G-code (`check --popup`). The plate is plate_number: Bambu Studio's
+    count of the temporary files it has written, not the plate's place in its project. It tells the plates of one
+    running copy of Bambu Studio apart and no more, so what is kept under it says which plate it was (shortfalls)."""
     project = res['title'] if res['title'] != UNSAVED else os.path.dirname(os.path.dirname(res['gcode'])) if res.get('gcode') else None
     return (project, str(res.get('plate_no'))) if project else None
 
 def shortfalls(res):
-    """What an ignore accepts of an answer: per row its slot, its result and the grams it falls short by (the need less
-    what its spools hold; 0 when they hold it)."""
-    return [[r['slot'], r['status'], round(max(0.0, (r['need'] or 0.0) - (r['total'] or 0.0)), 1)] for r in res['rows']]   # no need: a filament without a weight (parse_plate)
+    """What an ignore accepts of an answer: per row its slot, its result, its material and colour, the plate's layer count,
+    the row's need as sliced, and the grams it falls short by, twice: of the spools AMS auto refill goes on between,
+    and of all its spools (0 where they hold the need, all of it where no spool counts). That need is the one the row
+    was judged by, with the filaments that share its spools (share_spools). The second figure alone was kept before:
+    an ignore at "short by 5 g; AMS auto refill does not go on from A1 to A2" stood at 95 g, since A2 held it. The
+    card's "short by" is the first figure while all the spools hold the need and the second from there on, so it falls
+    back to nothing where the need passes them: kept alone, an ignore at 95 g would stand with the need 105 g larger.
+    The layer count and the sliced need are what is known of the plate itself: after a restart of Bambu Studio another
+    plate of the project can have this plate's number (ignore_key)."""
+    layers, grams = (res.get('plate') or {}).get('layers'), lambda g: g if g is None else round(g, 2)   # no need: a filament without a weight (parse_plate)
+    def short(r, held): return round(max(0.0, (r.get('together') or r['need'] or 0.0) - (r[held] or 0.0)), 1)
+    return [[r['slot'], r['status'], r['type'], r['colour'], layers, grams(r.get('sliced', r['need'])), short(r, 'reach'), short(r, 'total')] for r in res['rows']]
 
 def ignore_lasts(entry):
     """Whether an ignore kept in the state file ({'at', 'rows': shortfalls}) is still in its IGNORE_DAYS. 1.4 kept a bare
@@ -1429,11 +1459,17 @@ def ignore_lasts(entry):
     return isinstance(entry, dict) and isinstance(entry.get('at'), (int, float)) and 0 <= time.time() - entry['at'] <= IGNORE_DAYS * 86400
 
 def ignore_covers(entry, res):
-    """Whether a kept ignore covers an answer: it lasts, the rows and their results are the ones accepted, and no row is
-    more than IGNORE_GROWTH further short than it was then."""
+    """Whether a kept ignore covers an answer: it lasts; the rows, their filaments and results and the plate's layer count
+    are the ones accepted; each row's need as sliced is within IGNORE_GROWTH of what it was (the same plate, sliced
+    again with little changed, not another one that has its number); and no row is more than IGNORE_GROWTH further
+    short than it was, by either figure (shortfalls). An entry kept in an earlier shape, without the filament or
+    without the layer count and the need, covers nothing: its plate is asked about once more."""
     if not ignore_lasts(entry): return False
     was, now = entry['rows'], shortfalls(res)
-    return [r[:2] for r in was] == [r[:2] for r in now] and all(new[2] - old[2] <= IGNORE_GROWTH for old, new in zip(was, now))
+    def as_accepted(old, new):
+        return (len(old) == len(new) and old[:5] == new[:5] and (old[5] == new[5] if None in (old[5], new[5]) else abs(new[5] - old[5]) <= IGNORE_GROWTH)
+                and all(new[k] - old[k] <= IGNORE_GROWTH for k in (6, 7)))
+    return len(was) == len(now) and all(as_accepted(old, new) for old, new in zip(was, now))
 
 
 class Guard:
@@ -1666,7 +1702,7 @@ class Guard:
     def not_read(path, why):
         """The answer for a sliced plate whose G-code could not be read: one that could not be checked, which is not a
         fine one (rank), with nothing of the plate in it but where it is."""
-        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why,
+        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why,
                 'pid': studio_pid(path), 'plate_no': plate_number(path), 'gcode': path, 'at': time.time()}
 
     def recheck(self, res, beside=None):
@@ -2246,10 +2282,10 @@ def number_of_prints(text):
 
 def check(a, cfg):
     """The `check` command: the answer for each plate of a file (and for all its plates together), or for the newest
-    slice, as text or as JSON. Returns the exit code: the worst of the answers, 3 with one line of why (with --json,
-    {"error": ...}) when there is nothing to check."""
+    slice, as text or as JSON. Returns the exit code: 2 when an answer is not enough or not loaded, else 3 when one could
+    not be checked, else 1, else 0; 3 with one line of why (with --json, {"error": ...}) when there is nothing to check."""
     def not_checked(why): print(json.dumps({'error': why}) if a.json else why); return 3
-    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why}
+    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why}
     cut = []                                                 # the plates of the file whose G-code is not complete
     if a.file:
         try: found = plates_of_file(a.file)
@@ -2274,11 +2310,14 @@ def check(a, cfg):
                        else evaluate(plates_together([plate for _, plate in plates]), cfg, together, a.times, seen))
     if not a.file: results[0]['pid'], results[0]['plate_no'] = studio_pid(newest), plate_number(newest)
     print(json.dumps(results, indent=1) if a.json else '\n'.join(report_text(r) for r in results))
+    # "Not enough" (2) comes before "could not be checked" (3): by the larger number a file with one plate short and one
+    # plate not complete ended in 3, and a script that stops on 2 went on.
+    worst = max(results, key=lambda r: {2: 3, 3: 2}.get(exit_code(r), exit_code(r)))
     if a.popup:
         import guard_ui
         guard = Guard(cfg, guard_ui.make_root(), standing=False)
-        guard.deliver(max(results, key=exit_code), full=True); guard.loop()
-    return max(exit_code(r) for r in results)
+        guard.deliver(worst, full=True); guard.loop()
+    return exit_code(worst)
 
 def plain_output():
     """Makes printing unable to fail on what is printed. Without a console (pythonw) there is nowhere to print: the
