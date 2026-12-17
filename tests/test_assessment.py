@@ -2,7 +2,7 @@
 import json
 
 import filament_guard as fg
-from helpers import CFG, tray, fil, running, H2D_SWITCH
+from helpers import CFG, tray, fil, running, H2D_SWITCH, H2D_LIVE, h2d_live
 
 
 def test_enough_tight_short():
@@ -30,9 +30,19 @@ def test_the_reserve_is_a_share_of_the_largest_spool_the_filament_could_be_print
         assert (row['status'], row['reserve'], row['best']) == ('TIGHT', 30.0, 200) and "the AMS's figure can be 30 g out" in row['note']
     assert fg.assess(fil(180), [dict(small), tray('C1', 10)], CFG)['reserve'] == 30.0      # a spool whose full weight the printer does not know counts as a 1 kg spool
 
+GUESS = "which spools the AMS pairs is the guard's guess: this printer does not report it"
+
 def test_two_spools_of_the_same_filament():
+    """Together they hold the need and the reserve: "needs two spools", the lower one picked first. Together they hold
+    the need only: "tight across two spools". The reserve is asked of their total as of one spool: 70 g for a 50 g need,
+    with a reserve of 30 g, read "needs two spools"."""
+    row = fg.assess(fil(50), [tray('B2', 45), tray('C1', 40)], CFG)
+    assert (row['status'], row['best'], row['total']) == ('SPLIT', 45, 85)
+    assert row['use'] == {'trays': ['C1', 'B2'], 'why': 'start on C1, the lower spool: the AMS empties it, then goes on to B2'}
     row = fg.assess(fil(50), [tray('B2', 30), tray('C1', 40)], CFG)
-    assert row['status'] == 'SPLIT' and row['best'] == 40 and row['total'] == 70
+    assert (row['status'], row['best'], row['total']) == ('TIGHT', 40, 70)
+    assert row['note'] == f"tight across two spools, C1 + B2: 20 g to spare, and the AMS's figure can be 30 g out; AMS auto refill must be on; {GUESS}"
+    assert row['use']['trays'] == ['B2', 'C1'] and fg.severity(row) > fg.SEVERITY['SPLIT']      # needs two spools, and lacks the reserve as well
 
 def test_another_material_never_counts():
     row = fg.assess(fil(50), [tray('A2', 900, typ='PETG', fid='GFG02')], CFG)
@@ -200,13 +210,16 @@ def test_two_spools_count_together_only_where_ams_auto_refill_goes_on_from_one_t
     row = fg.assess(fil(100, fid=''), [tray('A1', 60, fid=''), tray('A2', 60, colour='#C43020', fid='')], CFG)                       # two shades
     assert row['status'] == 'SHORT' and row['note'] == 'short by 40 g; AMS auto refill does not go on from A1 to A2 (60 g)'
     three = [tray('A1', 60), tray('A2', 60), tray('Ext', 30)]
-    row = fg.assess(fil(100), three, CFG)
-    assert row['status'] == 'SPLIT' and row['note'] == 'only across A1 + A2: AMS auto refill must be on'
+    row = fg.assess(fil(90), three, CFG)
+    ext = 'AMS auto refill does not go on from A1 + A2 to Ext (30 g)'                                   # named, not counted
+    assert row['status'] == 'SPLIT' and row['note'] == f'only across A1 + A2: AMS auto refill must be on; {GUESS}; {ext}'
+    row = fg.assess(fil(100), three, CFG)                                                              # the need, not the reserve
+    assert row['status'] == 'TIGHT' and row['note'] == f"tight across two spools, A1 + A2: 20 g to spare, and the AMS's figure can be 30 g out; AMS auto refill must be on; {GUESS}; {ext}"
     row = fg.assess(fil(140), three, CFG)
     assert row['status'] == 'SHORT' and row['note'] == 'short by 20 g; AMS auto refill does not go on from A1 + A2 to Ext (30 g)'
     assert fg.assess(fil(200), three, CFG)['note'] == 'short by 50 g'                                  # not there with every spool either
-    row = fg.assess(fil(100), [tray('A1', 60), tray('A2', 60)], CFG)
-    assert row['status'] == 'SPLIT' and row['note'] == 'only across these spools: AMS auto refill must be on'
+    row = fg.assess(fil(90), [tray('A1', 60), tray('A2', 60)], CFG)
+    assert row['status'] == 'SPLIT' and row['note'] == f'only across these spools: AMS auto refill must be on; {GUESS}'
     res = {'error': None, 'worst': 'SHORT', 'rows': [fg.assess(fil(100), [tray('A1', 60), tray('Ext', 60)], CFG)]}
     assert fg.exit_code(res) == 2 and fg.headline(res) == 'Not enough filament for this print'
 
@@ -322,3 +335,102 @@ def test_an_external_spool_counts_for_its_own_nozzle_on_a_printer_with_two():
     assert row['status'] == 'SHORT' and [t['label'] for t in row['trays']] == ['A1'] and fg.assess(fil(300, nozzle='left'), trays, CFG)['status'] == 'OK'
     one = fg.trays_of({'ams': {'ams': []}, 'vt_tray': {'id': '254', 'tray_type': 'PLA', 'tray_color': 'C12E1FFF'}})
     assert one == ([{'label': 'Ext', 'type': 'PLA', 'fid': '', 'colour': '#C12E1F', 'name': '', 'grams': None, 'weight': None, 'nozzle': None, 'switch': False, 'spool': None}], False)   # one nozzle: no side
+
+
+def test_auto_refill_and_the_backup_groups_are_read_as_bambu_studio_reads_them():
+    """2026-12-16, the owner's H2D: auto refill on, by both bit 10 of home_flag and bit 18 of cfg; bit 25 of fun2 is 0, so
+    each extruder's filam_bak lists the backup groups, and neither lists one: no two spools of one filament are loaded.
+    A white PLA Basic put in B4 is the twin of C2's: the printer pairs them, bits 7 and 9 of one mask."""
+    assert fg.refill_of(H2D_LIVE) == {'on': True, 'groups': []}
+    assert fg.refill_of(dict(H2D_LIVE, home_flag=H2D_LIVE['home_flag'] & ~(1 << 10)))['on'] is False
+    by_cfg = {k: v for k, v in H2D_LIVE.items() if k != 'home_flag'}
+    assert fg.refill_of(by_cfg)['on'] is True and fg.refill_of(dict(by_cfg, cfg=format(int(H2D_LIVE['cfg'], 16) & ~(1 << 18), 'X')))['on'] is False
+    assert fg.refill_of(dict(by_cfg, cfg='not hex'))['on'] is None and fg.refill_of({}) == {'on': None, 'groups': None}
+    assert fg.refill_of(h2d_live(1 << 7 | 1 << 9, b4=200))['groups'] == [['B4', 'C2']]
+    assert fg.refill_of(h2d_live(1 << 40 | 640, 640, b4=200))['groups'] == [['B4', 'C2']]      # bits from 32 on count for nothing, as in Bambu Studio; one group listed twice is one
+    both = h2d_live(640, b4=200); both['device']['extruder']['info'][1]['filam_bak'] = [640]
+    assert fg.refill_of(both)['groups'] == [['B4', 'C2']]                                            # both extruders list it
+    a1_mini = {'home_flag': 863847824, 'filam_bak': [], 'vt_tray': {'id': '254', 'tray_type': ''}}    # read the same day: one nozzle, its groups at the top level
+    assert fg.refill_of(a1_mini) == {'on': True, 'groups': []}
+    ht = {'filam_bak': [1 << 0 | 1 << 16], 'ams': {'ams': [{'id': '0', 'tray': [{'id': '0', 'tray_type': 'PLA'}]}, {'id': '128', 'tray': [{'id': '0', 'tray_type': 'PLA'}]}]}}
+    assert fg.refill_of(ht)['groups'] == [['A1', 'HT-A']]                                            # an AMS HT is bit 16 + its id - 128
+    assert fg.refill_of(h2d_live(1 << 24 | 1 << 9, b4=200))['groups'] is None                       # a spool it cannot name (an AMS Lite of mixed trays): the guess
+
+def test_where_the_printer_lists_its_groups_in_refillinfo_they_are_read_in_its_order_and_where_it_does_not_they_are_unknown():
+    listed = format(int(H2D_LIVE['fun2'], 16) | 1 << 25, 'X')                                       # bit 25 of fun2: the groups are in RefillInfo
+    info = [{'spool': [{'pos': 2 << 8 | 1, 'ext': 0}, {'pos': 1 << 8 | 3, 'ext': 0}]}]               # pos: AMS id * 256 + tray, C2 then B4
+    assert fg.refill_of(h2d_live(b4=200, fun2=listed, RefillInfo=info)) == {'on': True, 'groups': [['C2', 'B4']]}
+    assert fg.refill_of(h2d_live(b4=200, fun2=listed))['groups'] is None                            # not in this report
+    assert fg.refill_of(h2d_live(b4=200, fun2=listed, RefillInfo=[{'spool': [{'pos': 2 << 8 | 1}, {'pos': 40 << 8}]}]))['groups'] is None   # a spool it cannot name
+    old = h2d_live()
+    for e in old['device']['extruder']['info']: del e['filam_bak']
+    assert fg.refill_of(old) == {'on': True, 'groups': None}                                         # firmware that does not report them
+
+PAIR = [tray('B4', 45, '#FFFFFF'), tray('C2', 40, '#FFFFFF')]
+PAIRED, NONE = {'on': True, 'groups': [['B4', 'C2']]}, {'on': True, 'groups': []}
+
+def test_two_spools_count_together_only_within_one_of_the_printers_backup_groups():
+    """B4 and C2, white PLA Basic, 45 g and 40 g, for 50 g of white with a 30 g reserve. Where the printer pairs them, they
+    hold it together, and the lower is picked first. Where it pairs none, they do not: the guard's own match once said
+    "AMS auto refill must be on" for spools the AMS never goes on between. Where it does not say, that match is kept,
+    and called a guess."""
+    white = fil(50, '#FFFFFF')
+    row = fg.assess(white, PAIR, CFG, refill=PAIRED)
+    assert row['status'] == 'SPLIT' and row['note'] == 'only across these spools: AMS auto refill is on'
+    assert row['use'] == {'trays': ['C2', 'B4'], 'why': 'start on C2, the lower spool: the AMS empties it, then goes on to B4'}
+    row = fg.assess(white, PAIR, CFG, refill=NONE)
+    assert row['status'] == 'SHORT' and row['note'] == 'short by 5 g; AMS auto refill does not go on from B4 to C2 (40 g)' and 'use' not in row
+    row = fg.assess(white, PAIR, CFG, refill={'on': True, 'groups': None})
+    assert row['status'] == 'SPLIT' and row['note'] == f'only across these spools: AMS auto refill is on; {GUESS}'
+    # A third white spool in no group with them, and a white of another product: named, not counted.
+    more = PAIR + [tray('A1', 30, '#FFFFFF'), tray('C3', 300, '#FAFAFA', fid='GFA06', name='PLA Silk+')]
+    row = fg.assess(white, more, CFG, refill=PAIRED)
+    assert row['status'] == 'SPLIT' and row['use']['trays'] == ['C2', 'B4']
+    assert row['note'] == 'only across B4 + C2: AMS auto refill is on; AMS auto refill does not go on from B4 + C2 to A1 (30 g); similar colour: C3 PLA Silk+ 300 g'
+    row = fg.assess(fil(60, '#FFFFFF'), more, CFG, refill=PAIRED)                                   # 85 g for 60 g and a 30 g reserve
+    assert row['status'] == 'TIGHT' and row['use']['trays'] == ['C2', 'B4'] and row['note'] == (
+        "tight across two spools, B4 + C2: 25 g to spare, and the AMS's figure can be 30 g out; AMS auto refill is on; "
+        "AMS auto refill does not go on from B4 + C2 to A1 (30 g); similar colour: C3 PLA Silk+ 300 g")
+
+def test_with_auto_refill_off_two_spools_are_not_enough():
+    """The print would stop when the first spool runs out. Whatever groups the printer lists while it is off, the note
+    names the spools that would do it together."""
+    for groups in ([['B4', 'C2']], [], None):
+        row = fg.assess(fil(50, '#FFFFFF'), PAIR, CFG, refill={'on': False, 'groups': groups})
+        assert (row['status'], row['note']) == ('SHORT', 'only across B4 + C2, and AMS auto refill is off: turn it on, or load a fuller spool') and 'use' not in row
+    assert fg.assess(fil(40, '#FFFFFF'), PAIR, CFG, refill={'on': False, 'groups': []})['status'] == 'TIGHT'   # one spool holds it: auto refill does not matter
+
+def test_the_tray_to_pick_is_the_spool_with_the_least_on_it_that_holds_the_print_with_the_reserve():
+    """So that near-empty spools get used up and the full ones keep for larger prints. Where none holds the reserve as
+    well, the fullest."""
+    spools = [tray('A1', 900), tray('A2', 95), tray('A3', 70), tray('A4', 81)]
+    row = fg.assess(fil(50), spools, CFG)                                                            # 50 g and a 30 g reserve: A1, A2 and A4 hold it
+    assert row['status'] == 'OK' and row['use'] == {'trays': ['A4'], 'why': 'of the 3 spools that hold it with the reserve, the one with the least on it: the fuller ones keep for larger prints'}
+    assert fg.assess(fil(50), spools[:1], CFG)['use'] == {'trays': ['A1'], 'why': 'the only spool that holds it with the reserve'}
+    row = fg.assess(fil(70), spools[1:], CFG)
+    assert row['status'] == 'TIGHT' and row['use'] == {'trays': ['A2'], 'why': 'the fullest spool: it holds the need, not the reserve'}
+    for status in ('SHORT', 'MISSING', 'COLOUR', 'UNKNOWN'):
+        assert 'use' not in {'SHORT': fg.assess(fil(500), spools[1:], CFG), 'MISSING': fg.assess(fil(50, typ='PETG'), spools, CFG),
+                             'COLOUR': fg.assess(fil(50, '#0A2989'), spools, CFG), 'UNKNOWN': fg.assess(fil(50), [tray('A1', None)], CFG)}[status]
+
+WHITE_AND_BLACK = {'printer_model': 'Bambu Lab H2D', 'time': '', 'layers': 50,
+                   'filaments': [{'slot': 1, 'type': 'PLA', 'fid': 'GFA00', 'colour': '#FFFFFF', 'name': 'Bambu PLA Basic', 'grams': 400.0, 'nozzle': None},
+                                 {'slot': 3, 'type': 'PLA', 'fid': 'GFA00', 'colour': '#000000', 'name': 'Bambu PLA Basic', 'grams': 100.0, 'nozzle': None}]}
+
+def test_the_answer_reads_auto_refill_off_the_printer_and_names_the_trays_to_pick(state, monkeypatch):
+    """The owner's H2D with a white PLA Basic of 200 g put in B4 beside C2's 388 g, and a plate that needs 400 g of white
+    and 100 g of black. The printer pairs B4 and C2: they hold the white with its 40 g reserve, B4 first; B3 holds the
+    black."""
+    running(monkeypatch, h2d_live(640, b4=200)); res = fg.evaluate(WHITE_AND_BLACK, CFG, 'Shelf')
+    assert (res['printer']['refill'], res['printer']['groups']) == (True, [['B4', 'C2']])
+    assert [r['status'] for r in res['rows']] == ['SPLIT', 'OK'] and res['plan'] == [{'slot': 1, 'tray': 'B4'}, {'slot': 3, 'tray': 'B3'}]
+    assert [(t['label'], t['grams']) for t in res['spools']][3:6] == [('B4', 200), ('C1', 453), ('C2', 388)]
+    assert 'only across these spools: AMS auto refill is on' in fg.report_text(res)
+    assert fg.report_text(res).splitlines()[-1] == '  trays to pick: filament 1 B4, then C2; filament 3 B3'
+    running(monkeypatch, h2d_live(b4=200)); res = fg.evaluate(WHITE_AND_BLACK, CFG, 'Shelf')       # the printer pairs none of them
+    assert res['rows'][0]['status'] == 'SHORT' and res['plan'] == [{'slot': 3, 'tray': 'B3'}]
+    assert 'short by 12 g; AMS auto refill does not go on from C2 to B4 (200 g)' in fg.report_text(res)
+    off = h2d_live(640, b4=200, home_flag=H2D_LIVE['home_flag'] & ~(1 << 10))
+    running(monkeypatch, off); res = fg.evaluate(WHITE_AND_BLACK, CFG, 'Shelf')
+    assert res['printer']['refill'] is False and res['rows'][0]['status'] == 'SHORT' and fg.exit_code(res) == 2
+    assert 'only across C2 + B4, and AMS auto refill is off: turn it on, or load a fuller spool' in fg.report_text(res)

@@ -71,14 +71,20 @@ The address as plain text, `{"printers": {"<serial>": "192.168.1.50"}}`, is read
 | Result | Meaning |
 |---|---|
 | Enough | One matching spool holds the need plus the reserve. |
-| Tight | One spool holds the need, without the reserve. |
-| Needs two spools | No single spool holds it; spools that AMS auto refill goes on between do together: the same product and colour, both in an AMS. AMS auto refill must be on. |
-| Not enough | The matching spools together hold less than the need, or hold it only with a spool AMS auto refill does not go on to (another product or shade, the external spool): the note names those and their amounts. |
+| Tight | One spool holds the need, without the reserve. Or no single spool holds it, and two spools AMS auto refill goes on between hold the need together, without the reserve: "tight across two spools". |
+| Needs two spools | No single spool holds it; two spools AMS auto refill goes on between hold it and the reserve together. Those are spools the printer pairs (its backup groups); a printer that does not report its groups gets the guard's guess, the same product and colour both in an AMS, and the note says so. AMS auto refill must be on. |
+| Not enough | The matching spools together hold less than the need, or hold it only with a spool AMS auto refill does not go on to (another product or shade, the external spool, a spool the printer does not pair with them): the note names those and their amounts. Also two spools that hold it together while AMS auto refill is off: the note says to turn it on, or to load a fuller spool. |
 | Not loaded | No spool of that material is loaded where the print's nozzle can reach it. |
 | Colour not loaded | The material is loaded, this colour of it is not. The nearest spool is named and counts for nothing. |
 | Unknown | The matching spool reports no remaining amount, or a print the guard could not count is drawing on it, or Bambu Studio gives no weight to the filament, or to one that can print from the same spool (a profile with density 0). Shown as one line, like "enough", unless "Warn when a spool's amount is unknown" is ticked in the icon's settings. |
 
 A spool matches a filament when it is the same material, on the nozzle that prints it, in the project's colour. While a spool of the project's own product is loaded, only that product counts: a spool of similar colour but another product is named in the note and not counted. When none is loaded, a spool of another product counts, because you can pick it at "Send print job", and the note names it whatever the result, "enough" included: "B3 is PLA Silk+, another product than the project's Bambu PLA Basic".
+
+### Two spools, and the tray to pick
+
+Whether AMS auto refill is on, and which spools it goes on between when one runs out, the guard reads from the printer: in Bambu Studio that setting is "AMS filament backup", in the AMS settings, and the spools it pairs are its backup groups. Two spools count together only where the printer pairs them, and only while auto refill is on; with it off, a filament that needs two spools is "not enough". The reserve is asked of their total as of one spool, so 1 g over the need across two spools is "tight across two spools", not "needs two spools". A printer that does not report its groups (older firmware) gets the guard's own match, the same product and colour both in an AMS, and the note says that is a guess.
+
+For each filament that has enough, the answer names the tray to pick at "Send print job": the spool with the least on it that holds the need and the reserve, so that near-empty spools get used up and the full ones keep for larger prints; where one spool holds only the need, the fullest; where two are needed, the lower one first, which the AMS empties before it goes on to the fuller one. `check` lists them last ("trays to pick: filament 1 B4, then C2; filament 3 B3"), and `--json` has them as `plan`, with each row's `use` and why.
 
 ### The reserve
 

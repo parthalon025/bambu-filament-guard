@@ -302,6 +302,30 @@ def test_what_the_running_print_owes_a_tray_that_is_gone_is_taken_off_the_spools
     status, amounts, counted, note = check([{'id': '0'}, a2, red])
     assert (status, amounts, counted, note) == ('UNKNOWN', {'A2': 400}, False, 'a print the guard could not count is drawing on A2')
 
+def test_what_the_running_print_needs_beyond_its_tray_comes_off_its_backup_group_in_the_printers_order(state, monkeypatch):
+    """A job on A1 still needs 300 g, and A1 reads 100 g. A2, A3 and A4 hold the same black PLA; the printer pairs A1
+    with A3 and A4 (filam_bak), not with A2, the fullest (on the H2D a group is one nozzle's). The 200 g come off A3,
+    then A4, in the order the printer lists them. Where it does not report its groups, off the fullest, as before. With
+    auto refill off, off none: the print stops when A1 runs out, and the card says why."""
+    part(300.0, **BLACK); spools = [spool(0, 100, fid='GFA00'), spool(1, 600, fid='GFA00'), spool(2, 150, fid='GFA00'), spool(3, 400, fid='GFA00')]
+    group = dict(home_flag=1 << 10, filam_bak=[1 << 0 | 1 << 2 | 1 << 3])
+    def check(**refill):
+        running(monkeypatch, printing('RUNNING', spools, layer=1, **refill)); res = fg.evaluate(needing(500), CFG, 'Next')
+        return res, {t['label']: t['grams'] for t in res['spools']}, res['rows'][0]['note']
+    res, amounts, note = check(**group)
+    assert (res['printer']['refill'], res['printer']['groups'], res['printer']['beyond']) == (True, [['A1', 'A3', 'A4']], {})
+    assert amounts == {'A1': 0, 'A2': 600, 'A3': 0, 'A4': 350} and res['plan'] == [{'slot': 1, 'tray': 'A2'}]
+    assert 'A1 reads 100 g; the running print still needs 300 g: 200 g more than it holds, taken off A3 (150 g) and A4 (50 g)' in note
+    assert check()[1] == {'A1': 0, 'A2': 400, 'A3': 150, 'A4': 400}                                 # no groups reported: the guess
+    res, amounts, note = check(**dict(group, home_flag=0))
+    assert amounts == {'A1': 0, 'A2': 600, 'A3': 150, 'A4': 400} and res['printer']['beyond'] == {'A1': 200}
+    assert 'it needs 200 g more than A1 holds, and AMS auto refill is off' in fg.report_text(res)
+    assert 'A1 reads 100 g; the running print still needs 300 g: 200 g more than it holds, and AMS auto refill is off' in note
+    res, amounts, note = check(home_flag=1 << 10, filam_bak=[1 << 1 | 1 << 2])                      # the printer pairs A1 with none
+    assert amounts == {'A1': 0, 'A2': 600, 'A3': 150, 'A4': 400} and res['printer']['beyond'] == {'A1': 200}
+    assert 'it needs 200 g more than A1 and the spools the AMS goes on with from it hold' in fg.report_text(res)
+    assert 'A1 reads 100 g; the running print still needs 300 g: 200 g more than it holds, and the printer pairs no other spool with it' in note
+
 def test_what_the_running_print_owes_a_tray_of_unknown_amount_is_taken_off_the_spools_of_its_filament(state, monkeypatch):
     """The job's tray, A1, has no tag and no entered amount; the print still needs 300 g of it. How much of that A1
     holds cannot be told: all of it is taken off A2, the same filament, which the AMS goes on with. The card does not
