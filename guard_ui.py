@@ -48,6 +48,16 @@ def counted_now(res, tray):
     grams = entry.get('grams') if isinstance(entry, dict) and not entry.get('stale') else None
     return grams if isinstance(grams, (int, float)) and not isinstance(grams, bool) else None
 
+def last_counted(res, tray):
+    """What the guard counted last for a tray whose entry in the ledger is out of date, and what made it so
+    (guard_ledger.lapse keeps both): (grams, why), why '' where none was kept. None when the tray has no such entry or
+    it cannot be read. The amount window of such a tray opened empty, and that figure was nowhere to be seen."""
+    try: entry = fg.load_state().get('spools', {}).get(res['printer']['serial'], {}).get(tray['label']) if res else None
+    except (OSError, TypeError, KeyError, AttributeError): return None
+    grams = entry.get('grams') if isinstance(entry, dict) and entry.get('stale') else None
+    if isinstance(grams, bool) or not isinstance(grams, (int, float)) or not 0 <= grams < float('inf'): return None
+    return grams, entry['why'] if isinstance(entry.get('why'), str) else ''
+
 def swatch(colour, t):
     """The colour of the square before a row: the filament's own when it is '#RRGGBB', else the theme's neutral one. The
     G-code's text was passed on as it came, and one Tk refuses (five digits, a name it does not know) raised inside
@@ -382,6 +392,10 @@ class Card:
         last = self.empty_spool                                             # the last weight above 0; a config.json that holds anything else starts as a new one does
         if isinstance(last, bool) or not isinstance(last, (int, float)) or not 0 < last <= 5000: last = fg.DEFAULTS['empty_spool_g']
         now = None if weigh else counted_now(res, tray)
+        dated = None if weigh or now is not None else last_counted(res, tray)
+        if dated:                                                           # said, and not put in the scale's field: the amount is what the user types, and the guard assumes nothing
+            self._label(d, f'Last counted: {dated[0]:.0f} g, out of date' + (f': {dated[1]}' if dated[1] else '') + '. If this is the same spool and nothing was printed from it since, it still holds that.',
+                        'muted', 9, wrap=420, row=2, column=0, columnspan=3, pady=(0, 2 * SPACE))
         scale, spool = tk.StringVar(value='' if now is None else f'{now + last:.0f}'), tk.StringVar(value=f'{last:g}')
         opened = (scale.get(), spool.get())                                 # with a figure of the guard's own in it: saved as it opened, it is no amount anyone entered
         own = lambda: bool(opened[0]) and scale.get() == opened[0]          # nor while the scale's field is as it opened: nothing was weighed, whatever the empty spool's field holds by then
@@ -390,9 +404,9 @@ class Card:
             e = tk.Entry(d, textvariable=var, width=10, bg=t['raised'], fg=t['text'], insertbackground=t['text'], relief='flat', font=('Segoe UI', 11),
                          highlightthickness=1, highlightbackground=t['border'], highlightcolor=t['ok'])
             e.grid(row=row, column=1, sticky='w', ipady=SPACE // 2, pady=(0, SPACE)); return e
-        entry, empty = field(2, 'On the scale, in grams', scale), field(3, 'Empty spool, in grams', spool)
-        result = self._label(d, '', size=10, bold=True, wrap=420, row=4, column=0, columnspan=3)
-        wrong = self._label(d, '', 'danger', 9, wrap=420, row=5, column=0, columnspan=3)
+        entry, empty = field(3, 'On the scale, in grams', scale), field(4, 'Empty spool, in grams', spool)
+        result = self._label(d, '', size=10, bold=True, wrap=420, row=5, column=0, columnspan=3)
+        wrong = self._label(d, '', 'danger', 9, wrap=420, row=6, column=0, columnspan=3)
         doubted = []                                                        # a weigh-in far from the reading has had its line shown: Save again saves it
         def tare(): return fg.typed_grams(spool.get()) if spool.get().strip() else 0
         def show(*_):
@@ -436,7 +450,7 @@ class Card:
             waits.append(grams); save.configure(text='Asking the printer…', state='disabled'); wrong.configure(text='')
             try: self.act('weigh', res, (tray, grams, lambda why='': answered(why, spool_g)))
             except OSError as e: answered(unsaved(e), 0)
-        bar = tk.Frame(d, bg=t['surface']); bar.grid(row=6, column=0, columnspan=3, sticky='w', pady=(SPACE, 0))
+        bar = tk.Frame(d, bg=t['surface']); bar.grid(row=7, column=0, columnspan=3, sticky='w', pady=(SPACE, 0))
         save = self._button(bar, 'Save', accept, focus=True, row=0, column=0)
         if not weigh and (tray.get('entered') or tray.get('stale')): self._button(bar, 'Forget this amount', lambda: done(None), focus=True, row=0, column=1, padx=(SPACE, 0))
         for e in (entry, empty): e.bind('<Return>', accept)

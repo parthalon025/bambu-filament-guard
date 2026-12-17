@@ -1589,6 +1589,32 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
     assert amount_asked(monkeypatch, row).scale.get() == ''                                  # nor without a printer to look it up for
 
 @pytest.mark.windows
+def test_the_window_of_an_amount_out_of_date_says_what_was_counted_last_and_why(state, monkeypatch):
+    """An entered amount goes out of date when the guard could not follow the printer: for one, whenever the printer was
+    switched off and on while the computer slept. The window then opened empty, and the figure the guard had counted
+    last was nowhere to be seen. One muted line says it, with what made it out of date. The fields stay as they
+    were, the scale's empty: the amount is what the user types, and the guard assumes nothing."""
+    import guard_ledger as gl, guard_ui
+    c3 = dict(EXT, label='C3'); res = {'printer': {'serial': 'SERIAL'}}; gl.enter('SERIAL', c3, 640.4); row = dict(c3, stale=time.time())
+    last = lambda w: [x.k['text'] for x in w.made if type(x).__name__ == 'Label' and x.k['text'].startswith('Last counted')]
+    assert last(amount_asked(monkeypatch, dict(c3, grams=640.4, entered=time.time()), res=res)) == []   # an amount that stands: the window starts from it and has no such line
+    gl.all_out_of_date('SERIAL', 'the printer was not followed for 540 minutes and has printed since')
+    w = amount_asked(monkeypatch, row, res=res); line = next(x for x in w.made if type(x).__name__ == 'Label' and x.k['text'].startswith('Last counted'))
+    assert line.k['text'] == ('Last counted: 640 g, out of date: the printer was not followed for 540 minutes and has printed since. '
+                              'If this is the same spool and nothing was printed from it since, it still holds that.')
+    assert (line.k['fg'], line.k['wraplength']) == (guard_ui.THEMES['dark']['muted'], 420)
+    assert (w.scale.get(), w.spool.get(), w.result['text'], w.wrong['text']) == ('', '200', '', '') and list(w.buttons) == ['Save', 'Forget this amount']
+    w.save(); assert not w.closed() and w.acts == [] and w.wrong['text'].startswith('The weight on the scale')   # nothing typed: nothing entered
+    w.scale.set('840'); w.save(); assert w.acts == [('amount', (row, 640.0)), ('spool', 200.0)] and w.closed()   # typed: an amount as any other
+    fg.update_state(lambda st: st['spools']['SERIAL']['C3'].pop('why'))                      # out of date and no reason kept with it
+    assert last(amount_asked(monkeypatch, row, res=res)) == ['Last counted: 640 g, out of date. If this is the same spool and nothing was printed from it since, it still holds that.']
+    assert last(amount_asked(monkeypatch, row)) == []                                        # no printer to look it up for: no line
+    for grams in (None, True, 'much', float('nan'), -5):                                     # nor for an entry that holds no amount
+        fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('grams', grams)); assert last(amount_asked(monkeypatch, row, res=res)) == []
+    for nothing in (lambda: {}, lambda: (_ for _ in ()).throw(fg.StateBusy('the state folder was held elsewhere for more than 10 s'))):
+        monkeypatch.setattr(fg, 'load_state', nothing); assert last(amount_asked(monkeypatch, row, res=res)) == []   # no entry, or a state file that cannot be read
+
+@pytest.mark.windows
 def test_an_empty_spools_weight_changed_beside_the_guards_own_figure_enters_no_amount(state, monkeypatch):
     """The window opens with the guard's own figure in the scale's field: what it counts, 280 g, plus the empty spool's
     weight of last time. With that weight alone changed, 200 to 250 g, Save entered 230 g as weighed: the count moved
