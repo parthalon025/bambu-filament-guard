@@ -891,6 +891,27 @@ def test_saving_an_amount_does_not_wait_on_the_empty_spools_weight(state, monkey
     assert "the empty spool's weight, 212 g, could not be kept in config.json (PermissionError): it is used until the guard stops" in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
+def test_a_config_that_is_not_written_over_costs_neither_an_amount_nor_a_weigh_in(state, monkeypatch):
+    """save_config refuses to write over a config.json it cannot read, with an OSError. The empty spool's weight is kept
+    after the amount, or the weigh-in, which is stored by then: the window closes as after any Save, the plate is
+    checked again, and one line of the log says that the weight is used until the guard stops."""
+    def refused(cfg, key=None): raise OSError('config.json cannot be read: it is not written over')
+    monkeypatch.setattr(fg, 'save_config', refused); running(monkeypatch, blue_reads(110))
+    res = fg.evaluate(BLUE, CFG, 'Benchy'); c3 = res['rows'][0]['trays'][0]; said = lambda: (state / 'guard.log').read_text().splitlines()
+    for weigh, tray, tare in ((False, EXT, 212.0), (True, c3, 225.0)):
+        guard, again = fg.Guard(dict(CFG), type('Root', (), {'quit': None})(), standing=False), []
+        monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title']))
+        w = amount_asked(monkeypatch, tray, weigh, act=guard.act, card=guard.card, res=res)
+        w.scale.set('340'); w.spool.set(f'{tare:g}'); w.save()
+        if weigh: guard.todo.get(timeout=5)()                                                # the printer was asked: kept
+        assert w.closed() and again == ['Benchy'] and [name for name, _ in w.acts] == ['weigh' if weigh else 'amount', 'spool']
+        assert guard.card.empty_spool == tare and guard.cfg['empty_spool_g'] == tare         # for this run
+        assert [line.split(' ', 2)[2] for line in said() if 'config.json' in line] == [f"the empty spool's weight, {tare:g} g, could not be kept in config.json (OSError): it is used until the guard stops"]
+        assert not [line for line in said() if ' error' in line]; (state / 'guard.log').unlink()
+    assert fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 128.0
+    kept = gn.load()['SERIAL']['C3']['weighs'][-1]; assert (kept['reading'], kept['weight']) == (110, 115.0)
+
+@pytest.mark.windows
 def test_an_amount_that_cannot_be_stored_leaves_the_window_open_and_says_so(state, monkeypatch):
     """The window was destroyed before the amount was stored: with the state file held elsewhere the weight typed was
     gone, with a line in the log for all notice."""
