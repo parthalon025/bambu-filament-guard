@@ -53,7 +53,7 @@ subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--dis
                        '--target', os.path.join(out, 'Lib', 'site-packages'), '-r', os.path.join(here, 'requirements-bundle.txt')])
 
 os.makedirs(os.path.join(out, 'app'))
-for path in [os.path.join(here, 'filament_guard.py')] + sorted(glob.glob(os.path.join(here, 'guard_*.py'))) + [os.path.join(here, name) for name in ('README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md')]:
+for path in [os.path.join(here, 'filament_guard.py')] + sorted(glob.glob(os.path.join(here, 'guard_*.py'))) + [os.path.join(here, name) for name in ('README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md', 'CONTRIBUTING.md')]:
     shutil.copy2(path, os.path.join(out, 'app'))
 shutil.copytree(os.path.join(here, 'docs'), os.path.join(out, 'app', 'docs'))
 # The embeddable Python looks for modules only where this file says: its own library, tkinter, the packages, the guard.
@@ -69,7 +69,8 @@ open(os.path.join(out, 'README.txt'), 'w', newline='').write('\r\n'.join([
     'To install: open Install.cmd. The guard starts now and with Windows, and runs from this folder, so the folder has to stay.',
     'Keep it in a folder of your own, inside your user folder: what is in it is started each time you log on, so no other',
     'account of this computer should be able to change it. Move the folder there before you open Install.cmd.',
-    'To remove it: open Uninstall.cmd, then delete this folder.', '',
+    'To remove it: open Uninstall.cmd, then delete this folder. Your settings, the amounts you entered, what was learned',
+    'and the log stay in %LOCALAPPDATA%\\BambuFilamentGuard: delete that folder as well to remove them.', '',
     "Then slice any plate: a card should answer. If none comes, choose Self-test in the menu of the guard's icon.",
     "Bambu Studio must hold the printer's LAN access code: open the printer once on its Device tab there.", '',
     'To update:',

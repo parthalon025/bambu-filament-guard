@@ -1166,14 +1166,17 @@ UPDATING = ["Quit the old guard from its icon's menu, or leave it running: the n
             'Unzip the new version into a new folder inside your user folder and open its Install.cmd.', 'Delete the old folder.',
             "If the old Uninstall.cmd was run first and the old copy is 1.4.0 or earlier, copy config.json from the old folder's app\\ into %LOCALAPPDATA%\\BambuFilamentGuard before you open Install.cmd."]
 
+def document(*path):
+    """A file of the repository, as text: README.md, build.py, a form."""
+    return open(fg.os.path.join(fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__))), *path), encoding='utf-8').read()
+
 def test_the_readme_the_zip_and_the_release_notes_give_the_same_steps_for_an_update():
     """README "Updating" offered the old Uninstall.cmd as a way to stop the old copy; the release notes of the same zip
     forbade it, since it is the one path on which the settings of 1.4.0 stay behind without a word, and README.txt
     in the zip said nothing of updating. The three now give one procedure in the same sentences, read here as
     written (code marks, the numbers of a list and line breaks apart)."""
     import ast
-    root = fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__)))
-    read = lambda *path: open(fg.os.path.join(root, *path), encoding='utf-8').read()
+    read = document
     plain = lambda text: ' '.join(fg.re.sub(r'(?m)^\d+\. ', '', text.replace('`', '')).split())
     zipped = ' '.join(n.value for n in ast.walk(ast.parse(read('build.py'))) if isinstance(n, ast.Constant) and isinstance(n.value, str))
     texts = {'README.md': plain(read('README.md')), 'README.txt': plain(zipped), 'release notes': plain(read('.github', 'scripts', 'release_notes.py').replace('\\\\', '\\'))}
@@ -1184,13 +1187,22 @@ def test_the_documents_say_how_a_command_is_run_with_the_packaged_guard():
     """Every command was written "python filament_guard.py ...", which the unzipped folder has not: its Python is
     python.exe in the folder and the scripts are in app\\, as build.py writes into Uninstall.cmd. Both issue forms
     require the self-test's output, and nothing said how a user of the zip gets it."""
-    root = fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__)))
-    read = lambda *path: open(fg.os.path.join(root, *path), encoding='utf-8').read()
+    read = document
     assert '"%~dp0python.exe" "%~dp0app\\\\filament_guard.py" uninstall' in read('build.py')       # what the zip itself runs
     assert '`.\\python.exe app\\filament_guard.py` where this page and the documentation write `python filament_guard.py`' in read('README.md')
     assert '.\\\\python.exe app\\\\filament_guard.py selftest' in read('build.py')                   # README.txt
     for form in ('bug_report.yml', 'printer_report.yml'):
         assert '`.\\python.exe app\\filament_guard.py selftest`' in read('.github', 'ISSUE_TEMPLATE', form) and 'guard.log' in read('.github', 'ISSUE_TEMPLATE', form).split('id: selftest')[1].split('- type:')[0]
+
+def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_where_to_unzip_it():
+    """build.py copies README.md into the zip's app\\ with the documents it names. CONTRIBUTING.md was not among them:
+    the README's link to it led nowhere there. And the release notes said "unzip it where it can stay", without the
+    place the README and README.txt give: inside your user folder, where no other account can change what is started
+    at each logon."""
+    links = {link.split('#')[0] for link in fg.re.findall(r'\]\((?!https?:|#)([^)]+)\)', document('README.md'))}
+    copied = fg.re.search(r"for name in \(('README\.md'[^)]*)\)", document('build.py')).group(1)
+    assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
+    assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
 
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after

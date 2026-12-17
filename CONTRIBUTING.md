@@ -21,7 +21,7 @@ python -m pytest -m "not simulation"      # without the simulated printer: a sec
 python -m pytest tests/test_learning.py   # one area
 ```
 
-They need no printer and no Bambu Studio. The full run is on every push and pull request, on Windows.
+They need no printer and no Bambu Studio. The full run is on every pull request and on every push to `main`, on Windows.
 
 Tests marked `windows` drive the card, the icon or the state file's named mutex, which call the Windows API. On another system they are skipped, with the reason, and the rest run.
 

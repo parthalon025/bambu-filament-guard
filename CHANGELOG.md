@@ -144,6 +144,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - When the guard that already ran did not stop within the minute, the install card was headed "Bambu Filament Guard did not start", though one runs, and `install` took a state file held by another program for a missing Bambu Studio. The card now says that the guard that ran before is still the one that runs, and `install` names the error that kept it from listing the printers.
 - While Bambu Studio's configuration could not be read, as when Bambu Studio is writing it, a look for one printer's address threw away the addresses kept for the other printers, and each was listened for again at its next check. What is kept for the others now stays until the configuration reads again.
 - "Start automatically" in the icon's menu was ticked whenever a Startup shortcut existed, also one that starts another copy of the guard in another folder. It is ticked only when the shortcut starts this copy.
+- The README's link to `CONTRIBUTING.md` led nowhere in the zip, the release notes did not say to unzip inside your user folder, and `SECURITY.md` named one of the places the guard reads. The zip now holds that file, and the documents say all that is read, what uninstalling leaves in `%LOCALAPPDATA%\BambuFilamentGuard`, where Windows 11 keeps a new icon and how the guard is started again after Quit.
 
 ## [1.4.0] - 2026-11-20
 

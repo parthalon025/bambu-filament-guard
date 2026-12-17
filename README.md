@@ -73,7 +73,7 @@ A report from any other model, whether it works or not, is welcome: [Printer rep
 3. Open `Install.cmd`. A line says at once that it is installing, which can take a minute; a card then says what was done.
 4. Slice any plate: a card should answer. If none comes, choose Self-test in the icon's menu: each of its lines says what works or what is missing.
 
-`Uninstall.cmd` removes it. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
+`Uninstall.cmd` removes the Startup shortcut and stops the guard; delete the folder afterwards. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
 
 ### From source
 
@@ -86,7 +86,9 @@ python filament_guard.py install      # start automatically, and now
 
 `python filament_guard.py uninstall` removes the shortcut and stops it.
 
-Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs.
+Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
+
+Uninstalling leaves your settings, the amounts you entered, what was learned and the log in `%LOCALAPPDATA%\BambuFilamentGuard`: delete that folder as well to remove them.
 
 ### Updating
 

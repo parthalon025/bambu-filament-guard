@@ -37,7 +37,7 @@ The changes of every version are in [CHANGELOG.md](https://github.com/parthalon0
 
 ## Install, without Python
 
-1. Download `{name}` below and unzip it where it can stay: the guard runs from that folder.
+1. Download `{name}` below and unzip it into a folder of your own where it can stay, inside your user folder: the guard runs from that folder and is started from it each time you log on.
 2. Open `Install.cmd`. The guard starts now and with Windows; `Uninstall.cmd` removes it.
 
 Windows may ask twice at the first start. "Windows protected your PC": the file came from the internet and is not signed; choose "More info", then "Run anyway". Windows Firewall, about "Python": allow it on private networks; the guard listens there for your printer announcing its address, and makes no internet connection.
