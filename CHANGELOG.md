@@ -54,6 +54,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- With AMS auto refill off, what the guard kept as "what auto refill reaches" for an ignore was the sum of the spools the printer would pair, though the printer feeds one spool and stops when it runs out. It is now the fullest spool, so "short by" in an ignore is measured against it. Results and notes are unchanged, and with auto refill on nothing changes (#35).
 - With learning on, a check could answer "enough" where 1.3.0's rules said "tight", before any reserve was measured. Which spool is the fullest changes with what was learned of the trays: a 1 kg spool counted lower for another tray's run-dry left a 250 g spool the fullest, and the reserve fell from 30 g to 7.5 g. The reserve no longer depends on which spool is the fullest.
 - One spool weighed near empty three times, or weighed and then run dry, counted as three readings at empty. The measured reserve could then be earned on how a scale repeats, with no second spool seen. A spool now counts once, by its largest reading at empty; no tray is counted higher for it.
 - The card could say "the reserve is measured" when the row had used the fixed one (scored prints in one tray, run-dries only in another). With the measured reserve on, it now names the reserve its rows used and, for the fixed one, what the measured one still lacks, in a sentence that can be read. With it off the card says nothing of the reserve, unless past prints made it larger than the fixed one for a filament (see above).
