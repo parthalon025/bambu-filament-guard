@@ -688,6 +688,9 @@ class Recorder:
         if last and now - last[0] > gl.GAP: job['gap'] = True; self.unsound(f'not followed for {(now - last[0]) / 60:.0f} minutes')
         if status.get('mapping') != job['mapping'] and not job.get('remapped'):        # an AMS that refills from another tray may do this: the trace shows it
             job['remapped'] = [layer, status.get('mapping')]; self.unsound(f'its trays changed at layer {layer}')
+        # Objects skipped on the printer: the print draws less than it was sliced for, and its record, sound and whole,
+        # read as a gauge that counts short (a rate at the clip's edge), which counted every tray of the printer lower.
+        if status.get('s_obj'): self.unsound('objects were skipped on the printer')
         stepped = last and last[1] in fg.BUSY and state in ('RUNNING', 'PAUSE') and layer == last[2] + 1 and now - last[0] <= SAMPLE_SPAN
         for label, tr in job['trays'].items():
             t = trays.get(label)

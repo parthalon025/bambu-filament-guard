@@ -108,6 +108,20 @@ def test_a_record_that_is_not_sound_is_kept_and_marked(state, fault, end, why):
     assert not job['sound'] and why in job['why']
     assert all(not m[x]['used'] for x in ('rate', 'pre') for m in [gn.rules({'jobs': [job] * 10})])           # and nothing is learned from it
 
+def test_a_print_with_objects_skipped_on_the_printer_is_not_learned_from(state):
+    """Two of the plate's objects are skipped on the printer from layer 4 on, and the print finishes having drawn 28 g
+    of the 41 g it was sliced for. Its record was sound and whole: a reading that fell 0.68 g per sliced gram, counted
+    at the clip's edge as a gauge that counts short, so that B1, a tray never printed from, reading 100 g counted as
+    58 g. The status names the skipped objects (s_obj): such a print's record is kept and not used. A status that
+    names none is a print like any other."""
+    benchy(); rec = gn.Recorder('SERIAL'); run_job(rec, per_layer=2.6, fault=from_layer(4, lambda s, t: (dict(s, s_obj=[118, 142]), t)))
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and job['why'] == ['objects were skipped on the printer'] and 'score' not in job
+    assert gn.corrections('SERIAL', [tray('B1', 100, weight=1000)], gn.load()) == {}
+    assert 'recorded "Benchy" for learning: C3 (not used: objects were skipped on the printer)' in (state / 'guard.log').read_text()
+    gn.forget(); rec = gn.Recorder('SERIAL'); run_job(rec, fault=lambda st, n, s, t: (dict(s, s_obj=[]), t))
+    assert gn.load()['SERIAL']['C3']['jobs'][0]['sound']
+
 def test_a_spool_that_runs_dry_is_recorded_and_one_taken_out_half_full_is_not(state):
     benchy(); rec = gn.Recorder('SERIAL')
     gone_at_7 = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], None if s['layer_num'] >= 7 else 20.0), t))
