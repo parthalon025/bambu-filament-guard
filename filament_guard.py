@@ -670,9 +670,14 @@ def local_address(text):
     except ValueError: return None
     return text if a.version == 4 and not (a.is_global or a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved) else None
 
+BAMBU_DEVICE = ['urn', 'bambulab-com', 'device', '3dprinter']         # how a Bambu printer's announcement names its kind, before the version
+
 def discover(want, seconds=8.0):
     """{serial: ip} of those of the printers `want` (serials) that announce themselves on the LAN (SSDP notices on UDP
-    2021 / 1990). Only a notice whose NT is Bambu's counts: other devices announce themselves on these ports too.
+    2021 / 1990). Only a notice of Bambu's kind of device counts, where it names one (NT, or ST in an answer to a
+    search): other devices announce themselves on these ports too. The kind is "urn:bambulab-com:device:3dprinter"
+    with a version after it (":1"), as UPnP device types have; asked for without the version, to the letter, no
+    printer that sends one would ever have been found, and no announcement of a printer was at hand to test with.
     An announcement is not authenticated, and the access code is sent to the address it names. So it counts only for
     a serial that was asked for, and only with a local address (local_address): its Location, taken as it came, let
     one packet from any device on the network name a host on the internet. A device on the network that names itself
@@ -691,9 +696,9 @@ def discover(want, seconds=8.0):
         for s in socks:
             try: data, addr = s.recvfrom(4096)
             except OSError: continue
-            h = {k.strip().lower(): v.strip() for k, v in (l.split(':', 1) for l in data.decode('utf-8', 'replace').split('\r\n') if ':' in l)}
-            where = local_address(h.get('location') or addr[0])
-            if h.get('usn') in want and where and h.get('nt', '').lower() == 'urn:bambulab-com:device:3dprinter': found[h['usn']] = where
+            h = {k.strip().lower(): v.strip() for k, v in (l.split(':', 1) for l in data.decode('utf-8', 'replace').splitlines() if ':' in l)}
+            where, kind = local_address(h.get('location') or addr[0]), (h.get('nt') or h.get('st') or '').lower()
+            if h.get('usn') in want and where and (not kind or kind.split(':')[:4] == BAMBU_DEVICE): found[h['usn']] = where
     for s in socks: s.close()
     return found
 
@@ -2170,7 +2175,7 @@ def setup():
     and the card takes the line's place. A second double click meanwhile must not install beside the first: setup
     holds a named mutex of its own while it installs (the guard's own is held by whichever guard runs), and one that
     finds it held leaves; the line of the first is on the screen."""
-    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, 'w')       # pythonw has no console to print to
+    plain_output()                                                               # pythonw has no console to print to
     mutex = sole_guard(MUTEX + '-setup')
     if mutex is None: return 0
     def installed(start_line=False):         # no console shows it: whatever kept install from its end is said on the card, and in the log
@@ -2246,7 +2251,18 @@ def check(a, cfg):
         guard.deliver(max(results, key=exit_code), full=True); guard.loop()
     return max(exit_code(r) for r in results)
 
+def plain_output():
+    """Makes printing unable to fail on what is printed. Without a console (pythonw) there is nowhere to print: the
+    output goes to nothing. To nothing, and through a pipe, Python writes in the ANSI code page, and a Windows user
+    name, a folder or a project named outside it raised UnicodeEncodeError: for C:\\Users\\Łukasz on an English Windows
+    that ended Install.cmd once the shortcut was made, before any guard was started. Such a character is written "?"."""
+    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, 'w', encoding='utf-8', errors='replace')
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            with contextlib.suppress(Exception): stream.reconfigure(errors='replace')
+
 def main(argv=None):
+    plain_output()
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0]); sub = ap.add_subparsers(dest='cmd')
     c = sub.add_parser('check'); c.add_argument('file', nargs='?'); c.add_argument('--times', type=number_of_prints, default=1)
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')

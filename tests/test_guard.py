@@ -1368,8 +1368,19 @@ def test_only_a_bambu_printers_announcement_is_taken_for_a_printer(monkeypatch):
     """Every datagram with a USN line was taken: a television or a router announcing itself on the same ports was kept
     in the state file as a printer's address."""
     found = announcements(monkeypatch, ['SERIAL', 'uuid:a-television'], notice('uuid:a-television', '192.0.2.9', 'urn:schemas-upnp-org:device:MediaRenderer:1'),
-                          notice('SERIAL', '192.0.2.50', 'urn:bambulab-com:device:3dprinter'), b'not an announcement at all')
+                          notice('SERIAL', '192.0.2.50', 'urn:bambulab-com:device:3dprinter:1'), b'not an announcement at all')
     assert found == {'SERIAL': '192.0.2.50'}
+
+def test_a_printers_announcement_is_known_with_or_without_the_version_of_its_kind(monkeypatch):
+    """A UPnP device type ends in a version, and Bambu's printers are documented to announce "...:3dprinter:1". The
+    kind was asked for to the letter without it: a printer that sends the version would never have been found, on a new
+    install at once, after an update at its next change of address. With the version, without it, in small letters or
+    capitals, as NT or (an answer to a search) as ST, with line ends of either kind; and not another kind of device."""
+    for kind in ('urn:bambulab-com:device:3dprinter:1', 'urn:bambulab-com:device:3dprinter', 'URN:BambuLab-com:device:3dprinter:2'):
+        assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL', '192.0.2.50', kind)) == {'SERIAL': '192.0.2.50'}, kind
+        assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL', '192.0.2.50', kind).replace(b'NT:', b'ST:').replace(b'\r\n', b'\n')) == {'SERIAL': '192.0.2.50'}, kind
+    for kind in ('urn:schemas-upnp-org:device:MediaRenderer:1', 'urn:bambulab-com:device:3dprinterx:1', 'upnp:rootdevice'):
+        assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL', '192.0.2.50', kind)) == {}, kind
 
 def test_a_printer_that_is_not_heard_is_not_only_asked_whether_it_is_on(state, monkeypatch, capsys):
     """Windows Firewall keeping the printer's announcements from the guard gives the same silence as a printer that is
@@ -1892,7 +1903,7 @@ def test_a_card_that_is_no_answer_does_not_end_a_standing_warning(state, monkeyp
     shown, icon, guard = warned(short); guard.forget_learned(); guard.deliver(answer(1, 'OK'))   # its plate fine meanwhile: nothing waits any more
     assert guard.held == {} and guard.card.shown[-1] == ('show', CFG['ok_seconds'])
 
-BAMBU = 'urn:bambulab-com:device:3dprinter'
+BAMBU = 'urn:bambulab-com:device:3dprinter:1'
 
 def an_internet_address():
     """An IPv4 address of the internet at large, made from the documentation address by arithmetic: none is written here."""
@@ -2062,3 +2073,16 @@ def test_one_printer_found_does_not_keep_another_from_being_looked_for(state, mo
     assert fg.printer_ip('SERIAL', CFG, refresh=True) == '192.0.2.50' and listened[2:] == [['SERIAL']]
     st = fg.load_state()
     assert st['listened'] == {'SERIAL': 1700.0, 'SERIAL2': 1000.0} and 'discovered_at' not in st
+
+def test_printing_cannot_fail_on_a_name_outside_the_code_page(monkeypatch):
+    """Install.cmd runs without a console, and what install prints went to nothing, opened in the ANSI code page: for a
+    Windows user named outside it the first print raised UnicodeEncodeError, the install ended with the shortcut made
+    and no guard started, and the card said it could not be installed. The same through a pipe, for any command."""
+    import io
+    narrow = io.TextIOWrapper(io.BytesIO(), encoding='cp1252', write_through=True)     # nothing, or a pipe, on an English Windows
+    monkeypatch.setattr(sys, 'stdout', narrow); monkeypatch.setattr(sys, 'stderr', narrow)
+    with pytest.raises(UnicodeEncodeError): print('starts automatically: C:\\Users\\Łukasz')
+    fg.plain_output(); print('starts automatically: C:\\Users\\Łukasz')
+    assert narrow.buffer.getvalue().endswith(b'starts automatically: C:\\Users\\?ukasz\n')
+    monkeypatch.setattr(sys, 'stdout', None); monkeypatch.setattr(sys, 'stderr', None)   # pythonw
+    fg.plain_output(); print('Принтер'); assert sys.stdout is not None and sys.stdout is sys.stderr
