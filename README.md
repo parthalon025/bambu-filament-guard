@@ -55,7 +55,7 @@ The amount on a spool is read automatically for Bambu spools with an RFID tag, i
 | Printer | Sliced files | On the printer |
 |---|---|---|
 | H2D | Tried | Tried, with an AMS (firmware 01.04.20.00): prints run with the guard |
-| A1 mini | Tried | Answered a status request; it had no AMS, so no spool amounts were seen |
+| A1 mini | Tried | Answered a status request in November 2026, without an AMS: it named its external spool, with no amount. No check of this version has been run against it (see [Limits](docs/limits.md)) |
 | A1, P1P, P1S, X1, X1 Carbon, X1E, P2S, H2S, H2D Pro, H2C, A2L, X2D, H3C | Tried | Not tried |
 
 **Sliced files:** for every model above, the grams per layer the guard counts from Bambu Studio 02.09.01.70 slices add up to Bambu Studio's own totals, each filament to within 0.005 g.

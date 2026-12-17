@@ -767,10 +767,15 @@ def has_spools(status):
     return isinstance(status.get('ams'), dict) and isinstance(status['ams'].get('ams'), list)
 
 def can_judge(status):
-    """Can the spools of this status be judged? With the list of its AMS units (has_spools); or with no "ams" at all and
-    an external spool named (vt_tray, vir_slot), which is a printer that has no AMS: judged on its external spool,
-    and no amount entered for an AMS tray ends on it. "ams" there without its list is the report still in pieces."""
-    return has_spools(status) or ('ams' not in status and bool(status.get('vir_slot') or isinstance(status.get('vt_tray'), dict)))
+    """Can the spools of this status be judged? With the list of its AMS units (has_spools). Or as a printer that has no
+    AMS, judged on its external spool, on which no amount entered for an AMS tray ends: an external spool is named
+    (vt_tray, vir_slot), and there is no "ams" at all, or the AMS data itself says that no unit exists (ams_exist_bits
+    "0", as text or as a number). No capture shows whether an A1 mini or a P1 without an AMS sends the empty list:
+    without this, one that does not was "the report still in pieces" at every check, for ever. "ams" without its list
+    and without that word is the report in pieces."""
+    if has_spools(status): return True
+    ams, external = status.get('ams'), bool(status.get('vir_slot') or isinstance(status.get('vt_tray'), dict))
+    return external and ('ams' not in status or (isinstance(ams, dict) and str(ams.get('ams_exist_bits')) == '0'))
 
 def code_refused(why):
     """Is this refusal of a connection about the access code? why: the reason as the link gives it, paho 2's name for it

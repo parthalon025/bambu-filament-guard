@@ -2040,6 +2040,24 @@ def test_a_printer_without_an_ams_is_judged_on_its_external_spool(state, monkeyp
     entered(monkeypatch, dict(NO_AMS, ams={'ams': []}))                                      # the list, with no AMS in it: judged, as before
     assert fg.evaluate(BLUE, CFG, 'Benchy')['worst'] == 'OK'
 
+def test_ams_data_that_says_no_ams_exists_is_a_printer_without_one(state, monkeypatch, capsys):
+    """"ams" without its list was the report in pieces whatever else it said: a printer without an AMS that sends its AMS
+    data with no list in it would have been answered "did not report its spools" at every check, for ever. The AMS
+    data itself says whether a unit exists (ams_exist_bits, "0" for none, as text or as a number): with that, and an
+    external spool named, it is a printer without an AMS, judged on that spool. No amount entered for an AMS tray ends
+    on it. Bits that name a unit, no bits, or no external spool: the report in pieces, as before."""
+    for bits in ('0', 0):
+        status = dict(NO_AMS, ams={'ams_exist_bits': bits, 'tray_now': '254', 'version': 3})
+        kept = entered(monkeypatch, status); res = fg.evaluate(BLUE, CFG, 'Benchy')
+        assert fg.can_judge(status) and not fg.has_spools(status), bits
+        assert res['error'] is None and res['worst'] == 'OK' and [(t['label'], t['grams']) for t in res['rows'][0]['trays']] == [('Ext', 400.0)], bits
+        assert fg.main(['trays']) == 0 and 'Bambu Lab H2D (printer), IDLE\n  Ext   PLA ' in capsys.readouterr().out and kept() == {'A1': 640.0, 'Ext': 400.0}
+    assert fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}, 'vir_slot': [dict(NO_AMS['vt_tray'])]})
+    for ams in ({'ams_exist_bits': '1'}, {'ams_exist_bits': '7', 'tray_now': '255'}, {'ams_exist_bits': None}, {'ams_exist_bits': False}, {'ams_exist_bits': ''}, {'ams_exist_bits': [0]}):
+        status = dict(NO_AMS, ams=ams); kept = entered(monkeypatch, status)
+        assert not fg.can_judge(status) and fg.evaluate(BLUE, CFG, 'Benchy')['error'] == 'the Bambu Lab H2D did not report its spools' and kept() == {'A1': 640.0, 'Ext': 400.0}, ams
+    assert not fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}}) and not fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}, 'vt_tray': None, 'vir_slot': None})
+
 @pytest.mark.windows
 def test_the_self_test_counts_the_external_spool_of_a_printer_without_an_ams(state, monkeypatch):
     """The same rule as a check: no "ams" at all and an external spool is a printer the guard can read; "ams" without its
@@ -2050,6 +2068,8 @@ def test_the_self_test_counts_the_external_spool_of_a_printer_without_an_ams(sta
     assert (True, 'Bambu Lab H2D: 1 spool(s), 1 with a known amount') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
     kept = entered(monkeypatch, dict(NO_AMS, ams={'tray_now': '255'}))
     assert (None, 'Bambu Lab H2D: it did not report its spools') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
+    kept = entered(monkeypatch, dict(NO_AMS, ams={'ams_exist_bits': '0', 'tray_now': '254'}))     # AMS data that says there is none
+    assert (True, 'Bambu Lab H2D: 1 spool(s), 1 with a known amount') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
 
 @pytest.mark.windows
 def test_setup_says_at_once_that_it_installs_and_a_second_one_meanwhile_does_nothing(state, monkeypatch):
