@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- The full card has tabs: Check (today's table, with a "Use" column of the trays to pick), Before you print, Spools and Insights, each with a count or the colour of its worst level, and remembers the last one used. Buttons: "Apply recommended" (re-checks the plate, puts the recommended trays into an open "Send print job" or shows them, and notes that the advice was taken; it never presses Send), "Copy" (the answer, or the restock list on Insights) and "Check all plates".
+- An extension API for the card: `guard_ui.register_tab`, `guard_ui.register_button`, `filament_guard.register_action` and the module list `guard_ui.EXTENSIONS`, so that a module adds a tab and a button without editing `Card.show`. The card's own tabs and buttons use it.
+- A test that no hex colour stands in `guard_ui.py` outside `THEMES`; new tokens for the tabs and their marks.
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
