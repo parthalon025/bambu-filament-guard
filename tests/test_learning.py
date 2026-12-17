@@ -75,6 +75,22 @@ def test_a_whole_print_is_recorded_tray_by_tray(state):
     assert job['samples'] == [[n, 498 - 4 * (n - 1)] for n in range(1, 11)]                                      # the start of each layer
     assert job['sliced'] == {'from': 1, 'to': None, 'printed': pytest.approx(40.0), 'purge': 0.0} and job['layer0'] == pytest.approx(1.0)
 
+def test_a_job_is_recorded_from_its_slice_whatever_plate_the_printer_names(state):
+    """2026-12-14: the guard kept its slice as plate 3, a number Bambu Studio gives its temporary file, and the
+    printer named the job's file another plate. Nothing matched it, and learning kept only how low C3 fed: no record of
+    the print, and nothing in the log. The job is now matched by its project, layers and filaments, and recorded."""
+    fg.remember_slice('Pot', 3, {'layers': 10, 'filaments': [{'slot': 7, 'grams': 41.0}]}, kept({7: [1.0] + [4.0] * 10}))
+    pot_job = lambda state, layer, status, t: (dict(status, subtask_name='Pot_140mm', gcode_file='/data/Metadata/plate_1.gcode'), t)
+    run_job(gn.Recorder('SERIAL'), fault=pot_job)
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert job['job'] == 'Pot_140mm' and job['sound'] and job['whole'] and job['sliced']['printed'] == pytest.approx(40.0) and job['score']
+    assert 'matched to no slice' not in (state / 'guard.log').read_text()
+    gn.forget(); taller = lambda state, layer, status, t: (dict(pot_job(state, layer, status, t)[0], total_layer_num=12), t)
+    run_job(gn.Recorder('SERIAL'), fault=taller, task='32')                                   # a job of 12 layers: no slice fits it
+    assert 'jobs' not in gn.load()['SERIAL']['C3'] and (state / 'guard.log').read_text().count(
+        'job "Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Pot" fits it: plate 3, 10 layers, 41 g; '
+        'learning records only how low its trays fed') == 1
+
 def test_the_end_reading_is_the_one_a_minute_after_the_print_finished(state):
     """The end routine unloads the filament, and the AMS may correct its figure then: both readings are kept."""
     benchy(); rec, seen = gn.Recorder('SERIAL'), []
@@ -431,7 +447,12 @@ def test_a_low_spool_taken_out_is_not_a_run_dry(state):
     gn.forget(); rec, t = gn.Recorder('SERIAL'), 0.0
     for st, n, g in [('RUNNING', 5, 30.0), ('RUNNING', 6, 26.0), ('RUNNING', 7, None), ('PAUSE', 7, None)]:   # not sliced here, followed from its middle
         t += 3; rec.look(dict(h2d(st, n, g), subtask_name='Sent from the phone'), t)
-    assert gn.load() == {} and 'C3 emptied during "Sent from the phone", a print not sliced on this computer' in (state / 'guard.log').read_text()
+    log = (state / 'guard.log').read_text()
+    assert gn.load() == {} and 'C3 emptied during "Sent from the phone", a print matched to no slice with a per-layer profile' in log
+    assert 'job "Sent from the phone" (10 layers, 1 filament) is matched to no slice: no project of that name was sliced on this computer while the guard watched' in log
+    rec = gn.Recorder('SERIAL')                                         # no tray mapping reported: no record opens, at any look
+    for n in range(1, 5): rec.look(dict(h2d('RUNNING', n, 30.0, task='41'), subtask_name='Sent from the phone', mapping=None), 10.0 + n)
+    assert rec.job is None and (state / 'guard.log').read_text().count('job "Sent from the phone" (10 layers) is matched to no slice') == 1
 
 def test_forget_takes_one_tray_and_asks_which_printer_when_two_have_it(state):
     for serial, label in (('S1', 'C3'), ('S1', 'B2'), ('S2', 'C3')): gn.keep(serial, label, 'jobs', whole(500, 400), gn.KEEP_JOBS)
@@ -888,6 +909,60 @@ def test_a_weigh_in_is_asked_for_only_when_it_would_settle_the_answer(state):
     assert gn.weigh_offer('S', [other], MEASURED, now=1e6 + 3600) is None                       # once a day in all
     assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 2 * 86400) is None and gn.weigh_offer('S', [other], MEASURED, now=1e6 + 2 * 86400)['label'] == 'B1'   # once a week a tray
     assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 8 * 86400)['label'] == 'C3'
+
+def test_no_weigh_in_is_offered_that_cannot_settle_what_two_filaments_need_of_the_spool_together(state):
+    """Two slots of one blue share C3 and are judged on what they need together (share_spools). The offer went by each
+    row's own need and reserve: for two of 53 g, C3 reading 110 g and counted as 80 g since its weigh-in, a weigh-in
+    was offered, though the 106 g it would be counted with at best are less than the 107 g they need together."""
+    history = {'S': {'C3': weighed_history()}}; gn.save(history)
+    def rows(each):
+        c3 = [tray('C3', 110, colour='#0A2989', weight=1000.0)]; trays = fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, history, MEASURED))
+        fils = [dict(BLUE['filaments'][0], slot=slot, grams=each) for slot in (1, 2)]
+        out = [fg.assess(f, trays, MEASURED) for f in fils]; fg.share_spools(out, fils, trays, MEASURED, 1)
+        return out
+    two = rows(53.0)
+    assert [(r['status'], r['need'], r['together'], r['best'], r['measured']) for r in two] == [('SHORT', 54.0, 107.0, 80.0, True)] * 2
+    assert gn.weigh_offer('S', two, MEASURED, now=1e6) is None
+    two = rows(45.0)                                          # 91 g together and a reserve of 5 g: the spool's reading would do
+    assert [(r['status'], r['together'], r['reserve']) for r in two] == [('SHORT', 91.0, 5.0)] * 2 and gn.weigh_offer('S', two, MEASURED, now=1e6)['label'] == 'C3'
+
+def test_a_weigh_in_is_offered_only_where_leaving_the_earlier_one_out_counts_the_spool_higher(state, monkeypatch):
+    """A weigh-in is for a spool an earlier weigh-in counts lower than it reads. The offer asked only whether the spool,
+    counted without that weigh-in, would hold the row's need and reserve: a spool never weighed passed that as soon as
+    its row was not enough for another reason, and the useless offer used up the week's and the day's. One rule now:
+    the spool is counted higher with the earlier weigh-in left out, and then holds what the row was judged by."""
+    history, row = weighed_before(held_less=0); gn.save(history)                               # C3 never weighed: 110 g, counted as 105.8 g by what its tray reads at empty
+    assert (row['status'], row['measured'], row['need'], row['reserve']) == ('OK', True, 86.3, 5.0) and row['best'] == pytest.approx(105.8, abs=0.05)
+    assert gn.weigh_offer('S', [dict(row, status='TIGHT')], MEASURED, now=1e6) is None         # not enough for whatever other reason: nothing a scale can change
+    history, row = weighed_before(); gn.save(history)                                          # weighed before, and counted 30 g lower since
+    assert row['status'] == 'SHORT' and gn.weigh_offer('S', [row], MEASURED, now=1e6)['label'] == 'C3'
+    running(monkeypatch, blue_reads(110)); gn.save({'SERIAL': {'C3': weighed_history(held_less=0)}})
+    blue = lambda slot, grams: dict(BLUE['filaments'][0], slot=slot, grams=grams)
+    res = fg.evaluate(dict(BLUE, filaments=[blue(1, 50.0), blue(2, 58.0)]), MEASURED, 'Benchy')   # two filaments of one spool that was never weighed
+    assert [(r['status'], r['need'], r['together']) for r in res['rows']] == [('SHORT', 51.0, 109.0), ('SHORT', 59.0, 109.0)] and 'weigh' not in res
+
+def test_a_note_of_offered_weigh_ins_the_guard_did_not_write_costs_no_check(state, monkeypatch):
+    """'weigh_asked' in state.json in another shape than the guard writes (a hand edit, a damaged file): with the settings
+    as they come every check of that printer ended as "the report could not be worked out", with no rows, until the
+    file was repaired by hand. The note was read unchecked, before the test that skips the offer by default, and
+    outside the try that keeps what was learned from costing a check. Such a note now counts as none, and whatever
+    fails in the card's words on the reserve or in the offer leaves the answer standing, without them."""
+    shapes = ({'SERIAL': 5}, [1, 2], {'SERIAL': {'': 'yesterday'}}, {'SERIAL': {'': None}}, {'SERIAL': {'': 1e6, 'C3': [3]}}, 'x')
+    def answer(cfg, note=None):
+        fg.update_state(lambda st: st.pop('weigh_asked', None) if note is None else st.__setitem__('weigh_asked', note))
+        res = fg.evaluate(BLUE, cfg, 'Benchy')
+        return res['error'], [(r['status'], r['need'], r['best'], r['reserve']) for r in res['rows']], res['worst'], res['printer'] and res['printer']['reserve'], (res.get('weigh') or {}).get('label')
+    running(monkeypatch, blue_reads(110)); plain = answer(CFG)
+    assert plain[:3] == (None, [('TIGHT', 85.3, 110, 30.0)], 'TIGHT') and plain[4] is None
+    for note in shapes: assert answer(CFG, note) == plain, note
+    gn.save({'SERIAL': {'C3': weighed_history()}}); offered = answer(MEASURED)                # the measured reserve in use, and an earlier weigh-in of the spool: a weigh-in is offered
+    assert offered[1][0][0] == 'SHORT' and offered[3] and offered[4] == 'C3'
+    for note in shapes: assert answer(MEASURED, note) == offered, note                       # no time the guard can read: not yet asked
+    gn.asked('SERIAL', 'C3'); assert fg.load_state()['weigh_asked'] == {'SERIAL': {'C3': pytest.approx(time.time(), abs=60), '': pytest.approx(time.time(), abs=60)}}   # the offer shown: the note is begun again
+    assert answer(MEASURED, fg.load_state()['weigh_asked']) == offered[:4] + (None,)
+    said = []; monkeypatch.setattr(fg, 'log', said.append)
+    monkeypatch.setattr(gn, 'weigh_offer', lambda *a, **k: [][0])                             # whatever else fails there: the rows stand, without the offer and the words on the reserve
+    assert answer(MEASURED) == offered[:3] + (None, None) and len(said) == 1 and 'IndexError' in said[0]
 
 def test_a_weighed_spool_is_counted_with_no_more_than_it_held(state):
     spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}

@@ -4,7 +4,7 @@ For the release workflow, on a Windows runner with no Bambu Studio and no printe
 the Startup shortcut and starts the guard; the guard runs from this folder and says so in its log; the self-test ends
 in lines; the guard, stopped, starts again when its Startup shortcut is opened, as Windows opens it at logon; what
 Uninstall.cmd runs removes the shortcut and stops the guard. The tests reach none of it: they stand in
-for PowerShell, the named mutex, Tk and the icon. Prints what each step said, and the guard's log; fails on the first
+for the shortcut, the named mutex, Tk and the icon. Prints what each step said, and the guard's log; fails on the first
 thing that is not so."""
 import os, sys, time, subprocess
 
