@@ -78,10 +78,13 @@ def card_shown(monkeypatch, res, brief=0):
 def amount_window(monkeypatch, tray, weigh=False):
     """The window guard_ui opens for a tray's amount, on the stand-in for tkinter, starting from an empty spool of 200 g:
     (the scale's field, the empty spool's, the label of the result, the label of what is wrong, what Save does, the
-    buttons' texts, what the window told the guard)."""
+    buttons' texts, what the window told the guard). The guard here keeps a weigh-in as soon as it is told of it."""
     import guard_ui
     made, acts = tk_stand_in(monkeypatch), []
-    card = guard_ui.Card(None, act=lambda name, res, arg=None: acts.append((name, arg))); card.t = guard_ui.THEMES['dark']; card.empty_spool = 200
+    def told(name, res, arg=None):
+        acts.append((name, arg[:2] if name == 'weigh' else arg))
+        if name == 'weigh': arg[2]()
+    card = guard_ui.Card(None, act=told); card.t = guard_ui.THEMES['dark']; card.empty_spool = 200
     card.ask_amount(None, tray, weigh)
     scale, spool = [w.k['textvariable'] for w in made if type(w).__name__ == 'Entry']
     result, wrong = [w for w in made if type(w).__name__ == 'Label'][-2:]
@@ -480,6 +483,17 @@ def test_an_ignored_finding_comes_back_when_it_grows_on_another_plate_or_after_a
     assert not fg.load_state()['ignored'] and guard.card.shown[-1] == ('show', 0)
 
 @pytest.mark.windows
+def test_the_card_says_that_an_ignore_is_for_this_plate(state, monkeypatch):
+    """An ignore is kept per plate of a project, as the full card's footnote and the docs say: another plate of that
+    project still warns. The button said "Ignore for this project", and the one line of an ignored finding "Ignored
+    for this project": more than the guard does."""
+    first = blue_print(monkeypatch, 60, 55); ignored = dict(first, ignored=True)
+    assert card_shown(monkeypatch, first)[1] == ['Check again', 'Ignore for this plate']
+    assert card_shown(monkeypatch, ignored, brief=8)[:2] == (['Not enough filament for this print', 'Ignored for this plate'], ['Details'])
+    labels, buttons, _ = card_shown(monkeypatch, ignored)
+    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and buttons == ['Check again', 'Stop ignoring']
+
+@pytest.mark.windows
 def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_project(state, tmp_path, monkeypatch):
     """Every project that was never saved is titled "Unsaved project": one ignored at 5 g short muted every later one.
     Such a project is told by the session folder of its G-code; without one there is nothing to keep an ignore under."""
@@ -491,7 +505,7 @@ def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_proje
     loose = blue_print(monkeypatch, 60, 55, 'Unsaved project')                                             # no G-code the guard knows (check --popup)
     assert fg.ignore_key(loose) is None and card_for(loose) == 'full'
     guard = guard_with(); guard.act('ignore', loose); assert list(fg.load_state()['ignored']) == [str(monday)]   # nothing to keep it under
-    assert 'Ignore for this project' not in card_shown(monkeypatch, loose)[1] and 'Ignore for this project' in card_shown(monkeypatch, first)[1]
+    assert 'Ignore for this plate' not in card_shown(monkeypatch, loose)[1] and 'Ignore for this plate' in card_shown(monkeypatch, first)[1]
 
 @pytest.mark.windows
 def test_an_ignore_kept_by_an_earlier_version_counts_as_lapsed(state, monkeypatch):
@@ -944,13 +958,35 @@ def test_saving_an_amount_does_not_wait_on_the_empty_spools_weight(state, monkey
     assert "the empty spool's weight, 212 g, could not be kept in config.json (PermissionError): it is used until the guard stops" in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
+def test_a_config_that_is_not_written_over_costs_neither_an_amount_nor_a_weigh_in(state, monkeypatch):
+    """save_config refuses to write over a config.json it cannot read, with an OSError. The empty spool's weight is kept
+    after the amount, or the weigh-in, which is stored by then: the window closes as after any Save, the plate is
+    checked again, and one line of the log says that the weight is used until the guard stops."""
+    def refused(cfg, key=None): raise OSError('config.json cannot be read: it is not written over')
+    monkeypatch.setattr(fg, 'save_config', refused); running(monkeypatch, blue_reads(110))
+    res = fg.evaluate(BLUE, CFG, 'Benchy'); c3 = res['rows'][0]['trays'][0]; said = lambda: (state / 'guard.log').read_text().splitlines()
+    for weigh, tray, tare in ((False, EXT, 212.0), (True, c3, 225.0)):
+        guard, again = fg.Guard(dict(CFG), type('Root', (), {'quit': None})(), standing=False), []
+        monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title']))
+        w = amount_asked(monkeypatch, tray, weigh, act=guard.act, card=guard.card, res=res)
+        w.scale.set('340'); w.spool.set(f'{tare:g}'); w.save()
+        if weigh: guard.todo.get(timeout=5)()                                                # the printer was asked: kept
+        assert w.closed() and again == ['Benchy'] and [name for name, _ in w.acts] == ['weigh' if weigh else 'amount', 'spool']
+        assert guard.card.empty_spool == tare and guard.cfg['empty_spool_g'] == tare         # for this run
+        assert [line.split(' ', 2)[2] for line in said() if 'config.json' in line] == [f"the empty spool's weight, {tare:g} g, could not be kept in config.json (OSError): it is used until the guard stops"]
+        assert not [line for line in said() if ' error' in line]; (state / 'guard.log').unlink()
+    assert fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 128.0
+    kept = gn.load()['SERIAL']['C3']['weighs'][-1]; assert (kept['reading'], kept['weight']) == (110, 115.0)
+
+@pytest.mark.windows
 def test_an_amount_that_cannot_be_stored_leaves_the_window_open_and_says_so(state, monkeypatch):
     """The window was destroyed before the amount was stored: with the state file held elsewhere the weight typed was
     gone, with a line in the log for all notice."""
     held, stored = [fg.StateBusy('state.json could not be written: another program holds it')], []
     def act(name, res, arg):
         if name != 'spool' and held: raise held[0]
-        stored.append((name, arg))
+        stored.append((name, arg if name == 'spool' else arg[:2]))
+        if name == 'weigh': arg[2]()                                                         # kept, as the guard says once it has asked the printer
     for weigh, tray, kind in ((False, EXT, 'amount'), (True, dict(EXT, label='C3', grams=420.0, reading=420.0), 'weigh')):
         del stored[:]; held[:] = [fg.StateBusy('state.json could not be written: another program holds it')]
         w = amount_asked(monkeypatch, tray, weigh, act)
@@ -1593,12 +1629,12 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
     assert counted() == 280.0
     w = amount_asked(monkeypatch, row, res=res)
     assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
-    w.save(); assert w.acts == [] and w.closed() and counted() == 280.0                      # as it opened: closed, and nothing entered
+    w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0     # as it opened: closed, and nothing entered
     watch.look(dict(H2D_JOB, layer_num=120)); assert counted() == 280.0                      # nor is the running print taken off a second time
-    w = amount_asked(monkeypatch, row, res=res); w.spool.set('250'); w.save()               # one field changed: that is an amount
-    assert w.acts == [('amount', (row, 230.0)), ('spool', 250.0)] and w.closed()
+    w = amount_asked(monkeypatch, row, res=res); w.scale.set('500'); w.save()               # the scale's field changed: that is an amount
+    assert w.acts == [('amount', (row, 300.0)), ('spool', 200.0)] and w.closed()
     w = amount_asked(monkeypatch, row, res=res); w.scale.set('481'); w.scale.set('480'); w.save()
-    assert w.acts == [] and w.closed()                                                       # changed and put back is untouched too
+    assert w.acts == [('recheck', None)] and w.closed()                                      # changed and put back is untouched too
     fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('stale', True))      # out of date: no figure to start from, and nothing to save unseen
     w = amount_asked(monkeypatch, dict(row, grams=None, stale=1e6), res=res)
     assert (w.scale.get(), w.result['text']) == ('', '') and list(w.buttons) == ['Save', 'Forget this amount']
@@ -1607,6 +1643,69 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
         monkeypatch.setattr(fg, 'load_state', nothing)                                       # no entry, or a state file that cannot be read: empty, not the card's old figure
         assert amount_asked(monkeypatch, row, res=res).scale.get() == ''
     assert amount_asked(monkeypatch, row).scale.get() == ''                                  # nor without a printer to look it up for
+
+@pytest.mark.windows
+def test_the_window_of_an_amount_out_of_date_says_what_was_counted_last_and_why(state, monkeypatch):
+    """An entered amount goes out of date when the guard could not follow the printer: for one, whenever the printer was
+    switched off and on while the computer slept. The window then opened empty, and the figure the guard had counted
+    last was nowhere to be seen. One muted line says it, with what made it out of date. The fields stay as they
+    were, the scale's empty: the amount is what the user types, and the guard assumes nothing."""
+    import guard_ledger as gl, guard_ui
+    c3 = dict(EXT, label='C3'); res = {'printer': {'serial': 'SERIAL'}}; gl.enter('SERIAL', c3, 640.4); row = dict(c3, stale=time.time())
+    last = lambda w: [x.k['text'] for x in w.made if type(x).__name__ == 'Label' and x.k['text'].startswith('Last counted')]
+    assert last(amount_asked(monkeypatch, dict(c3, grams=640.4, entered=time.time()), res=res)) == []   # an amount that stands: the window starts from it and has no such line
+    gl.all_out_of_date('SERIAL', 'the printer was not followed for 540 minutes and has printed since')
+    w = amount_asked(monkeypatch, row, res=res); line = next(x for x in w.made if type(x).__name__ == 'Label' and x.k['text'].startswith('Last counted'))
+    assert line.k['text'] == ('Last counted: 640 g, out of date: the printer was not followed for 540 minutes and has printed since. '
+                              'If this is the same spool and nothing was printed from it since, it still holds that.')
+    assert (line.k['fg'], line.k['wraplength']) == (guard_ui.THEMES['dark']['muted'], 420)
+    assert (w.scale.get(), w.spool.get(), w.result['text'], w.wrong['text']) == ('', '200', '', '') and list(w.buttons) == ['Save', 'Forget this amount']
+    w.save(); assert not w.closed() and w.acts == [] and w.wrong['text'].startswith('The weight on the scale')   # nothing typed: nothing entered
+    w.scale.set('840'); w.save(); assert w.acts == [('amount', (row, 640.0)), ('spool', 200.0)] and w.closed()   # typed: an amount as any other
+    fg.update_state(lambda st: st['spools']['SERIAL']['C3'].pop('why'))                      # out of date and no reason kept with it
+    assert last(amount_asked(monkeypatch, row, res=res)) == ['Last counted: 640 g, out of date. If this is the same spool and nothing was printed from it since, it still holds that.']
+    assert last(amount_asked(monkeypatch, row)) == []                                        # no printer to look it up for: no line
+    for grams in (None, True, 'much', float('nan'), -5):                                     # nor for an entry that holds no amount
+        fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('grams', grams)); assert last(amount_asked(monkeypatch, row, res=res)) == []
+    for nothing in (lambda: {}, lambda: (_ for _ in ()).throw(fg.StateBusy('the state folder was held elsewhere for more than 10 s'))):
+        monkeypatch.setattr(fg, 'load_state', nothing); assert last(amount_asked(monkeypatch, row, res=res)) == []   # no entry, or a state file that cannot be read
+
+@pytest.mark.windows
+def test_an_empty_spools_weight_changed_beside_the_guards_own_figure_enters_no_amount(state, monkeypatch):
+    """The window opens with the guard's own figure in the scale's field: what it counts, 280 g, plus the empty spool's
+    weight of last time. With that weight alone changed, 200 to 250 g, Save entered 230 g as weighed: the count moved
+    by the difference, and nothing had been on a scale. While the scale's field is as it opened no amount is entered:
+    the result line says so before Save, the weight is kept for the next window, and the plate is checked again."""
+    import guard_ledger as gl
+    c3 = dict(EXT, label='C3'); res = {'printer': {'serial': 'SERIAL'}}; gl.enter('SERIAL', c3, 280); row = dict(c3, grams=280.0, entered=time.time())
+    counted = lambda: fg.load_state()['spools']['SERIAL']['C3']['grams']
+    w = amount_asked(monkeypatch, row, res=res); assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
+    w.spool.set('250'); assert w.result['text'] == '280 g of filament as counted: only the empty spool, 250 g, is kept'
+    w.save(); assert w.acts == [('spool', 250.0), ('recheck', None)] and w.closed() and counted() == 280.0
+    for nothing in ('', '0'):                                                                # the filament weighed alone, of a figure that was not weighed: nothing to keep
+        w = amount_asked(monkeypatch, row, res=res); w.spool.set(nothing); assert w.result['text'] == '280 g of filament as counted: no amount is entered'
+        w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0
+    w = amount_asked(monkeypatch, row, res=res); w.spool.set('heavy'); w.save()
+    assert not w.closed() and w.acts == [] and w.wrong['text'] == 'The empty spool: a number of grams between 0 and 5000.'
+    w.spool.set('250'); w.scale.set('500'); assert (w.wrong['text'], w.result['text']) == ('', '250 g of filament')
+    w.save(); assert w.acts == [('amount', (row, 250.0)), ('spool', 250.0)] and w.closed()   # the scale's field changed: that is an amount
+
+@pytest.mark.windows
+def test_an_amount_window_saved_as_it_opened_has_its_plate_checked_again(state, monkeypatch):
+    """Save with both fields as they opened closed the window and did nothing else. The window had shown what the guard
+    counts now, 280 g; the card it came from, made before a print, went on saying "400 g" and its result. Nothing is
+    entered still, and the guard is asked to check the plate again: the card then shows what is counted now."""
+    import guard_ledger as gl
+    running(monkeypatch, {'gcode_state': 'IDLE', 'ams': {'ams': []}, 'vt_tray': {'tray_type': 'PETG', 'tray_color': '101010FF', 'remain': -1}})
+    gl.enter('SERIAL', {'label': 'Ext', 'type': 'PETG', 'colour': '#101010'}, 400)
+    res = fg.evaluate(fg.parse_plate(gcode(weights='10', used='2', colours='#0A2989;#101010;#C12E1F')), CFG, 'Benchy')
+    assert fg.has_text(res['rows'][0]) == '400 g'
+    fg.update_state(lambda st: st['spools']['SERIAL']['Ext'].__setitem__('grams', 280.0))    # a print was counted since the card was made
+    guard = guard_with(); w = amount_asked(monkeypatch, res['rows'][0]['trays'][0], act=guard.act, res=res)
+    assert (w.scale.get(), w.result['text']) == ('480', '280 g of filament')
+    w.save(); assert w.closed() and w.acts == [('recheck', None)]
+    guard.todo.get(timeout=5)()
+    assert guard.card.shown == [('show', 0)] and fg.has_text(guard.card.res['rows'][0]) == '280 g' and fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 280.0
 
 def c3_reads(grams, tag='A' * 32, colour='0A2989', state='IDLE'):
     """The H2D with one blue PLA spool in C3, tagged, at this reading; another tag or colour is another spool."""
@@ -1645,6 +1744,84 @@ def test_a_weigh_in_is_kept_against_a_reading_asked_for_anew_or_not_at_all(state
     [w] = kept(); assert (w['reading'], w['weight'], w['spool']['id'], w['spool']['colour']) == (104, 86.0, 'A' * 32, '#0A2989')
 
 @pytest.mark.windows
+def test_the_weigh_in_window_stays_open_until_the_printer_was_asked_and_says_a_refusal_itself(state, monkeypatch):
+    """Save closed the window at once and the guard asked the printer afterwards. A weigh-in it then refused (the spool
+    still on the scale) was a card, "Check again, then weigh from the new card", with the weight typed gone, and the
+    new card did not offer the weigh-in: the offer comes once a week. The window stays open while the printer is
+    asked, Save says so and does nothing meanwhile; a refusal is its red line, with the weight still there, and is
+    no offer used up."""
+    now, on_the_scale = [blue_reads(110)], dict(blue_reads(110), ams={'ams': [{'id': '2', 'tray': [{'id': '2', 'state': 0}]}]})
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: now[0] if isinstance(now[0], dict) else (_ for _ in ()).throw(now[0]))
+    gn.save({'SERIAL': {'C3': weighed_before()}}); res = fg.evaluate(BLUE, MEASURED, 'Benchy'); c3 = res['weigh']
+    guard, again, cards = fg.Guard(dict(MEASURED), type('Root', (), {'quit': None})(), standing=False), [], []
+    monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title'])); monkeypatch.setattr(guard, 'say', lambda *a, **k: cards.append(a[0]))
+    offered = lambda: 'weigh' in fg.evaluate(BLUE, MEASURED, 'Benchy')
+    guard.act('asked', res, c3); assert not offered()                                        # as the card notes it once it is placed: not again for a week
+    w = amount_asked(monkeypatch, c3, True, act=guard.act, card=guard.card, res=res); save = next(x for x in w.made if type(x).__name__ == 'Button')
+    assert 'Before Save the spool must be back in its tray and read by the printer' in ' '.join(w.texts())
+    now[0] = on_the_scale; w.scale.set('342'); w.save()                                      # 92 g on a spool of 250 g, which is not back in C3
+    assert not w.closed() and (save.k['text'], save.k['state']) == ('Asking the printer…', 'disabled')
+    w.save(); save.keys['<Return>'](None); assert [name for name, _ in w.acts] == ['weigh']  # asked once, however often Save is pressed meanwhile
+    guard.todo.get(timeout=5)()
+    assert not w.closed() and (w.scale.get(), save.k['text'], save.k['state']) == ('342', 'Save', 'normal') and (cards, again) == ([], [])
+    assert w.wrong['text'] == 'C3 no longer holds the spool that card showed: weigh-in not saved. Put the spool back in its tray and, once the printer has read it, save again.'
+    now[0] = blue_reads(110); assert offered()                                               # refused: the offer was not used, and a new card makes it again
+    for status, why in ((dict(blue_reads(110), gcode_state='RUNNING'), "The Bambu Lab H2D is printing, and C3's reading is moving: weigh-in not saved. Weigh the spool from a new check when the print is over."),
+                        (blue_reads(118), 'C3 read 110 g on that card and reads 118 g now: weigh-in not saved. Check again, then weigh from the new card.'),
+                        (fg.PrinterError('printer did not report its status'), 'The printer could not be asked what C3 reads now (printer did not report its status): weigh-in not saved. Save again in a moment.')):
+        now[0] = status; w.save(); guard.todo.get(timeout=5)()
+        assert w.wrong['text'] == why and not w.closed() and (w.scale.get(), save.k['state']) == ('342', 'normal')
+    now[0] = blue_reads(110); w.save(); assert w.wrong['text'] == '' and not w.closed()
+    guard.todo.get(timeout=5)()                                                              # the spool is back: kept, the window closes, the plate is checked again
+    assert w.closed() and again == ['Benchy'] and [name for name, _ in w.acts] == ['weigh'] * 5 + ['spool'] and cards == []
+    kept = gn.load()['SERIAL']['C3']['weighs'][-1]; assert (kept['reading'], kept['weight']) == (110, 92.0)
+    assert not offered()                                                                     # weighed: not offered again for a week
+    fg.update_state(lambda st: st.pop('weigh_asked'))
+    w = amount_asked(monkeypatch, c3, True, act=guard.act, card=guard.card, res=res)        # a window closed while the printer is asked: the card says what the window cannot
+    now[0] = on_the_scale; w.scale.set('342'); w.save(); w.made[0].keys['<Escape>'](None); guard.todo.get(timeout=5)()
+    assert w.closed() and cards == ['Weigh-in not saved'] and 'C3: weigh-in not saved: C3 no longer holds the spool that card showed' in (state / 'guard.log').read_text()
+
+@pytest.mark.windows
+def test_a_weigh_in_refused_is_offered_again_by_the_check_that_follows_and_one_kept_is_not(state, monkeypatch):
+    """The card that offers "Weigh C3…" notes the offer as it shows: not again for a week for C3, nor for a day for any
+    tray. The window said "Put the spool on a scale"; Save with the spool there (or with the reading moved, or a job
+    started) was refused with "Check again, then weigh from the new card", and that card had no such button. A
+    refusal takes the note back, C3's and the day's, and no other tray's: the check that follows offers the weigh-in
+    again. A weigh-in that is kept brings no offer back. And the window says, before Save, that the spool must be
+    back in its tray and read by the printer."""
+    now, on_the_scale = [blue_reads(110)], dict(blue_reads(110), ams={'ams': [{'id': '2', 'tray': [{'id': '2', 'state': 0}]}]})
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: now[0])
+    gn.save({'SERIAL': {'C3': weighed_before()}}); gn.asked('SERIAL', 'A1', time.time() - 2 * gn.WEIGH_ANY)   # A1 was offered the day before yesterday
+    res = fg.evaluate(BLUE, MEASURED, 'Benchy'); guard = guard_with(MEASURED)
+    noted, kept = lambda: sorted(fg.load_state().get('weigh_asked', {}).get('SERIAL', {})), lambda: len(gn.load()['SERIAL']['C3']['weighs'])
+    def placed(res):                                                                         # the full card of an answer, which notes its offer once it is on the screen (guard_ui.Card.show)
+        if res.get('weigh'): guard.act('asked', res, res['weigh'])
+        return res.get('weigh', {}).get('label')
+    before = kept()
+    for moved in (on_the_scale, blue_reads(118), dict(blue_reads(110), gcode_state='RUNNING')):
+        assert placed(res) == 'C3' and noted() == ['', 'A1', 'C3'] and 'weigh' not in guard.again(res)   # offered once: a new check alone does not offer it again
+        now[0] = moved; guard.act('weigh', res, (res['weigh'], 92.0)); guard.todo.get(timeout=5)()
+        assert guard.card.shown[-1] == ('note', 'Weigh-in not saved') and guard.card.said[0].endswith(': weigh-in not saved. Check again, then weigh from the new card.')
+        assert noted() == ['A1'] and kept() == before
+        now[0] = blue_reads(110); guard.card.buttons['Check again'](); guard.todo.get(timeout=5)(); res = guard.card.res   # the spool is back in C3, and the user does what the card says
+        assert guard.card.shown[-1] == ('show', 0) and res['weigh']['label'] == 'C3'          # the new card offers the weigh-in again
+    assert placed(res) == 'C3'; guard.act('weigh', res, (res['weigh'], 92.0)); guard.todo.get(timeout=5)(); guard.todo.get(timeout=5)()   # kept, and the plate checked again by itself
+    assert kept() == before + 1 and guard.card.shown[-1] == ('show', 0) and 'weigh' not in guard.card.res and noted() == ['', 'A1', 'C3']
+    assert 'Before Save the spool must be back in its tray and read by the printer' in ' '.join(amount_asked(monkeypatch, res['rows'][0]['trays'][0], True).texts())
+
+def test_taking_back_a_weigh_ins_offer_leaves_a_note_it_cannot_read_as_it_is(state):
+    """The note of the offers is read from the state file, where a hand or a damaged file can leave it in any shape. A
+    number or a list in the place of the printers, or of a printer's trays, raised inside the refusal before the
+    window was told of it: its Save would have stayed at "Asking the printer…"."""
+    for note in (5, [1, 2], None, 'C3', {'SERIAL': 5}, {'SERIAL': ['C3', '']}, {'SERIAL': None}):
+        fg.update_state(lambda st: st.__setitem__('weigh_asked', note)); gn.unasked('SERIAL', 'C3')
+        assert fg.load_state()['weigh_asked'] == note
+    fg.update_state(lambda st: st.__setitem__('weigh_asked', {'SERIAL': {'C3': 1.0, 'A1': 2.0, '': 1.0}, 'OTHER': {'C3': 3.0}})); gn.unasked('SERIAL', 'C3')
+    assert fg.load_state()['weigh_asked'] == {'SERIAL': {'A1': 2.0}, 'OTHER': {'C3': 3.0}}   # the tray's note and the day's, of that printer
+    gn.unasked('SERIAL', 'C3'); gn.unasked('NONE', 'C3'); fg.update_state(lambda st: st.pop('weigh_asked')); gn.unasked('SERIAL', 'C3')   # nothing to take back
+    assert 'weigh_asked' not in fg.load_state()
+
+@pytest.mark.windows
 def test_the_amount_window_opens_on_the_screen_its_card_is_on(monkeypatch):
     """The window was held to x and y of 0 or more: with Bambu Studio on a screen left of the primary one, or above it,
     it opened at the edge of the primary screen, a screen away from the card that was clicked. It is held to the work
@@ -1663,6 +1840,32 @@ def test_the_amount_window_opens_on_the_screen_its_card_is_on(monkeypatch):
     assert placed((1800, 60), (0, 0, 1920, 1040)) == '+1620+0'                               # held inside that screen: its right edge, its top
     assert placed((1160, 440), (0, 0, 1920, 1040), scale=1.5) == '+1160+268'                 # the gap grows with the screen's scaling: 72 pixels at 150 %
     del asked[:]; assert placed((1160, 440), (0, 0, 1920, 1040), owner=None) == '+1160+292' and asked == [1]   # a card with no window of Bambu Studio's: by a window of its own
+
+@pytest.mark.windows
+def test_a_card_larger_than_bambu_studios_window_stays_on_its_screen(monkeypatch):
+    """In the corner the card was put by the window's bottom right edge and nothing else: one larger than a small window
+    stood with its header, its ✕ and its headline off the screen (1500 by 900 pixels in a window of 1366 by 728: at
+    '+-224+-228'). It is held to the work area of the screen that window is on, the card's top left corner first, as
+    the card beside a dialog is."""
+    import guard_ui, types
+    def placed(window, area, size=(300, 100), scale=1.0):
+        class User32:
+            IsIconic = staticmethod(lambda hwnd: 0)
+            def GetClientRect(self, hwnd, r): r._obj.right, r._obj.bottom = window[2] - window[0], window[3] - window[1]
+            def ClientToScreen(self, hwnd, p): p._obj.x += window[0]; p._obj.y += window[1]
+        monkeypatch.setattr(guard_ui, 'u32', User32()); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
+        monkeypatch.setattr(guard_ui, 'work_area', lambda hwnd: types.SimpleNamespace(left=area[0], top=area[1], right=area[2], bottom=area[3]))
+        tk_stand_in(monkeypatch); Toplevel = sys.modules['tkinter'].Toplevel
+        for name, value in (('winfo_reqwidth', size[0]), ('winfo_reqheight', size[1]), ('winfo_fpixels', 96.0 * scale)):
+            monkeypatch.setattr(Toplevel, name, lambda self, *a, value=value: value)
+        card = guard_ui.Card(None); card.win, card.owner = Toplevel(), 77; card.follow()
+        return card.win.k['geometry']
+    assert placed((0, 0, 1920, 1040), (0, 0, 1920, 1040)) == '+1530+884'                     # where it fits, as before: 90 and 56 pixels from the window's edges at 100 %
+    assert placed((0, 0, 1920, 1040), (0, 0, 1920, 1040), scale=1.5) == '+1485+856'          # and 135 and 84 at 150 %
+    assert placed((0, 0, 1366, 728), (0, 0, 1366, 728), size=(1500, 900)) == '+0+0'          # larger than the window and its screen: the header is what shows
+    assert placed((0, 0, 1366, 728), (0, 0, 1366, 728), size=(300, 900)) == '+976+0'         # too high alone
+    assert placed((-1920, 0, -554, 728), (-1920, 0, 0, 1040), size=(1500, 900)) == '+-1920+0'   # on a screen left of the primary one: held to that screen
+    assert placed((1500, 200, 2500, 900), (0, 0, 1920, 1040)) == '+1620+744'                 # a window with its corner past the screen's edge: the card is not out there with it
 
 @pytest.mark.windows
 def test_asking_for_a_screens_work_area_makes_no_new_type_each_time():
@@ -1703,6 +1906,17 @@ def test_the_one_line_cards_text_wraps_like_the_others(state, monkeypatch):
     res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
     text = next(w for w in card_widgets(monkeypatch, res, brief=8) if type(w).__name__ == 'Label' and 'against the spools' in w.k['text'])
     assert text.k['text'].endswith('which is printing a job the guard could not count') and text.k['wraplength'] == 520
+
+@pytest.mark.windows
+def test_the_line_under_a_full_cards_headline_wraps_like_its_footnote(state, monkeypatch):
+    """The line under the headline (the project's title, the plate, the printer's model, the time) had no wrap: the
+    title is as long as the file's name, and a long one made the card as wide as it, past a small window. It wraps
+    at the footnote's width."""
+    running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
+    title = ' '.join(['A bracket for the shelf in the hall, second try with the thicker walls and the holes moved 3 mm to the left'] * 2)
+    res = dict(fg.evaluate(fg.parse_plate(gcode()), CFG, title), plate_no=2)
+    under, footnote = [w for w in card_widgets(monkeypatch, res) if type(w).__name__ == 'Label' and (title in w.k['text'] or w.k['text'].startswith('Spools as the'))]
+    assert under.k['text'].startswith(title + ' · plate 2 · Bambu Lab H2D') and (under.k['wraplength'], footnote.k['wraplength']) == (620, 620)
 
 @pytest.mark.windows
 def test_the_footnote_says_whose_the_amounts_are_for_the_rows_shown(state, monkeypatch):
@@ -1750,6 +1964,17 @@ def test_one_amount_window_at_a_time_and_it_goes_with_its_card(state, monkeypatc
     again = amount_asked(monkeypatch, EXT, card=card); assert w.closed() and not again.closed() and again.made[0] is not w.made[0]
 
 @pytest.mark.windows
+def test_the_button_again_brings_back_an_amount_window_that_was_minimised(state, monkeypatch):
+    """The second click on "Amount in Ext…" lifted the window that is open and gave it the keyboard. One the user had
+    minimised stayed in the taskbar: lifting does not bring a minimised window back, and the button did nothing to
+    see. It is restored first."""
+    import guard_ui
+    card = guard_ui.Card(None); w = amount_asked(monkeypatch, EXT, card=card); window, made, did = w.made[0], len(w.made), []
+    for what in ('deiconify', 'lift', 'focus_force'): monkeypatch.setattr(type(window), what, lambda self, what=what: did.append(what), raising=False)
+    w.scale.set('640'); card.ask_amount(None, EXT)
+    assert did == ['deiconify', 'lift', 'focus_force'] and len(w.made) == made and w.scale.get() == '640' and not w.closed()
+
+@pytest.mark.windows
 def test_an_ampersand_in_a_projects_title_shows_as_one_in_the_icons_menu(state, monkeypatch):
     """A Windows menu takes "&" as "underline the next letter": "Black & White" showed as "Black _White"."""
     guard = guard_with(); menu = icon_menu(monkeypatch, guard); guard.deliver(answer(1, 'OK', 'Black & White'))
@@ -1767,7 +1992,7 @@ def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
     for theme in ('light', 'dark'):
         buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button']
-        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this project']
+        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this plate']
         assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
     assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
 

@@ -656,6 +656,15 @@ def asked(serial, label, now=None):
         s['weigh_asked'][serial].update({label: now, '': now})
     fg.update_state(note)
 
+def unasked(serial, label):
+    """Takes back that a weigh-in was offered for a tray (asked), the day's one offer with it: its weigh-in was refused,
+    and the next check may offer it again. A note the guard did not write (no dict where the printers, or a printer's
+    trays, should be) is left as it is: this runs inside the refusal, and what it raised kept the refusal from the window."""
+    def change(s):
+        noted = s.get('weigh_asked').get(serial) if isinstance(s.get('weigh_asked'), dict) else None
+        if isinstance(noted, dict): [noted.pop(key, None) for key in (label, '')]
+    fg.update_state(change)
+
 
 # ---------------------------------------------------------------- recording
 
