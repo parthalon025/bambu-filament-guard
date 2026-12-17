@@ -1753,6 +1753,18 @@ def test_a_weigh_in_refused_is_offered_again_by_the_check_that_follows_and_one_k
     assert kept() == before + 1 and guard.card.shown[-1] == ('show', 0) and 'weigh' not in guard.card.res and noted() == ['', 'A1', 'C3']
     assert 'Before Save the spool must be back in its tray and read by the printer' in ' '.join(amount_asked(monkeypatch, res['rows'][0]['trays'][0], True).texts())
 
+def test_taking_back_a_weigh_ins_offer_leaves_a_note_it_cannot_read_as_it_is(state):
+    """The note of the offers is read from the state file, where a hand or a damaged file can leave it in any shape. A
+    number or a list in the place of the printers, or of a printer's trays, raised inside the refusal before the
+    window was told of it: its Save would have stayed at "Asking the printer…"."""
+    for note in (5, [1, 2], None, 'C3', {'SERIAL': 5}, {'SERIAL': ['C3', '']}, {'SERIAL': None}):
+        fg.update_state(lambda st: st.__setitem__('weigh_asked', note)); gn.unasked('SERIAL', 'C3')
+        assert fg.load_state()['weigh_asked'] == note
+    fg.update_state(lambda st: st.__setitem__('weigh_asked', {'SERIAL': {'C3': 1.0, 'A1': 2.0, '': 1.0}, 'OTHER': {'C3': 3.0}})); gn.unasked('SERIAL', 'C3')
+    assert fg.load_state()['weigh_asked'] == {'SERIAL': {'A1': 2.0}, 'OTHER': {'C3': 3.0}}   # the tray's note and the day's, of that printer
+    gn.unasked('SERIAL', 'C3'); gn.unasked('NONE', 'C3'); fg.update_state(lambda st: st.pop('weigh_asked')); gn.unasked('SERIAL', 'C3')   # nothing to take back
+    assert 'weigh_asked' not in fg.load_state()
+
 @pytest.mark.windows
 def test_the_amount_window_opens_on_the_screen_its_card_is_on(monkeypatch):
     """The window was held to x and y of 0 or more: with Bambu Studio on a screen left of the primary one, or above it,
