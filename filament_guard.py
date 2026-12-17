@@ -540,35 +540,45 @@ def spool_id(t):
         if v and set(v) != {'0'}: return v
     return None
 
+def ams_label(aid):
+    """An AMS as Bambu Studio names it: A..D for the AMS units counted from 0, HT-A.. for the AMS HT (ids from 128)."""
+    return f'HT-{chr(65 + aid - 128)}' if aid >= 128 else chr(65 + aid)
+
 def trays_of(status):
-    """([{'label', 'type', 'fid', 'colour', 'name', 'grams', 'weight', 'nozzle', 'spool'}], two_nozzles) for every loaded
-    spool. weight is the full spool's filament in grams (tray_weight), None when the printer does not know it; spool the
-    spool's tag (spool_id).
+    """([{'label', 'type', 'fid', 'colour', 'name', 'grams', 'weight', 'nozzle', 'switch', 'spool'}], two_nozzles) for
+    every loaded spool. weight is the full spool's filament in grams (tray_weight), None when the printer does not know
+    it; spool the spool's tag (spool_id).
     label is the tray as Bambu Studio shows it (A1..D4, HT-A, Ext). nozzle is the one the tray's AMS feeds, where the
-    printer has two: the low half of the top byte of the AMS 'info' word, 1 = left, 0 = right (H2D, firmware 01.04);
-    the tray each nozzle has loaded confirms it. None = not known, and then the tray counts for either nozzle."""
+    printer has two, read as Bambu Studio reads it: bits 8-11 of the AMS 'info' word, 0 = right (the main extruder),
+    1 = left. 0xE there is an AMS behind the Filament Track Switch (H2D, H2C, X2D), which feeds either nozzle (bits
+    24-27 are then the switch inlet it is plugged into, not a nozzle): its trays have switch True and nozzle None. Where
+    the word does not say, the tray each nozzle has loaded tells, except behind the switch. None = either nozzle."""
     extruders = status.get('device', {}).get('extruder', {}).get('info', []) or []
     two = len(extruders) > 1
-    side = {}
+    side, switched = {}, set()
     for a in status.get('ams', {}).get('ams', []) or []:
-        try: side[int(a['id'])] = 'left' if (int(a.get('info', ''), 16) >> 24) & 0xF == 1 else 'right'
-        except (ValueError, KeyError): pass
+        try: aid, routed = int(a['id']), (int(a.get('info', ''), 16) >> 8) & 0xF
+        except (ValueError, KeyError, TypeError): continue
+        if routed == 0xE: switched.add(aid)
+        elif routed in (0, 1): side[aid] = 'right' if routed == 0 else 'left'
     for e in extruders:
         for key in ('snow', 'spre'):
             v = e.get(key)
-            if isinstance(v, int) and (v >> 8) < 0xFE and (v & 0xFF) < 0x10: side[v >> 8] = 'right' if e.get('id') == 0 else 'left'
+            if (isinstance(v, int) and (v >> 8) < 0xFE and (v & 0xFF) < 0x10 and (v >> 8) not in side and (v >> 8) not in switched):
+                side[v >> 8] = 'right' if e.get('id') == 0 else 'left'
     out = []
-    def add(label, t, nozzle):
+    def add(label, t, nozzle, switch=False):
         if not t.get('tray_type'): return
         try: weight = float(t.get('tray_weight')) or None
         except (TypeError, ValueError): weight = None
         out.append({'label': label, 'type': t['tray_type'], 'fid': t.get('tray_info_idx', ''), 'colour': '#' + (t.get('tray_color') or '808080')[:6].upper(),
-                    'name': t.get('tray_sub_brands', ''), 'grams': grams_left(t), 'weight': weight, 'nozzle': nozzle if two else None, 'spool': spool_id(t)})
+                    'name': t.get('tray_sub_brands', ''), 'grams': grams_left(t), 'weight': weight, 'nozzle': nozzle if two else None,
+                    'switch': switch and two, 'spool': spool_id(t)})
     for a in status.get('ams', {}).get('ams', []) or []:
         aid = int(a.get('id', 0))
         for t in a.get('tray', []) or []:
-            label = f'HT-{chr(65 + aid - 128)}' if aid >= 128 else f"{chr(65 + aid)}{int(t.get('id', 0)) + 1}"
-            add(label, t, side.get(aid))
+            label = ams_label(aid) if aid >= 128 else f"{ams_label(aid)}{int(t.get('id', 0)) + 1}"
+            add(label, t, side.get(aid), aid in switched)
     external = status.get('vir_slot') or ([status['vt_tray']] if isinstance(status.get('vt_tray'), dict) else [])
     for i, t in enumerate(external): add('Ext' if i == 0 else f'Ext{i + 1}', t, None)
     return out, two
@@ -805,7 +815,8 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
         return res
     res['printer'] = {'model': printer['model'], 'serial': printer['serial'], 'state': status.get('gcode_state', '?'), 'job': status.get('subtask_name', ''),
                       'percent': status.get('mc_percent'), 'layer': status.get('layer_num'), 'layers': status.get('total_layer_num'), 'counted': counted,
-                      'beyond': {t['label']: t['beyond'] for t in trays if round(t.get('beyond') or 0)}, 'reserve': reserve}
+                      'beyond': {t['label']: t['beyond'] for t in trays if round(t.get('beyond') or 0)}, 'reserve': reserve,
+                      'switch': sorted({t['label'].rstrip('0123456789') for t in trays if t.get('switch')})}
     res['rows'] = rows
     res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='OK')
     return res
@@ -839,6 +850,14 @@ def beyond_text(p):
     """The running print's own shortfall, in words: what it needs beyond every loaded spool of a tray's filament."""
     return ''.join(f"; it needs {g:.0f} g more of {label}'s filament than the loaded spools hold" for label, g in (p.get('beyond') or {}).items())
 
+def switch_text(res):
+    """The Filament Track Switch in words, for a plate printed with two nozzles on a printer that has one: which AMS
+    units feed either nozzle through it, so that a spool on the other side counts. '' otherwise."""
+    units = (res.get('printer') or {}).get('switch') or []
+    if not units or not any(r.get('nozzle') for r in res.get('rows', [])): return ''
+    names = ', '.join(units[:-1]) + ' and ' + units[-1] if len(units) > 1 else units[0]
+    return f"the Filament Track Switch feeds either nozzle from AMS {names}, so {'its' if len(units) == 1 else 'their'} spools count for both"
+
 def report_text(res):
     lines = [headline(res) + (f": {res['title']}" if res['title'] else '') + (f" x {res['times']}" if res['times'] != 1 else '')]
     if res['error']: return lines[0] + '\n  ' + res['error']
@@ -847,7 +866,8 @@ def report_text(res):
         busy = f"{job_text(p)}: " + ('the running print is counted: what it still needs is taken off its spools' if p.get('counted') else
                                                     "its spools are still being used, and the guard could not count that print: the amounts are the spools' amounts now")
         busy += beyond_text(p)
-    lines.append(f"  {p['model']}, {p['state']}" + busy + (f"; {p['reserve']}" if p.get('reserve') else ''))
+    switch = switch_text(res)
+    lines.append(f"  {p['model']}, {p['state']}" + busy + (f"; {p['reserve']}" if p.get('reserve') else '') + (f"; {switch}" if switch else ''))
     for r in res['rows']:
         lines.append(f"  {r['slot']:>2} {r['type']:<8} {r['colour']} {r['name'][:22]:<22} needs {r['need']:7.1f} g   {tray_text(r):<10} has {has_text(r):<22} {STATUS_WORD[r['status']]}"
                      + (f"  ({r['note']})" if r['note'] else ''))
@@ -1417,7 +1437,8 @@ def main(argv=None):
             print(f"{p['model']} ({ip}), {status.get('gcode_state')}")
             for t in trays:
                 amount = 'entered amount out of date' if t.get('stale') else 'amount unknown' if t['grams'] is None else f"{t['grams']:.0f} g" + (' (entered by hand)' if t.get('entered') else '')
-                print(f"  {t['label']:<5} {t['type']:<8} {t['name'][:18]:<18} {t['colour']}  {amount}" + (f"  {t['nozzle']} nozzle" if two and t['nozzle'] else ''))
+                where = 'either nozzle (track switch)' if t.get('switch') else f"{t['nozzle']} nozzle" if t['nozzle'] else ''
+                print(f"  {t['label']:<5} {t['type']:<8} {t['name'][:18]:<18} {t['colour']}  {amount}" + (f"  {where}" if two and where else ''))
         return 0
     if a.cmd == 'check':
         if a.file:
