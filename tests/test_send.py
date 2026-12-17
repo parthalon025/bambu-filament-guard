@@ -293,12 +293,22 @@ def test_the_desktop_finds_reads_and_presses_a_window_and_no_other():
         desk = gs.Desktop()
         found = [w for w in desk.children(top) if w.hwnd == child]
         assert found and found[0].parent == top and abs(found[0].w / found[0].h - 1.5) < 0.05
-        assert fg.colour_distance(gs.average(desk.pixels(child, (10, 10, 20, 20))), RED) <= gs.SAME
+        # The screen shows a new window a few frames after it is made (black until then, under load): read until it is red, for up to 5 s
+        seen, until = None, time.monotonic() + 5
+        while time.monotonic() < until:
+            seen = gs.average(desk.pixels(child, (10, 10, 20, 20)))
+            if fg.colour_distance(seen, RED) <= gs.SAME: break
+            pump()
+        assert fg.colour_distance(seen, RED) <= gs.SAME, seen
         assert desk.popups(os.getpid(), top) == [owned] and desk.popups(os.getpid() + 1, top) == []
         assert desk.visible(child) and desk.click(child) and desk.dismiss(owned)
         pump()
-        assert [(h, msg) for h, msg, _ in got] == [(child, 0x0201), (child, 0x0202), (owned, 0x0006)]
-        assert got[0][2] == 1 and got[2][2] == 0                            # MK_LBUTTON on the press; WA_INACTIVE
+        # Activations of the windows by other programs (a window opening on the desktop) are not the guard's: only the
+        # messages it sends are counted. The mouse's go to the child alone, and the one WM_ACTIVATE the test windows get
+        # from the guard is the owned popup's.
+        mouse = [(h, msg, wp) for h, msg, wp in got if msg in (0x0201, 0x0202)]
+        assert mouse == [(child, 0x0201, 1), (child, 0x0202, 0)]            # MK_LBUTTON on the press
+        assert (owned, 0x0006, 0) in got                                    # WA_INACTIVE
     finally:
         for h in (owned, child, top): u.DestroyWindow(h)
         for name in names: u.UnregisterClassW(name, inst)
