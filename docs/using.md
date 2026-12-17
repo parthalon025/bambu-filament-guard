@@ -37,13 +37,29 @@ For a new slice the line does not cover a full card that is still open; asked fo
 
 When the guard starts, the first time Bambu Studio runs it shows one line, "Bambu Filament Guard 1.5.0 is watching for sliced plates", which goes away by itself; after `Install.cmd` the install card says it instead. A one-line card that comes while Bambu Studio is minimised waits for its window, and its seconds count from when it shows. With "One line when there is enough" turned off, quiet was asked for: a new slice shows no "Checking…" line, and the guard no start line.
 
+The full card has four tabs. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
+
+| Tab | Shows |
+|---|---|
+| Check | The table above, with a "Use" column: the trays to pick in "Send print job", in order, and why. |
+| Before you print | The pre-flight findings, worst first (danger, warning, information), each with its wiki link where there is one. The mark is the worst level. |
+| Spools | Every tray: amount, humidity (and how to dry it), nozzle (or "either (track switch)"), the printer's backup group, days left. |
+| Insights | The plate's purge share and the pairs behind it, the restock list, printer facts, and the nozzle swaps through a track switch. |
+
 | Button | Does |
 |---|---|
+| Apply recommended | Shown when there is a recommended plan. It checks the plate again, and takes the advice: with "Send print job" open it puts the recommended trays into that dialog and says what went in and what did not; otherwise it shows the trays to pick. It never presses Send, sends the printer nothing, and notes in the state file that the advice was taken. |
+| Copy | The plain-text answer on the clipboard; on the Insights tab, the restock list. |
+| Check all plates | Checks the plates of the project together (where this version has that). |
 | Check again | Asks the printer again, for the same slice: after swapping a spool, no re-slice is needed. |
 | Ignore for this plate | This finding, on this plate of the project, shows as one line from now on, and not beside "Send print job". It ends, and the full card shows again, when a filament's result changes or the plate uses other filaments; when a filament falls more than 5 g further short than it was when you ignored it, whether of the spools AMS auto refill goes on between or of all its spools (filaments that share a spool are measured by what they need together); after 7 days; and with "Stop ignoring" on the full card (Details). Another plate of the project is not covered. The guard tells a plate by the number Bambu Studio gives its sliced file, which another plate of the project can have after Bambu Studio is started again: so the ignore also ends when the plate's layer count is another, or a filament's sliced amount is more than 5 g from what it was. A plate you change that much and slice again is asked about once more. A project that was never saved has no name of its own: there the ignore holds for the folder Bambu Studio keeps that project's slices in, and reaches no other unsaved project. |
 | Amount in A3… | For a spool the printer cannot measure: enter the grams left. See [Spools without a reading](manual-amounts.md). |
 | Weigh C3… | Offered when weighing that spool would settle the answer: enter the grams on it. See [Learning, weigh-ins](learning.md#weigh-ins). |
 | Details | On the one-line card: the full table. |
+
+### Adding a tab or a button
+
+A module adds its own tab and button without touching the card: `guard_ui.register_tab(key, label, build, badge, order)`, `guard_ui.register_button(key, label, action_name, show_when, tab)` and `filament_guard.register_action(name, fn)`, and its name in `guard_ui.EXTENSIONS`, which are imported once at the first full card. The card's own tabs and buttons are registered the same way. The signatures are in the docstring at the top of [`guard_ui.py`](../guard_ui.py).
 
 ## Apply recommended, in "Send print job"
 

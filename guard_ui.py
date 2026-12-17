@@ -3,18 +3,51 @@
 The card is a window of the guard that Bambu Studio's window owns: it is above that window and above nothing else,
 moves, minimises and closes with it, follows its dark or light mode, and never takes the keyboard. After a slice it
 sits in the bottom right corner of the preview, under the slicing result; when "Send print job" opens with a warning
-standing, it sits beside that dialog."""
+standing, it sits beside that dialog.
+
+The full card has tabs (Check, Before you print, Spools, Insights) and a row of buttons. Both are made from registries,
+and the four tabs and the buttons of the guard are registered through the same calls as anything added to it, so that
+another module adds a tab or a button without touching Card.show:
+
+    register_tab(key, label, build, badge=None, order=50)
+        build(parent, res, card): fills the frame `parent` with widgets (card._label(parent, text, colour, size, bold, wrap,
+        **grid) and card._button make them in the card's look; colours come from card.t, spacing from SPACE). It says
+        "nothing to report" itself when its data is absent. An error in it is logged and the tab shows a line saying so.
+        badge(res) -> (text, tone) or None: the small mark on the tab, a count or a symbol, in the tone's colour
+        ('ok', 'warn', 'danger' or 'muted'). order: tabs are left to right by it (Check 10, Before you print 20, Spools 30,
+        Insights 40). The same key again replaces the tab.
+    register_button(key, label, action_name, show_when=None, tab=None)
+        A button in the card's row. show_when(res) -> bool (always, when None); tab: only on the tab with this key (every
+        tab, when None). It calls Guard.act(action_name, res, key of the tab showing). Buttons stand in the order they
+        were registered, before "Check again".
+    filament_guard.register_action(name, fn)
+        fn(guard, res, arg) is what Guard.act does for that name (the guard's own names cannot be replaced).
+    EXTENSIONS
+        A list of module names, imported once, at the first full card; one that cannot be imported is logged and skipped. A
+        module registers its tabs, buttons and actions when it is imported.
+
+Every colour and every spacing of the card comes from THEMES and SPACE below (tests/test_card_tabs.py checks that no other
+hex colour stands in this file)."""
 import os, time, ctypes, ctypes.wintypes as wt
 import filament_guard as fg
 
 # Colour tokens: every colour of the card and the icon is named here once, for Bambu Studio's dark and light mode, and used by name.
 THEMES = {
-    'dark': {'surface': '#1E1E22', 'raised': '#2D2D31', 'text': '#EFEFF0', 'muted': '#A8A8AD', 'border': '#4C4C55', 'ok': '#00AE42', 'warn': '#F5A623', 'danger': '#F2545B'},
-    'light': {'surface': '#FFFFFF', 'raised': '#F3F3F5', 'text': '#262E30', 'muted': '#6B6B70', 'border': '#CECECE', 'ok': '#00893A', 'warn': '#B45309', 'danger': '#C62828'},
+    'dark': {'surface': '#1E1E22', 'raised': '#2D2D31', 'text': '#EFEFF0', 'muted': '#A8A8AD', 'border': '#4C4C55', 'ok': '#00AE42', 'warn': '#F5A623', 'danger': '#F2545B',
+             'tab_on': '#2D2D31', 'tab_off': '#1E1E22', 'tab_rule': '#00AE42', 'badge_text': '#1E1E22', 'link': '#5AA9FF'},
+    'light': {'surface': '#FFFFFF', 'raised': '#F3F3F5', 'text': '#262E30', 'muted': '#6B6B70', 'border': '#CECECE', 'ok': '#00893A', 'warn': '#B45309', 'danger': '#C62828',
+              'tab_on': '#F3F3F5', 'tab_off': '#FFFFFF', 'tab_rule': '#00893A', 'badge_text': '#FFFFFF', 'link': '#0B5CAD'},
 }
 STATUS_LOOK = {'OK': ('Enough', 'ok'), 'TIGHT': ('Tight', 'warn'), 'SPLIT': ('Needs two spools', 'warn'), 'UNKNOWN': ('Unknown', 'muted'),
                'SHORT': ('Not enough', 'danger'), 'MISSING': ('Not loaded', 'danger'), 'COLOUR': ('Colour not loaded', 'danger')}
 SPACE = 6                               # the spacing unit of the card, in pixels at 100 % scaling
+RULE = SPACE // 3                       # the thickness of the rule under the tab that shows
+FONT = {'small': 9, 'body': 10, 'title': 12}   # sizes of the card's text, in points
+WRAP = 620                              # where the card's long lines wrap, in pixels at 100 %
+PER_ROW = 5                             # buttons in a row of the card's bar before it starts another
+RESTOCK_SOON = 7                        # days left of a spool from which the Insights tab calls its restock a warning
+TONES = {'danger': 'danger', 'warn': 'warn', 'info': 'muted', 'ok': 'ok', 'muted': 'muted'}     # a level of a finding as a tone
+LEVELS = ('danger', 'warn', 'info')     # the levels of a finding, worst first
 CARD_RIGHT, CARD_BOTTOM = 90, 56        # the card's distance from the right and bottom edge of Bambu Studio's window (pixels at 100 %):
                                         # in line with the "Slicing Result" panel above it, clear of the two layer sliders
 u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
@@ -148,6 +181,49 @@ def work_area(hwnd):
     u32.GetMonitorInfoW(u32.MonitorFromWindow(wt.HWND(hwnd), 2), ctypes.byref(mi))       # MONITOR_DEFAULTTONEAREST
     return mi.rcWork
 
+# ---------------------------------------------------------------- tabs and buttons: what the card is made from (see the top of this file)
+
+TABS, BUTTONS, EXTENSIONS, _loaded = {}, {}, [], set()
+
+def register_tab(key, label, build, badge=None, order=50):
+    """A tab of the full card: build(parent, res, card) fills its frame, badge(res) -> (text, tone) or None marks it."""
+    TABS[key] = {'label': label, 'build': build, 'badge': badge, 'order': order}
+
+def register_button(key, label, action_name, show_when=None, tab=None):
+    """A button of the card's row: pressed, it calls Guard.act(action_name, res, key of the tab showing)."""
+    BUTTONS[key] = {'label': label, 'action': action_name, 'show_when': show_when, 'tab': tab}
+
+def load_extensions():
+    """Imports the modules of EXTENSIONS that were not yet, once each: a module that cannot be imported is logged, and the card goes on without it."""
+    import importlib
+    for name in list(EXTENSIONS):
+        if name in _loaded: continue
+        _loaded.add(name)
+        try: importlib.import_module(name)
+        except Exception as e: fg.log(f'the card extension {name} could not be loaded ({e.__class__.__name__}: {e})')
+
+def tabs_of():
+    return sorted(TABS.items(), key=lambda kv: kv[1]['order'])
+
+def wanted(button, res):
+    """Whether a registered button shows for this answer; one whose test fails does not, and the card goes on."""
+    try: return button['show_when'] is None or bool(button['show_when'](res))
+    except Exception as e: fg.log(f"a card button's test failed ({e.__class__.__name__}: {e})"); return False
+
+def badge_of(tab, res):
+    """(text, tone) of a tab's mark, or None: a badge that fails is no badge."""
+    try: mark = tab['badge'](res) if tab['badge'] else None
+    except Exception as e: fg.log(f"a tab's badge failed ({e.__class__.__name__}: {e})"); return None
+    return (str(mark[0]), TONES.get(mark[1], 'muted')) if mark and mark[0] not in (None, '') else None
+
+def more_text(res):
+    """The footnote's words on plates not checked at "Send print job", and on an answer made earlier."""
+    n = res.get('unchecked') or 0                                        # at "Send print job", of a project with more plates than are checked there
+    more = (f" {n} older plate{'s' if n != 1 else ''} of the project {'were' if n != 1 else 'was'} not checked: "
+            f'at "Send print job" only the {fg.SEND_MOST} sliced last are.' if n else '')
+    if when_text(res): more += ' "Check again" asks the printer now.'
+    return more
+
 
 # ---------------------------------------------------------------- the card
 
@@ -165,6 +241,8 @@ class Card:
         self.asking, self.asked = None, None                                 # the amount window that is open, if one is, and what it asks (tray, weigh): one at a time, and it goes with its card
         self.one_line = False                                                # the card open is one line, which a new line may replace
         self.closes_after = 0                                                # seconds the open card stays once it is on screen; 0 = until closed
+        self.tab, self.res = 'check', None                                   # the tab last used (kept for the session), and the answer the full card shows
+        self.strip = self.body = self.bar = self.told = None                 # the parts of the full card that change with its tab
 
     def is_open(self):
         return bool(self.win and self.win.winfo_exists())
@@ -207,6 +285,7 @@ class Card:
         import tkinter as tk
         self._unask()
         if self.is_open(): self.win.destroy()
+        self.res, self.strip, self.body, self.bar, self.told = None, None, None, None, None
         t = self.t = theme()
         self.beside = beside if visible(beside) else None
         self.owner, self.spot, self.held, self.closes_after = self.beside or studio_window(pid), None, False, 0
@@ -276,12 +355,9 @@ class Card:
         import tkinter as tk
         w, t = self._open(res.get('pid'), beside, hold), self.t
         self.one_line = bool(brief)
+        self.res, self.strip, self.body, self.bar, self.told = res, None, None, None, None
         self._label(w, fg.headline(res), tone_of(res), 12, True, row=1, column=0)
-        n = res.get('unchecked') or 0                                        # at "Send print job", of a project with more plates than are checked there
-        more = (f" {n} older plate{'s' if n != 1 else ''} of the project {'were' if n != 1 else 'was'} not checked: "
-                f'at "Send print job" only the {fg.SEND_MOST} sliced last are.' if n else '')
-        then = when_text(res)
-        if then: more += ' "Check again" asks the printer now.'
+        then, more = when_text(res), more_text(res)
         if brief:
             line = tk.Frame(w, bg=t['surface']); line.grid(row=2, column=0, sticky='ew'); line.columnconfigure(0, weight=1)
             p = res['printer']
@@ -300,55 +376,96 @@ class Card:
             sub = ' · '.join(x for x in (res['title'] + (f" × {res['times']}" if res['times'] != 1 else ''), f"plate {res['plate_no']}" if res.get('plate_no') else '',
                                          res['model'], f"prints in {res['time']}" if res['time'] and res['times'] == 1 else '') if x)
             self._label(w, sub, 'muted', 9, wrap=620, row=2, column=0, pady=(0, 2 * SPACE))      # the title is as long as its file's name: unwrapped, it made the card that wide
-            table = tk.Frame(w, bg=t['surface']); table.grid(row=3, column=0, sticky='w')
-            for col, head_text in enumerate(('', 'Filament', 'Needs', 'Spool', 'Has', 'Result')):
-                self._label(table, head_text, 'muted', 9, row=0, column=col, padx=(0, 3 * SPACE), pady=(0, SPACE))
-            for i, r in enumerate(res['rows'], start=1):
-                tk.Frame(table, bg=swatch(r['colour'], t), width=18, height=18, highlightthickness=1, highlightbackground=t['border']).grid(row=2 * i, column=0, padx=(0, 2 * SPACE), pady=SPACE // 2)
-                name = f"{r['slot']}  {r['name'] or r['type']}" + (f"  ({r['nozzle']} nozzle)" if r['nozzle'] else '')
-                word, colour = STATUS_LOOK[r['status']]
-                for col, (text, c, bold) in enumerate(((name, 'text', False), (fg.need_text(r), 'text', False), (fg.tray_text(r), 'text', False),
-                                                       (fg.has_text(r), 'text', False), (word, colour, True)), start=1):
-                    self._label(table, text, c, 10, bold, row=2 * i, column=col, padx=(0, 3 * SPACE))
-                if r['note']: self._label(table, r['note'][:1].upper() + r['note'][1:], 'muted', 9, wrap=600, row=2 * i + 1, column=1, columnspan=5, pady=(0, SPACE // 2))
-            p, job = res['printer'], fg.job_text(res['printer'])
-            told, runs, needs, hold = (f'reported them {then}', 'then', 'needed', 'held') if then else ('reports them', 'now', 'needs', 'hold')
-            if p['state'] in fg.BUSY and p.get('counted'):
-                spools = f"Spools as the {p.get('name') or p['model']} {told}, less what the print running there{' then' if then else ''}{job} still {needs}{fg.known_text(p)}{amounts_text(res)}."
-            else:
-                spools = f"Spools as the {p.get('name') or p['model']} {told}{'' if then else ' now'}{amounts_text(res)}." + (
-                    f" It {'was' if then else 'is'} printing {runs}{job}: that job {'was' if then else 'is'} still drawing from these spools, and the guard could not count what it still {needs}."
-                    if p['state'] in fg.BUSY else '')
-            spools += ''.join(f" The print running {runs} {needs} {g:.0f} g more of {label}'s filament than the loaded spools {hold}." for label, g in (p.get('beyond') or {}).items())
-            for key in ('reserve', 'unlearned'):
-                if p.get(key): spools += f" {p[key][:1].upper()}{p[key][1:]}."
-            switch = fg.switch_text(res)
-            if switch: spools += f" {switch[:1].upper()}{switch[1:]}."
-            if res.get('weigh'):
-                spools += f" Weighing the spool in {res['weigh']['label']} would settle it: the guard then counts that spool by what it held."
-            ignored = (f' Ignored for this plate of the project: it shows as one line for {fg.IGNORE_DAYS} days from then, unless a result changes or a filament '
-                       f'falls more than {fg.IGNORE_GROWTH:g} g further short.') if res.get('ignored') else ''
-            self._label(w, spools + ignored + more, 'muted', 9, wrap=620, row=4, column=0, pady=(2 * SPACE, 0))
-        bar = tk.Frame(w, bg=t['surface']); bar.grid(row=5, column=0, sticky='w', pady=(2 * SPACE, 0))
-        again = self._button(bar, 'Check again', None, row=0, column=0, padx=(0, SPACE))
+            load_extensions()
+            self._tabs()
+        self._buttons()
+        self._place()
+        # Offered: not again for a week (this tray) or a day (any). Noted only once the card is placed: the card is made
+        # unseen, and a note that failed before this (the state file held elsewhere) left a warning that never showed.
+        if not res['error'] and res.get('weigh'): self.act('asked', res, res['weigh'])
+
+    # -- the tabs, the buttons and what the card says under them
+    def _fresh(self, name, row, **grid):
+        """A new frame in the card's row, in the place of the one before."""
+        import tkinter as tk
+        old = getattr(self, name)
+        if old is not None: old.destroy()
+        frame = tk.Frame(self.win, bg=self.t['surface']); frame.grid(row=row, column=0, sticky='w', **grid)
+        setattr(self, name, frame); return frame
+
+    def _tabs(self):
+        """The tab strip, and under it the body of the tab that shows: the remembered one, or the first when it is gone."""
+        import tkinter as tk
+        t, res = self.t, self.res
+        tabs = tabs_of()
+        if self.tab not in TABS: self.tab = tabs[0][0] if tabs else None
+        strip = self._fresh('strip', 3)
+        for i, (key, tab) in enumerate(tabs):
+            on = key == self.tab
+            cell = tk.Frame(strip, bg=t['surface']); cell.grid(row=0, column=i, padx=(0, SPACE))
+            inner = tk.Frame(cell, bg=t['tab_on'] if on else t['tab_off']); inner.grid(row=0, column=0)
+            tk.Button(inner, text=tab['label'], command=lambda key=key: self.select(key), bg=inner['bg'], fg=t['text'] if on else t['muted'], activebackground=t['tab_on'],
+                      activeforeground=t['text'], relief='flat', bd=0, font=('Segoe UI', FONT['small'], 'bold' if on else 'normal'), padx=2 * SPACE, pady=SPACE // 2,
+                      takefocus=0, highlightthickness=0).grid(row=0, column=0)
+            mark = badge_of(tab, res)
+            if mark: tk.Label(inner, text=mark[0], bg=t[mark[1]], fg=t['badge_text'], font=('Segoe UI', FONT['small'], 'bold'), padx=SPACE // 2).grid(row=0, column=1, padx=(0, SPACE))
+            tk.Frame(cell, bg=t['tab_rule'] if on else t['surface'], height=RULE).grid(row=1, column=0, sticky='ew')
+        body = self._fresh('body', 4, pady=(SPACE, 0))
+        try: TABS[self.tab]['build'](body, res, self)
+        except Exception as e:                                               # one tab that cannot be drawn must not cost the card its other tabs
+            fg.log(f"the tab {self.tab} could not be drawn ({e.__class__.__name__}: {e})")
+            self._label(body, 'This tab could not be drawn.', 'danger', FONT['small'], row=0, column=0)
+
+    def _buttons(self):
+        """The row of buttons: the registered ones of this tab, Check again, and the amounts and weigh-ins this answer offers."""
+        res = self.res if self.res is not None else {}
+        bar = self._fresh('bar', 6, pady=(2 * SPACE, 0))
+        count = [0]
+        def add(text, command):
+            i = count[0]; count[0] += 1
+            return self._button(bar, text, command, row=i // PER_ROW, column=i % PER_ROW, padx=(0, SPACE), pady=(SPACE // 2 if i >= PER_ROW else 0, 0))
+        for button in BUTTONS.values():
+            if button['tab'] in (None, self.tab) and wanted(button, res):
+                add(button['label'], lambda button=button: self.act(button['action'], res, self.tab))
+        again = add('Check again', None)
         again.configure(command=lambda: (again.configure(text='Checking…', state='disabled'), self.act('recheck', res)))
-        col = 1
         if not res['error']:
             if res.get('ignored') or (fg.SEVERITY[res['worst']] >= 2 and fg.ignore_key(res)):     # no key: a project never saved, checked from no G-code the guard knows
-                self._button(bar, 'Stop ignoring' if res.get('ignored') else 'Ignore for this plate', lambda: self.act('ignore', res), row=0, column=col, padx=(0, SPACE)); col += 1
+                add('Stop ignoring' if res.get('ignored') else 'Ignore for this plate', lambda: self.act('ignore', res))
             seen = set()
             for r in res['rows']:
                 for tray in r['trays']:
                     if tray['label'] in seen or not (tray['grams'] is None or tray.get('entered')): continue
                     seen.add(tray['label'])
-                    self._button(bar, f"Amount in {tray['label']}…", lambda tray=tray: self.ask_amount(res, tray), row=0, column=col, padx=(0, SPACE)); col += 1
-            if res.get('weigh') and not res['error']:
+                    add(f"Amount in {tray['label']}…", lambda tray=tray: self.ask_amount(res, tray))
+            if res.get('weigh'):
                 tray = res['weigh']
-                self._button(bar, f"Weigh {tray['label']}…", lambda: self.ask_amount(res, tray, weigh=True), row=0, column=col, padx=(0, SPACE)); col += 1
-        self._place()
-        # Offered: not again for a week (this tray) or a day (any). Noted only once the card is placed: the card is made
-        # unseen, and a note that failed before this (the state file held elsewhere) left a warning that never showed.
-        if not res['error'] and res.get('weigh'): self.act('asked', res, res['weigh'])
+                add(f"Weigh {tray['label']}…", lambda: self.ask_amount(res, tray, weigh=True))
+
+    def select(self, key):
+        """Shows another tab of the full card, and remembers it: the next card opens on it."""
+        if key not in TABS or self.res is None or not self.is_open(): return
+        if self.told is not None: self.told.destroy()          # a told line belongs to the tab it was said on
+        self.tab, self.told = key, None
+        self._tabs(); self._buttons(); self._fit()
+        self.act('tab', self.res, key)
+
+    def tell(self, text, tone='muted'):
+        """A line under the tab, above the buttons: what a button did ('Copied.'). '' takes it away. It goes with the next tab or card."""
+        if not self.is_open() or self.res is None: return
+        if self.told is not None: self.told.destroy()
+        self.told = self._label(self.win, text, tone, FONT['small'], wrap=WRAP, row=5, column=0, pady=(SPACE, 0)) if text else None
+        self._fit()
+
+    def _fit(self):
+        """The card keeps its place when its size changes with a tab: bottom right of its window, as every card."""
+        self.win.update_idletasks()
+        if self.owner: self.follow()
+        else: self.win.geometry(f'+{self.win.winfo_screenwidth() - self.win.winfo_reqwidth() - 48}+72')
+
+    def open_link(self, url):
+        if isinstance(url, str) and url.startswith(('https://', 'http://')):
+            import webbrowser; webbrowser.open(url)
 
     def note(self, headline, lines, tone='muted', pid=None, beside=None, buttons=()):
         """A card that says something other than a result: the self-test, the welcome after installing. beside: as for show.
@@ -464,6 +581,157 @@ class Card:
         if area.right - area.left >= w and area.bottom - area.top >= h: x, y = min(max(area.left, x), area.right - w), min(max(area.top, y), area.bottom - h)
         d.geometry(f'+{x}+{y}')
         d.focus_force(); entry.focus_set(); entry.select_range(0, 'end')
+
+
+# ---------------------------------------------------------------- the card's own tabs, made through register_tab like any other
+
+def nothing(parent, card):
+    card._label(parent, 'Nothing to report.', 'muted', FONT['small'], row=0, column=0)
+
+def number(x):
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+def build_check(parent, res, card):
+    """Today's table, with the trays to use in "Send print job" in a column of its own, and the footnote on whose spools these are."""
+    import tkinter as tk
+    t = card.t
+    table = tk.Frame(parent, bg=t['surface']); table.grid(row=0, column=0, sticky='w')
+    heads = ('', 'Filament', 'Needs', 'Spool', 'Has', 'Result') + (('Use',) if any(r.get('use') for r in res['rows']) else ())
+    for col, head_text in enumerate(heads):
+        card._label(table, head_text, 'muted', FONT['small'], row=0, column=col, padx=(0, 3 * SPACE), pady=(0, SPACE))
+    for i, r in enumerate(res['rows'], start=1):
+        tk.Frame(table, bg=swatch(r['colour'], t), width=18, height=18, highlightthickness=1, highlightbackground=t['border']).grid(row=2 * i, column=0, padx=(0, 2 * SPACE), pady=SPACE // 2)
+        name = f"{r['slot']}  {r['name'] or r['type']}" + (f"  ({r['nozzle']} nozzle)" if r['nozzle'] else '')
+        word, colour = STATUS_LOOK[r['status']]
+        use = r.get('use') or {}
+        cells = [(name, 'text', False), (fg.need_text(r), 'text', False), (fg.tray_text(r), 'text', False), (fg.has_text(r), 'text', False), (word, colour, True)]
+        if len(heads) > 6: cells.append((' + '.join(use.get('trays') or []) or '-', 'ok' if use.get('trays') else 'muted', bool(use.get('trays'))))
+        for col, (text, c, bold) in enumerate(cells, start=1):
+            card._label(table, text, c, FONT['body'], bold, row=2 * i, column=col, padx=(0, 3 * SPACE))
+        note = ' · '.join(x for x in ((r['note'][:1].upper() + r['note'][1:]) if r['note'] else '', use.get('why') or '') if x)
+        if note: card._label(table, note, 'muted', FONT['small'], wrap=WRAP - 20, row=2 * i + 1, column=1, columnspan=len(heads) - 1, pady=(0, SPACE // 2))
+    p, job = res['printer'], fg.job_text(res['printer'])
+    then = when_text(res)
+    told, runs, needs, hold = (f'reported them {then}', 'then', 'needed', 'held') if then else ('reports them', 'now', 'needs', 'hold')
+    if p['state'] in fg.BUSY and p.get('counted'):
+        spools = f"Spools as the {p.get('name') or p['model']} {told}, less what the print running there{' then' if then else ''}{job} still {needs}{fg.known_text(p)}{amounts_text(res)}."
+    else:
+        spools = f"Spools as the {p.get('name') or p['model']} {told}{'' if then else ' now'}{amounts_text(res)}." + (
+            f" It {'was' if then else 'is'} printing {runs}{job}: that job {'was' if then else 'is'} still drawing from these spools, and the guard could not count what it still {needs}."
+            if p['state'] in fg.BUSY else '')
+    for clause in fg.beyond_text(p).split('; it needs ')[1:]:              # the guard's own words (backup groups, auto refill off), one sentence each
+        spools += f" The print running {runs} {needs} {clause.replace(' hold', ' ' + hold) if then else clause}."
+    for key in ('reserve', 'unlearned'):
+        if p.get(key): spools += f" {p[key][:1].upper()}{p[key][1:]}."
+    switch = fg.switch_text(res)
+    if switch: spools += f" {switch[:1].upper()}{switch[1:]}."
+    if res.get('weigh'):
+        spools += f" Weighing the spool in {res['weigh']['label']} would settle it: the guard then counts that spool by what it held."
+    ignored = (f' Ignored for this plate of the project: it shows as one line for {fg.IGNORE_DAYS} days from then, unless a result changes or a filament '
+               f'falls more than {fg.IGNORE_GROWTH:g} g further short.') if res.get('ignored') else ''
+    card._label(parent, spools + ignored + more_text(res), 'muted', FONT['small'], wrap=WRAP, row=1, column=0, pady=(2 * SPACE, 0))
+
+def badge_check(res):
+    n = sum(1 for r in res['rows'] if r['status'] != 'OK')
+    return (str(n), tone_of(res)) if n else ('✓', 'ok')
+
+def findings(res):
+    """The pre-flight findings, worst first, each with a level that is one of LEVELS."""
+    items = [dict(x, level=x['level'] if x.get('level') in LEVELS else 'info') for x in res.get('preflight') or [] if isinstance(x, dict)]
+    return sorted(items, key=lambda x: LEVELS.index(x['level']))
+
+def build_preflight(parent, res, card):
+    items = findings(res)
+    if not items: return nothing(parent, card)
+    row = 0
+    for x in items:
+        title = x.get('title') or x.get('kind') or ''
+        card._label(parent, title + (f"  ({x['tray']})" if x.get('tray') else ''), TONES[x['level']], FONT['body'], True, wrap=WRAP, row=row, column=0, pady=(SPACE // 2, 0))
+        if x.get('detail'): card._label(parent, x['detail'], 'muted', FONT['small'], wrap=WRAP, row=row + 1, column=0); row += 1
+        if x.get('link'):
+            link = card._label(parent, x['link'], 'link', FONT['small'], wrap=WRAP, row=row + 1, column=0)
+            link.configure(cursor='hand2', font=('Segoe UI', FONT['small'], 'underline')); link.bind('<Button-1>', lambda event, url=x['link']: card.open_link(url)); row += 1
+        row += 1
+
+def badge_preflight(res):
+    items = findings(res)
+    return (str(len(items)), TONES[items[0]['level']]) if items else None
+
+def build_spools(parent, res, card):
+    import tkinter as tk
+    trays = [x for x in res.get('spools') or [] if isinstance(x, dict)]
+    if not trays: return nothing(parent, card)
+    t, groups = card.t, (res.get('printer') or {}).get('groups') or []
+    table = tk.Frame(parent, bg=t['surface']); table.grid(row=0, column=0, sticky='w')
+    for col, head_text in enumerate(('', 'Tray', 'Filament', 'Has', 'Humidity', 'Nozzle', 'Backup', 'Days left')):
+        card._label(table, head_text, 'muted', FONT['small'], row=0, column=col, padx=(0, 3 * SPACE), pady=(0, SPACE))
+    for i, x in enumerate(trays, start=1):
+        label = x.get('label', '')
+        grams, humidity, drying, days = number(x.get('grams')), x.get('humidity'), x.get('drying') or {}, number(x.get('days_left'))
+        mates = next((' + '.join(g) for g in groups if label in g and len(g) > 1), '-')
+        dry = f" (dry {drying['temp']:g} °C, {drying['hours']:g} h)" if number(drying.get('temp')) and number(drying.get('hours')) else ''
+        cells = (label, x.get('name') or x.get('type') or '', f'{grams:.0f} g' if grams is not None else '?', ('-' if humidity in (None, '') else str(humidity)) + dry,
+                 x.get('nozzle') or ('either (track switch)' if x.get('switch') else '-'), mates, f'{days:.0f} days' if days is not None else '-')
+        tk.Frame(table, bg=swatch(x.get('colour'), t), width=18, height=18, highlightthickness=1, highlightbackground=t['border']).grid(row=i, column=0, padx=(0, 2 * SPACE), pady=SPACE // 2)
+        for col, text in enumerate(cells, start=1): card._label(table, text, 'text', FONT['body'], row=i, column=col, padx=(0, 3 * SPACE))
+
+def badge_spools(res):
+    trays = [x for x in res.get('spools') or [] if isinstance(x, dict)]
+    return (str(len(trays)), 'muted') if trays else None
+
+def pair_text(p):
+    """One pair of the purge, as the insights give it: a dict, or a list of the two filaments and the grams."""
+    if isinstance(p, dict): return ', '.join(f'{k}: {v:g}' if number(v) is not None else f'{k}: {v}' for k, v in p.items())
+    return ' → '.join(str(x) for x in p[:2]) + (f' ({p[2]:g} g)' if len(p) > 2 and number(p[2]) is not None else '') if isinstance(p, (list, tuple)) else str(p)
+
+def build_insights(parent, res, card):
+    ins = res.get('insights') or {}
+    purge, restock, facts, swaps = ins.get('purge'), ins.get('restock') or [], ins.get('facts') or [], ins.get('swaps')
+    if not (purge or restock or facts or swaps): return nothing(parent, card)
+    row = [0]
+    def line(text, colour='text', bold=False, size=FONT['body'], **how):
+        card._label(parent, text, colour, size, bold, wrap=WRAP, row=row[0], column=0, **how); row[0] += 1
+    def head(text): line(text, 'muted', True, FONT['small'], pady=(SPACE, 0) if row[0] else (0, 0))
+    if isinstance(purge, dict) and (number(purge.get('share')) is not None or number(purge.get('grams')) is not None):
+        head('Purge')
+        share, grams = number(purge.get('share')), number(purge.get('grams'))
+        line((f'{share * 100 if share <= 1 else share:.0f} % of this plate is purged' if share is not None else 'Purged') + (f' ({grams:.0f} g)' if grams is not None else ''))
+        for p in (purge.get('pairs') or [])[:5]: line(pair_text(p), 'muted', size=FONT['small'])
+    rows = [x for x in restock if isinstance(x, dict)]
+    if rows:
+        head('Restock')
+        for x in rows:
+            left, week, days = number(x.get('grams')), number(x.get('per_week')), number(x.get('days_left'))
+            text = ' · '.join(s for s in (f"{x.get('label', '')}  {x.get('name') or x.get('type') or ''}".strip(), f'{left:.0f} g left' if left is not None else '',
+                                          f'{week:.0f} g a week' if week is not None else '', f'{days:.0f} days left' if days is not None else 'not enough history') if s)
+            line(text, 'warn' if days is not None and days <= RESTOCK_SOON else 'text')
+            if x.get('note'): line(x['note'], 'muted', size=FONT['small'])
+    facts = [x for x in facts if isinstance(x, dict)]
+    if facts:
+        head('Printer')
+        for x in facts:
+            line(x.get('title', ''), TONES.get(x.get('level'), 'muted') if x.get('level') != 'info' else 'text', True)
+            if x.get('detail'): line(x['detail'], 'muted', size=FONT['small'])
+    if isinstance(swaps, dict) and number(swaps.get('count')) is not None:
+        head('Track switch')
+        line(f"{swaps['count']:.0f} nozzle swap{'s' if swaps['count'] != 1 else ''} through the switch" + (f": {swaps['inlets']}" if swaps.get('inlets') else ''))
+
+def badge_insights(res):
+    ins = res.get('insights') or {}
+    facts = [x for x in ins.get('facts') or [] if isinstance(x, dict)]
+    soon = any(number(x.get('days_left')) is not None and x['days_left'] <= RESTOCK_SOON for x in ins.get('restock') or [] if isinstance(x, dict))
+    n = len(facts) + len([x for x in ins.get('restock') or [] if isinstance(x, dict)])
+    if not n: return None
+    worst = min((LEVELS.index(x['level']) for x in facts if x.get('level') in LEVELS), default=2)
+    return str(n), 'warn' if soon and worst > 1 else TONES[LEVELS[worst]]
+
+register_tab('check', 'Check', build_check, badge_check, order=10)
+register_tab('preflight', 'Before you print', build_preflight, badge_preflight, order=20)
+register_tab('spools', 'Spools', build_spools, badge_spools, order=30)
+register_tab('insights', 'Insights', build_insights, badge_insights, order=40)
+register_button('apply', 'Apply recommended', 'apply', lambda res: not res['error'] and bool(res.get('plan')))
+register_button('copy', 'Copy', 'copy', lambda res: not res['error'])
+register_button('all_plates', 'Check all plates', 'all_plates', lambda res: not res['error'])
 
 
 def make_root():
