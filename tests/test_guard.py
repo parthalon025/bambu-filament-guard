@@ -1027,6 +1027,24 @@ def test_a_failure_before_the_printer_answers_is_an_answer_with_its_reason(state
     assert res['error'] == "AttributeError: 'dict' object has no attribute 'missing'" and not res.get('quiet')
     assert fg.headline(res) == 'Filament could not be checked' and fg.exit_code(res) == 3
 
+def test_a_configuration_of_bambu_studio_of_another_shape_is_no_printer_to_name_and_an_answer_with_its_reason(state, monkeypatch):
+    """The guard names the printer on its "Checking…" line before it checks. That look listed three errors; a
+    BambuStudio.conf that is JSON of another shape raised a fourth there, before the check that would have said so:
+    the slice went unchecked, with a line in the log."""
+    for conf, reason in ((['not', 'a', 'configuration'], "AttributeError: 'list' object has no attribute 'get'"), ({'access_code': 5}, "TypeError: 'int' object is not iterable")):
+        monkeypatch.setattr(fg, 'bs_conf', lambda: conf)
+        assert fg.printer_for(BLUE) is None and fg.checking_text(fg.printer_for(BLUE)) == 'Checking the spools…'
+        res = fg.evaluate(BLUE, CFG, 'Benchy')
+        assert res['error'] == reason and not res.get('quiet') and fg.headline(res) == 'Filament could not be checked'
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': ['of', 'another', 'shape']})
+    assert fg.studio_version() == ''                                                          # asked when the slice is remembered, after its check: the same there
+
+@pytest.mark.windows
+def test_a_slice_is_answered_on_a_card_when_bambu_studios_configuration_is_of_another_shape(state, tmp_path, monkeypatch):
+    f = slice_file(tmp_path, gcode()); plate = fg.parse_plate(f.read_text()); monkeypatch.setattr(fg, 'bs_conf', lambda: ['not', 'a', 'configuration'])
+    guard = guard_with(); guard.take_slice(str(f), plate); run_queued(guard)
+    assert guard.card.shown == [('show', 0)] and guard.last['error'] == "AttributeError: 'list' object has no attribute 'get'"
+
 def test_a_printers_address_given_as_plain_text_in_the_settings_is_used(state, monkeypatch):
     """{"printers": {"<serial>": "address"}}, the shape a user writes from the one-line hint: every check ended in an
     AttributeError that only the log saw."""

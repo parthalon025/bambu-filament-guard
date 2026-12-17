@@ -1334,16 +1334,19 @@ def plate_at(path):
     except (OSError, ValueError): return None
 
 def printer_for(plate):
-    """The printer a plate is checked against, as Bambu Studio's configuration knows it (the printer is not asked), or None."""
+    """The printer a plate is checked against, as Bambu Studio's configuration knows it (the printer is not asked), or
+    None; None as well whatever keeps it from being told. This look only names the printer on the "Checking…" line:
+    an error it let through (a configuration of another shape) ended the slice's check before evaluate, which says
+    the same error on a card, was reached."""
     try: return pick_printer(plate['printer_model'], known_printers(bs_conf())) if plate else None
-    except (OSError, ValueError, KeyError): return None
+    except Exception: return None
 
 def checking_text(printer):
     return f"Checking the spools on the {printer['name']}…" if printer else 'Checking the spools…'
 
 def studio_version():
     try: return str(bs_conf().get('app', {}).get('version', ''))
-    except (OSError, ValueError): return ''
+    except Exception: return ''              # whatever its shape: asked while a slice is remembered, on the watcher's thread
 
 def profile_name(title, plate_no, plate):
     """The file that holds a slice's per-layer profile, named from the slice: its title, plate, layers and grams."""
