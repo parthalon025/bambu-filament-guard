@@ -29,19 +29,26 @@ printer runs whose trays can be named:
     out (DRY_MOST); a fuller spool, or one the print was not drawing on then, was taken out. Only for a job with a
     profile. With it go the printer's print_error and hms codes at that look, raw, to judge it by later.
   - a weigh-in (weigh): the reading the card showed, the grams on the spool, the spool.
-  - a change: when the tray's forecast errors shifted (change_points), from which job; what came before stops counting.
+  - a change: when the tray's forecast errors shifted (change_found), from which job. What those errors tell of starts
+    again from there: the rate, the loss before layer 1, the scores and the margin. What the tray reads at empty does
+    not: a change in how far a reading falls says nothing of it, so run-dries, weigh-ins and the lowest readings seen
+    count across a change. Only the measured reserve asks for them anew, with its scores.
 Kept in STATE_DIR/learned.json, per (printer, tray). A 1.3.0 file reads as it is: its records lack scores, which start
 with the next print.
 
-Estimated (estimates; the arithmetic is guard_stats), per printer and tray, over the tray's records since its last
-change, each record weighed DISCOUNT^age:
+Estimated (estimates; the arithmetic is guard_stats), per printer and tray, rho, pre and the margin over the tray's
+records since its last change, each record weighed DISCOUNT^age, and a over all of them:
   rho   a tray's ratio of what its readings fell to the sliced grams, the job ratios clipped, drawn to the printer's
         ratio by shrinkage; the printer's ratio drawn to 1 by RHO_PRIOR_GRAMS. From the first sound whole print.
   pre   the loss before layer 1 beyond the profile's layer 0, a weighted mean drawn to the printer's the same way.
   a     an upper quantile of the reading at empty, Kaplan-Meier over exact and censored observations; a tray with
-        fewer than A_OWN of its own takes the printer's, but never less than its own largest exact one. Once exact
+        fewer than A_OWN of its own, with no exact one, or whose own resolve nothing, takes the printer's, but never
+        less than its own largest exact one while that is not outweighed. Once exact
         observations repeat within trays (SPREAD_DF), also the bound for one more spool from their spread: the largest
-        of a few is not a 90 % bound.
+        of a few is not a 90 % bound. A spool observed exactly more than once (weighed near empty twice, weighed and
+        then run dry) is one observation, its largest: its repeats show how a scale and a gauge repeat, not how spools
+        differ. And a is never taken smaller than it comes out with every record counted for itself, as 1.4.0 counted:
+        counting a spool once must not count a tray with more.
   margin the one-sided conformal bound of the scaled forecast errors, the printer's (and the tray's, the larger, once
         it has SCORED_MIN of its own).
 A tray whose learned forecast does clearly worse than the plain one (the sign test, REF_*) has rho and pre set aside.
@@ -49,11 +56,16 @@ The score is of the fall from before layer 1 to the end, pre included, which is 
 
 A check (corrections) counts a tray the printer measures (never an amount entered by hand) with its reading less a,
 less a weighed spool's bias, and never more than W - (W - G) / rho where rho is below 1 (a gauge that counts short
-reads more than the spool holds, whatever a was measured before); needs max(1, rho) x N + pre (filament_guard.assess
-takes the largest of the trays a filament could be printed from); and asks a measured reserve, margin x (N +
-MARGIN_K), never below RESERVE_FLOOR, once the printer has SCORED_MIN scored prints and repeated exact observations of
-a (SPREAD_DF), and the tray judged has one (setting measured_reserve). Until then, or with the setting off, each tray is counted with the stricter of this and of
-1.3.0's rules (rules): no answer is looser than 1.3.0's. Learning off (setting learn): every check is as without it."""
+reads more than the spool holds, whatever a was measured before); and needs max(1, rho) x N + pre (filament_guard.assess
+takes the largest of the trays a filament could be printed from). Each tray is counted with the stricter of this and
+of 1.3.0's rules (rules), and the reserve stays the fixed one: no answer is looser than 1.3.0's.
+
+The measured reserve (setting measured_reserve: experimental, off unless turned on) replaces both. With it on, once
+the printer has SCORED_MIN scored prints and repeated exact observations of a (SPREAD_DF), and the tray judged has one,
+a check asks margin x (N + MARGIN_K), never below RESERVE_FLOOR, in place of the fixed reserve, and counts that tray
+by the model alone. It is off by default because it loosens a check on evidence that cannot see a change in a: a
+change is looked for in the forecast errors, and those do not move when spools begin to read more at empty
+(docs/learning.md has the numbers). Learning off (setting learn): every check is as without it."""
 import os, time
 import filament_guard as fg
 import guard_ledger as gl
@@ -66,10 +78,11 @@ SETTLE = 60                   # seconds after FINISH the end reading is taken: t
 KEEP_JOBS, TRACE_JOBS = 100, 20   # records per (printer, tray), of which the newest 20 keep their readings layer by layer:
                               # DISCOUNT leaves a record of 100 prints ago 0.6 % of the weight; the trace is for judging later
 KEEP_DRY, KEEP_WEIGHS, KEEP_SEEN, KEEP_CHANGES = 20, 20, 50, 5   # each an observation of a, or a reset: rare, kept long
+WHY_MOST = 10                 # reasons kept with a record that is not sound; a reading that ticks up and down gives one a layer
 DRY_MOST = 50.0               # grams: a spool that leaves reading more was taken out, not run dry. Flat: 10 % of a 1 kg spool
                               # would be 100 g, far beyond a gauge's error (the one measured run-dry read 20 g)
 
-# 1.3.0's rules (rules), kept as the bound no answer goes beyond until the measured reserve is earned
+# 1.3.0's rules (rules), kept as the bound no answer goes beyond unless the measured reserve is turned on and earned
 LEGACY_JOBS, LEGACY_DRY = 20, 5   # what 1.3.0 kept per tray
 DRY_EVENTS = 3                # dry is the largest of the last 3: one odd event is not forgotten at once, nor kept for ever
 RATE_JOBS = 10                # rate is taken over the last 10 sound whole jobs: recent, and many grams
@@ -89,10 +102,13 @@ ALPHA = 0.10                  # the share of forecasts the measured margin may f
 MARGIN_K = 20.0               # grams added to a print's size to scale its error: a whole-gram reading puts about 1 g of
                               # error on any fall, and a 20 g print is where that equals a 5 % rate error
 SCORED_MIN = 9                # scored prints before a conformal bound exists: ceil((n + 1)(1 - ALPHA)) <= n needs n >= 9
-SPREAD_DF = 2                 # the measured reserve needs the spread of a from spool to spool: exact observations that repeat
-                              # within a tray, two degrees of freedom at least (3 in one tray, or 2 in each of two). The
-                              # largest of a few observations is not a 90 % bound (with n of them it covers n / (n + 1)): the
-                              # simulation's noisy spools ran dry after "enough" when only that was used
+FLOOR_MIN = 19                # ...and before that bound may raise the fixed reserve ('floor'): with 9 to 18 scores it is their
+                              # largest, and one 20 g print that fell 10 g further than forecast made an 800 g print tight
+                              # with a reserve of 205 g. From 19 on it is the second largest at least
+SPREAD_DF = 2                 # the measured reserve needs the spread of a from spool to spool: exact observations of different
+                              # spools that repeat within a tray, two degrees of freedom at least (3 spools in one tray, or 2
+                              # in each of two). The largest of a few observations is not a 90 % bound (with n of them it
+                              # covers n / (n + 1)): the simulation's noisy spools ran dry after "enough" when only that was used
 OWN_EXACT_MIN = 1             # ...and one of the tray judged: what a tray reads at empty is its own (a wheel that counts
                               # short), and another tray's says nothing of it
 RESERVE_FLOOR = (5.0, 0.02)   # grams, share of the need: the measured reserve never goes below either
@@ -112,7 +128,8 @@ CHANGE_WITHIN = 5             # a change counts once it is more likely than not 
 CHANGE_PRIOR = (0.0, 1.0, 1.0, 0.03 ** 2)   # a new run's errors: mean 0, spread about 3 % of a print (Normal-Gamma)
 CHANGE_ODD = 0.05             # one print in twenty may be an odd one (a reload, a spool rubbing): with none allowed for, one odd
                               # error ends the run for good and reads as a change (found by the estimators' test)
-A_OWN = 3                     # observations of its own (exact, or seen feeding at DRY_MOST or less) before a tray's a is its own
+A_OWN = 3                     # observations of its own before a tray's a is its own: exact ones, of which it needs one, and
+                              # spools seen feeding at or below the printer's figure (and DRY_MOST)
 A_WEIGH = 0.25                # a weigh-in at a quarter of the spool's full weight or less is an observation of a: the rest of a
                               # rate error, (1 - rho) x what is left, is then a few grams at most
 WEIGH_TRAY, WEIGH_ANY = 7 * 86400, 86400   # "Weigh C3..." at most once a week per tray and once a day in all: asked often,
@@ -124,10 +141,70 @@ WEIGH_TRAY, WEIGH_ANY = 7 * 86400, 86400   # "Weigh C3..." at most once a week p
 def path():
     return os.path.join(fg.STATE_DIR, 'learned.json')
 
+def number(x, least=-1e9, most=1e9):
+    """Whether x is a number a record can hold: not a truth value, not NaN, and of a size that sums and squares take."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and least <= x <= most
+
+def moment(x):
+    """Whether x is a time a record can hold: one that time.localtime takes, on Windows too (1970 to the year 2900)."""
+    return number(x, 0, 2.9e10)
+
+def well_formed(kind, x):
+    """Whether a record of the history file holds what a check and `learned` read from it, in the form they read it. A
+    file cut short, edited by hand or written by another version may not: a key gone, None or text where a number is
+    read, a list where a dict is. Only what is read is asked for: a 1.3.0 record, and keys this version does not know,
+    pass."""
+    if not isinstance(x, dict): return False
+    spool, opt = x.get('spool'), lambda key, test=number: x.get(key) is None or test(x[key])
+    if spool is not None and not (isinstance(spool, dict) and not any(isinstance(spool.get(k), (dict, list)) for k in ('id', 'type', 'colour', 'fid'))
+                                  and (spool.get('weight') is None or number(spool['weight']))): return False   # what tells spools apart: anything that can be compared
+    if kind == 'jobs':
+        sliced, samples, score = x.get('sliced'), x.get('samples'), x.get('score')
+        return (('at' not in x or moment(x['at'])) and isinstance(sliced, dict) and number(sliced.get('printed')) and number(sliced.get('purge'))
+                and all(opt(key) for key in ('before', 'start', 'end', 'fed', 'layer0'))
+                and (not x.get('whole') or (number(x.get('start')) and number(x.get('end'))))
+                and (x.get('before') is None or x.get('start') is None or number(x.get('layer0')))
+                and (samples is None or (isinstance(samples, list) and all(isinstance(p, list) and len(p) == 2 and number(p[0]) and number(p[1]) for p in samples)))
+                and (not score or (isinstance(score, dict) and all(number(score.get(key)) for key in ('n', 'fell', 'learned', 'applied')) and score['n'] > 0)))
+    if kind == 'dry':
+        c = x.get('contradicted')
+        return moment(x.get('at')) and number(x.get('reading')) and (not c or (isinstance(c, dict) and moment(c.get('at')) and number(c.get('reading'))))
+    if kind == 'seen': return moment(x.get('at')) and number(x.get('reading'))
+    if kind == 'weighs': return moment(x.get('at')) and number(x.get('reading')) and number(x.get('weight'))
+    return moment(x.get('at')) and moment(x.get('found'))            # changes
+
+def sift(history):
+    """(the history with only its well-formed records, what was left out, in words): a printer that is not a dict of
+    trays, a tray that is not a dict, a kind that is not a list, and any record that is not well formed. The rest
+    stands: one bad record costs neither a check nor the history."""
+    if not isinstance(history, dict): return {}, ['all of it (not a history)']
+    out, left = {}, []
+    for serial, trays in history.items():
+        if not isinstance(trays, dict): left.append(f"{serial} (not a printer's trays)"); continue
+        out[serial] = {}
+        for label, h in trays.items():
+            if not isinstance(h, dict): left.append(f"{serial} {label} (not a tray's history)"); continue
+            h = out[serial][label] = dict(h)
+            for kind in LIMITS:
+                if kind not in h: continue
+                items = h[kind] if isinstance(h[kind], list) else []
+                good = [x for x in items if well_formed(kind, x)]
+                if not isinstance(h[kind], list): left.append(f'{serial} {label}: its {kind} (not a list)')
+                elif len(good) < len(items): left.append(f'{serial} {label}: {len(items) - len(good)} of {len(items)} {kind}')
+                h[kind] = good
+    return out, left
+
+SAID = set()                  # what load has said it left out: said once in a run of the guard, as every check reads the file
+
 def load():
     """{serial: {tray label: {'jobs': [record], 'dry': [event], 'seen': [..], 'weighs': [..], 'changes': [..]}}}. No file
-    is no history; a damaged one is set aside (filament_guard.read_json, under the state folder's lock like every write)."""
-    return fg.read_json(path(), {})
+    is no history; a damaged one is set aside (filament_guard.read_json, under the state folder's lock like every write).
+    What is not well formed in a file that does read is left out (sift), and the log says what, once; the next write of
+    the history drops it from the file."""
+    history, left = sift(fg.read_json(path(), {}))
+    said = '; '.join(left[:8]) + (f'; and {len(left) - 8} more' if len(left) > 8 else '')
+    if left and said not in SAID: SAID.add(said); fg.log(f'learned.json: left out what cannot be read: {said}')
+    return history
 
 def save(history):
     with fg.state_lock(): fg.write_json(path(), history, separators=(',', ':'))
@@ -145,21 +222,73 @@ def keep(serial, label, kind, item, most=None):
     with fg.state_lock():
         history = load(); add(history, serial, label, kind, item); save(history)
 
+def named(printer, serial, names):
+    """Whether `printer`, as --printer gives it, names the printer of this serial: by the serial or its end (four
+    characters or more: where two printers are of one model the guard shows the last four, and nothing else tells
+    them apart), or by its name as names has it ("Bambu Lab H2D (…0002)", fg.known_printers) or that name's model."""
+    name = names.get(serial)
+    return printer in (serial, name) or (name or '').startswith(printer + ' (…') or (len(printer) >= 4 and serial.endswith(printer))
+
+def whose(history, label, printer, names, kind=None):
+    """(the serial of the printer whose tray `label` is meant, the tray's name as it is kept): a tray with records of
+    `kind`, when a kind is given, named in any case of letters (c3 is C3, ext is Ext), on the printer `printer` names
+    (see named), or on the only one there is. ValueError, in words, when there is none, or more than one and none is
+    named."""
+    mine = [(s, l) for s, trays in history.items() for l, h in trays.items()
+            if l.casefold() == label.casefold() and (h.get(kind) if kind else True) and (printer is None or named(printer, s, names))]
+    if not mine: raise ValueError({'weighs': f'no weigh-in of {label} is kept', 'dry': f'no run-dry of {label} is kept'}.get(kind, f'nothing is learned of a tray {label}') + (f' on {printer}' if printer else ''))
+    if len(mine) > 1: raise ValueError(f"{mine[0][1]} is a tray of more than one printer: name one with --printer ({', '.join(names.get(s, s) for s, _ in mine)})")
+    return mine[0]
+
 def forget(label=None, printer=None, names=None):
-    """Empties the history, or one tray's: label, and printer (its serial, or its model as names maps serials to models)
-    where more than one printer has such a tray. Returns what was forgotten, in words; ValueError when that cannot be
-    told (no such tray, or which printer's)."""
+    """Empties the history, one printer's (printer and no label), or one tray's: label, and printer (as named reads it:
+    its serial or the end of it, its name or its model, names mapping serials to names) where more than one printer has
+    such a tray. Returns what was forgotten, in words; ValueError when that cannot be told (no such tray or printer, or
+    which printer's)."""
     with fg.state_lock():
-        history = load()
-        if label is None: what = 'everything learned'; history = {}
+        history, names = load(), names or {}
+        if label is None:
+            # A printer named without a tray is that printer alone: read only beside a tray, it let `learned --forget
+            # --printer X` forget every printer, and one that matches nothing too.
+            mine = [s for s in history if named(printer, s, names)] if printer is not None else list(history)
+            if printer is not None and not mine: raise ValueError(f'nothing is learned of a printer {printer}')
+            if printer is not None and len(mine) > 1: raise ValueError(f"{printer} is more than one printer: name one with --printer ({', '.join(names.get(s, s) for s in mine)})")
+            # The whole history is set aside, not destroyed: it takes a spool run dry and weeks of prints to learn, and
+            # went at one click in the icon's menu. One copy, replaced each time, and only by a history that holds something.
+            what, aside, whole = 'everything learned' + (f' of {names.get(mine[0], mine[0])}' if printer is not None else ''), path() + '.forgotten', fg.read_json(path(), {})
+            if whole: fg.write_json(aside, whole, separators=(',', ':')); what += f', kept aside as {aside},'
+            history = {s: trays for s, trays in history.items() if s not in mine}
         else:
-            names = names or {}
-            mine = [s for s, trays in history.items() if label in trays and (printer is None or printer in (s, names.get(s)))]
-            if not mine: raise ValueError(f'nothing is learned of a tray {label}' + (f' on {printer}' if printer else ''))
-            if len(mine) > 1: raise ValueError(f"{label} is a tray of more than one printer: name one with --printer ({', '.join(names.get(s, s) for s in mine)})")
-            del history[mine[0]][label]
-            what = f'what was learned of {label} on {names.get(mine[0], mine[0])}'
+            serial, label = whose(history, label, printer, names)
+            del history[serial][label]
+            what = f'what was learned of {label} on {names.get(serial, serial)}'
+        save(history); fg.forget_copy(path())
+    fg.log(f'{what} is forgotten')
+    return what
+
+def forget_weigh(label, printer=None, names=None):
+    """Takes back the latest weigh-in of a tray, and leaves the rest of what was learned of it: a wrong weight (a slipped
+    key, another spool on the scale) is otherwise kept for as long as the tray's readings do not change, and counts
+    every tray of the printer lower. Which printer's tray: as for forget, among those that have a weigh-in of it.
+    Returns what was taken back, in words; ValueError when there is none, or it cannot be told which printer's."""
+    with fg.state_lock():
+        history, names = load(), names or {}
+        serial, label = whose(history, label, printer, names, 'weighs')
+        w = history[serial][label]['weighs'].pop()
+        save(history); fg.forget_copy(path())
+    what = f"the weigh-in of {label} on {names.get(serial, serial)} of {day(w['at'])}, {w['weight']:.0f} g on a spool that read {w['reading']:.0f} g,"
+    fg.log(f'{what} is forgotten')
+    return what
+
+def forget_dry(label, printer=None, names=None):
+    """Takes back the latest run-dry of a tray, as forget_weigh does a weigh-in: one that was none (a low spool swapped by
+    hand while the print drew on it) is the reading at empty of every tray of the printer for as long as it is kept."""
+    with fg.state_lock():
+        history, names = load(), names or {}
+        serial, label = whose(history, label, printer, names, 'dry')
+        d = history[serial][label]['dry'].pop()
         save(history)
+    what = f"the run-dry of {label} on {names.get(serial, serial)} of {day(d['at'])}, reading {d['reading']:.0f} g" + (f" in \"{d['job']}\"" if d.get('job') else '') + ','
     fg.log(f'{what} is forgotten')
     return what
 
@@ -168,6 +297,10 @@ def forget(label=None, printer=None, names=None):
 
 def day(at):
     return time.strftime('%d %b', time.localtime(at)).lstrip('0')
+
+def tenths(g):
+    """Grams to a tenth for a note, to a hundredth where a tenth would say 0.0 of what is added to a need all the same."""
+    return f'{g:.1f}' if g >= 0.05 else f'{g:.2f}'
 
 def fed_of(job):
     """The lowest reading a record saw its tray still feeding at (kept with the record; worked out from the readings for
@@ -181,7 +314,7 @@ def contradicted(event, tray_history=None):
     if not c and tray_history:
         later = [(s['at'], s['reading'], s.get('job', '')) for s in tray_history.get('seen', []) if s['at'] > event['at'] and s['reading'] < event['reading']]
         later += [(j.get('at', 0), fed_of(j), j.get('job', '')) for j in tray_history.get('jobs', []) if j.get('at', 0) > event['at']]
-        later = sorted(x for x in later if x[1] is not None and x[1] < event['reading'])
+        later = sorted((x for x in later if x[1] is not None and x[1] < event['reading']), key=lambda x: x[:2])
         c = {'at': later[0][0], 'reading': later[0][1]} if later else None
     return f"on {day(c['at'])} a spool in it still gave filament at {c['reading']:.0f} g" if c else ''
 
@@ -207,7 +340,7 @@ def rules(tray_history):
     lost = [max(0.0, j['before'] - j['start'] - j['layer0']) for j in jobs if j.get('before') is not None and j.get('start') is not None][-PRE_JOBS:]
     pre = max(lost) if lost else None
     out['pre'] = {'value': pre, 'used': len(lost) >= PRE_MIN_JOBS, 'jobs': len(lost),
-                  'why': (f"lost up to {pre:.1f} g before the first layer of its last {len(lost)} prints" if len(lost) >= PRE_MIN_JOBS
+                  'why': (f"lost up to {tenths(pre)} g before the first layer of its last {len(lost)} prints" if len(lost) >= PRE_MIN_JOBS
                           else f'{len(lost)} of {PRE_MIN_JOBS} prints')}
     return out
 
@@ -241,18 +374,21 @@ def given_all(j):
     return j['sliced']['printed'] + j['sliced']['purge']
 
 def observations(h, start):
-    """The observations of a tray's reading at empty since `start`: ([exact a], [(v, exact)] for Kaplan-Meier, how many
-    of its own speak of the empty end, the weigh-ins near empty)."""
+    """The observations of a tray's reading at empty since `start`: (every exact one, [(kind, a, spool)]; the same with
+    each spool once, by its largest; the lowest reading each other spool was seen still feeding at, [(v, False)] as
+    Kaplan-Meier takes what lies below v; the weigh-ins near empty)."""
     exact = [('dry', d['reading'], d.get('spool')) for d in since(h.get('dry', []), start)]
     near = [w for w in since(h.get('weighs', []), start) if w['weight'] <= A_WEIGH * ((w.get('spool') or {}).get('weight') or 1000.0)]
     exact += [('weighed', w['reading'] - w['weight'], w.get('spool')) for w in near]
-    known = {spool_key(s) for _, _, s in exact}
+    once = {}
+    for o in exact:
+        k = spool_key(o[2])
+        if k not in once or o[1] > once[k][1]: once[k] = o
     low = {}
     for s in since(h.get('seen', []), start) + [dict(reading=fed_of(j), spool=j.get('spool')) for j in since(h.get('jobs', []), start) if 'fed' not in j]:
         k = spool_key(s.get('spool'))
-        if s['reading'] is not None and k not in known: low[k] = min(low.get(k, s['reading']), s['reading'])
-    obs = [(v, True) for _, v, _ in exact] + [(v, False) for v in low.values()]
-    return exact, obs, len(exact) + sum(1 for v in low.values() if v <= DRY_MOST), near
+        if s['reading'] is not None and k not in once: low[k] = min(low.get(k, s['reading']), s['reading'])
+    return exact, list(once.values()), [(v, False) for v in low.values()], near
 
 def reference(scores):
     """Whether a tray's learned forecast is set aside: walked through its scores in order, set aside when, over the last
@@ -270,7 +406,9 @@ def reference(scores):
 def estimates(printer_history):
     """Everything learned of one printer: {'trays': {label: tray}, 'printer': {...}, 'blank': the tray of a label with
     no history}. A tray: 'rho', 'pre' (None: no evidence; set aside: 'aside'), 'a' (None: nothing measured), 'q' (its
-    margin, None until the printer has SCORED_MIN scores), and the evidence each rests on."""
+    margin, None until the printer has SCORED_MIN scores), and the evidence each rests on: 'exact', every exact
+    observation of a, 'spools', the same with each spool once, and 'earned', those of them since the tray's last change,
+    which is what the measured reserve is earned on."""
     trays = {}
     for label, h in printer_history.items():
         start = max([c['at'] for c in h.get('changes', [])] or [0])
@@ -278,9 +416,11 @@ def estimates(printer_history):
         rated = [j for j in jobs if j.get('whole') and j.get('start') is not None and j.get('end') is not None and given_all(j) >= RATE_JOB_GRAMS]
         lost = [j for j in jobs if j.get('before') is not None and j.get('start') is not None]
         scores = [j['score'] for j in since(h.get('jobs', []), start) if j.get('score')]
-        exact, obs, own, near = observations(h, start)
+        exact, spools, low, near = observations(h, 0)                 # not from the change on: a change is one of forecast errors, which do not see a
         trays[label] = {'start': start, 'change': ([c for c in h.get('changes', []) if c['at'] == start] or [None])[0], 'rated': rated, 'lost': lost,
-                        'scores': scores, 'exact': exact, 'obs': obs, 'own': own, 'near': near, 'weighs': h.get('weighs', [])}
+                        'scores': scores, 'exact': exact, 'spools': spools, 'low': low, 'near': near, 'weighs': h.get('weighs', []),
+                        'since': observations(h, start)[:3] if start else (exact, spools, low)}
+        trays[label]['earned'] = trays[label]['since'][1]
     ratios = [(j['start'] - j['end']) / given_all(j) for t in trays.values() for j in t['rated']]
     lo, hi = (st.quantile(ratios, CLIP_QUANTILES[0]), st.quantile(ratios, CLIP_QUANTILES[1])) if len(ratios) >= CLIP_FROM else CLIP_FIXED
     num = den = 0.0
@@ -297,9 +437,39 @@ def estimates(printer_history):
     k_pre = st.shrinkage([t['loss'] for t in trays.values() if t['lost']], SHRINK_LEAST)
     every = [scaled(s, 'applied') for t in trays.values() for s in t['scores']]
     q_p = st.conformal_bound(every, ALPHA) if len(every) >= SCORED_MIN else None
-    pooled = [o for t in trays.values() for o in t['obs']]
-    a_p = st.km_upper(pooled, ALPHA)
-    spread, df = st.pooled_spread([[v for _, v, _ in t['exact']] for t in trays.values()])
+    def at_empty(exact, low):
+        """({label: (a, what it is from)}, the printer's a, the spread of exact observations within trays and its degrees
+        of freedom), with exact(t) taken for a tray's exact observations and low(t) for its spools seen still feeding."""
+        seen = {label: [v for _, v, _ in exact(t)] for label, t in trays.items()}
+        obs = {label: [(v, True) for v in seen[label]] + low(t) for label, t in trays.items()}
+        a_p = st.km_upper([o for label in trays for o in obs[label]], ALPHA)
+        spread, df = st.pooled_spread(list(seen.values()))
+        # A spool seen still feeding speaks of what a tray reads at empty only at or below the printer's figure (the
+        # largest reading at empty seen, where spools feeding lower have outweighed that figure): three spools fed
+        # down to 41 to 45 g once ended a tray's use of the printer's 21 g, and it had no figure of its own.
+        out, top = {}, a_p if a_p is not None else max((v for vs in seen.values() for v in vs), default=None)
+        for label, t in trays.items():
+            mine = max(seen[label], default=None)
+            if seen[label] and len(seen[label]) + sum(1 for v, _ in low(t) if v <= min(DRY_MOST, top)) >= A_OWN:
+                a, whose = st.km_upper(obs[label], ALPHA), 'own'
+                if a is None: a, whose = a_p, 'printer'                 # its own readings at empty are outweighed: the printer's figure stays, if it has one
+            else: a, whose = max([x for x in (a_p, mine) if x is not None], default=None), 'printer' if a_p is not None and (mine is None or a_p > mine) else 'own'
+            pred = st.prediction_bound(seen[label], spread, df, 1 - ALPHA) if seen[label] and df >= SPREAD_DF else None
+            if pred is not None and (a is None or pred > a): a, whose = pred, 'spread'
+            out[label] = (a, whose)
+        return out, a_p, spread, df
+    larger = lambda x, y: y if x[0] is None or (y[0] is not None and y[0] > x[0]) else x
+    # a is the largest of four: with each spool once, and with every record for itself (as 1.4.0 counted: a floor under
+    # a, no more); each over all that was seen, and over what was seen since the tray's last change alone, as it was
+    # counted before readings at empty were kept across a change: keeping them must not count a tray with more.
+    ways = [at_empty(lambda t: t['spools'], lambda t: t['low'])[:2], at_empty(lambda t: t['exact'], lambda t: t['low'])[:2]]
+    if any(t['start'] for t in trays.values()): ways += [at_empty(lambda t, i=i: t['since'][i], lambda t: t['since'][2])[:2] for i in (1, 0)]
+    spread, df = st.pooled_spread([[v for _, v, _ in t['earned']] for t in trays.values()])   # what the measured reserve rests on: since each tray's last change
+    a_p = None
+    for by, a_way in ways: a_p = larger((a_p,), (a_way,))[0]
+    for label, t in trays.items():
+        t['a'], t['a_from'] = None, 'printer'
+        for by, _ in ways: t['a'], t['a_from'] = larger((t['a'], t['a_from']), by[label])
     def shrunk(own, k, whole):
         m, n, _ = own
         if whole is None: return None
@@ -311,19 +481,15 @@ def estimates(printer_history):
         t['aside'], t['worse'], t['pairs'] = reference(t['scores'])
         q_t = st.conformal_bound([scaled(s, 'applied') for s in t['scores']], ALPHA) if len(t['scores']) >= SCORED_MIN else None
         t['q'] = max(q_t, q_p) if q_t is not None and q_p is not None else q_p
-        mine = max([v for _, v, _ in t['exact']], default=None)
-        if t['own'] >= A_OWN: t['a'], t['a_from'] = st.km_upper(t['obs'], ALPHA), 'own'
-        else: t['a'], t['a_from'] = max([x for x in (a_p, mine) if x is not None], default=None), 'printer' if a_p is not None and (mine is None or a_p > mine) else 'own'
-        t['pred'] = st.prediction_bound([v for _, v, _ in t['exact']], spread, df, 1 - ALPHA) if t['exact'] and df >= SPREAD_DF else None
-        if t['pred'] is not None and (t['a'] is None or t['pred'] > t['a']): t['a'], t['a_from'] = t['pred'], 'spread'
+        t['floor'] = max([q for q, n in ((q_p, len(every)), (q_t, len(t['scores']))) if q is not None and n >= FLOOR_MIN], default=None)
         t['interval'] = st.ratio_interval([(g, g * r) for g, r, _ in t['ratio']])
-    blank = {'start': 0, 'change': None, 'rated': [], 'lost': [], 'scores': [], 'exact': [], 'obs': [], 'own': 0, 'near': [], 'weighs': [], 'ratio': [],
+    blank = {'start': 0, 'change': None, 'rated': [], 'lost': [], 'scores': [], 'exact': [], 'spools': [], 'since': ([], [], []), 'earned': [], 'low': [], 'near': [], 'weighs': [], 'ratio': [],
              'rho_own': (None, 0.0, None), 'loss': (None, 0.0, None), 'rho': rho_p, 'pre': pre_p, 'aside': False, 'worse': 0, 'pairs': 0,
-             'q': q_p, 'a': a_p, 'a_from': 'printer', 'interval': None, 'pred': None}
+             'q': q_p, 'floor': q_p if len(every) >= FLOOR_MIN else None, 'a': a_p, 'a_from': 'printer', 'interval': None}
     products = {}
     for t in trays.values():
         for j, (g, r, _) in zip(t['rated'], t['ratio']): products.setdefault((j.get('spool') or {}).get('fid') or '?', []).append((g, g * r))
-    printer = {'scored': len(every), 'exact': sum(len(t['exact']) for t in trays.values()), 'df': df, 'spread': spread, 'q': q_p, 'rho': rho_p, 'pre': pre_p, 'a': a_p,
+    printer = {'scored': len(every), 'spools': sum(len(t['earned']) for t in trays.values()), 'df': df, 'spread': spread, 'q': q_p, 'rho': rho_p, 'pre': pre_p, 'a': a_p,
                'k_rho': k_rho, 'k_pre': k_pre, 'clip': (lo, hi), 'ratios': len(ratios),
                'products': {fid: (sum(y for _, y in p) / sum(x for x, _ in p), len(p), st.ratio_interval(p)) for fid, p in products.items()}}
     return {'trays': trays, 'printer': printer, 'blank': blank}
@@ -335,10 +501,10 @@ def forecast(t, n):
     learned = max(1.0, t['rho'] or 1.0) * n + (t['pre'] or 0.0)
     return learned, (n if t['aside'] else learned)
 
-def measured(est, t, cfg_on=True):
+def measured(est, t, cfg_on=False):
     """Whether a check on this tray may use the measured reserve (see the module's docstring)."""
     p = est['printer']
-    return bool(cfg_on and p['scored'] >= SCORED_MIN and p['df'] >= SPREAD_DF and len(t['exact']) >= OWN_EXACT_MIN and t['q'] is not None)
+    return bool(cfg_on and p['scored'] >= SCORED_MIN and p['df'] >= SPREAD_DF and len(t['earned']) >= OWN_EXACT_MIN and t['q'] is not None)
 
 def bias(t, tray):
     """The latest weigh-in of the spool now in the tray: (reading - weight, when) if the spool read more than it held."""
@@ -347,15 +513,32 @@ def bias(t, tray):
     if not mine or mine[-1]['reading'] - mine[-1]['weight'] <= 0: return None
     return mine[-1]['reading'] - mine[-1]['weight'], mine[-1]['at']
 
+def counted(t, tr, weighed=True):
+    """(what the model counts a tray with, why): the smallest of its reading, its reading less a, what the latest
+    weigh-in of the spool in it leaves (weighed: left out to ask what another weigh-in could at best give), and what a
+    gauge that counts too little leaves at empty; never below 0. t: the tray as estimates has it; tr: as the printer
+    reports it."""
+    g, w = tr['grams'], tr.get('weight')
+    options = [(g, '')]
+    if t['a'] is not None and t['a'] > 0: options.append((g - t['a'], a_words(t)))
+    b = bias(t, tr) if weighed else None
+    if b: options.append((g - b[0], f'weighed on {day(b[1])}, its spool held {b[0]:.0f} g less than it read'))
+    if t['rho'] is not None and RATE_FLOOR <= t['rho'] < RATE_NOISE and w:   # what a gauge that counts too little leaves at empty: a floor
+        options.append((w - (w - g) / t['rho'], f"its reading falls {t['rho']:.2f} g per gram it gives, so it reads more than the spool holds"))   # under a, whatever the reference check says of the need
+    credited, evidence = min(options, key=lambda o: o[0])
+    return max(0.0, credited), evidence
+
 def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
-    """{tray label: {'credited', 'evidence', 'pre', 'pre_note', 'rho', 'rho_note', 'margin', 'margin_note'}} for the
-    trays the printer measures (not an amount entered by hand): what a check counts each with (see the module's
-    docstring). credited: never above the reading, never below 0; rho: never below 1. plain_rules: 1.3.0's rules alone
-    (for comparison). Trays nothing changes for are left out."""
+    """{tray label: {'credited', 'evidence', 'pre', 'pre_note', 'rho', 'rho_note', 'margin', 'margin_note', 'floor',
+    'floor_note'}} for the trays the printer measures (not an amount entered by hand): what a check counts each with
+    (see the module's docstring). credited: never above the reading, never below 0; rho: never below 1. margin: the
+    measured reserve's, in use; floor: the same figure when it is not (the setting off, or not yet earned) and rests on
+    FLOOR_MIN scores, where it can only raise the fixed reserve (see filament_guard.assess). plain_rules: 1.3.0's rules
+    alone (for comparison). Trays nothing changes for are left out."""
     history = load() if history is None else history
     ph = history.get(serial, {})
     est = estimates(ph)
-    on = (cfg or {}).get('measured_reserve', True)
+    on = (cfg or {}).get('measured_reserve', False)
     out = {}
     for tr in trays:
         if tr['grams'] is None or tr.get('entered') or tr.get('stale'): continue
@@ -368,43 +551,61 @@ def corrections(serial, trays, history=None, cfg=None, plain_rules=False):
             if fix: out[label] = fix
             continue
         t = est['trays'].get(label) or est['blank']
-        options = [(g, '')]
-        if t['a'] is not None and t['a'] > 0: options.append((g - t['a'], a_words(t)))
-        b = bias(t, tr)
-        if b: options.append((g - b[0], f'weighed on {day(b[1])}, its spool held {b[0]:.0f} g less than it read'))
-        if t['rho'] is not None and RATE_FLOOR <= t['rho'] < RATE_NOISE and w:   # what a gauge that counts too little leaves at empty: a floor
-            options.append((w - (w - g) / t['rho'], f"its reading falls {t['rho']:.2f} g per gram it gives, so it reads more than the spool holds"))   # under a, whatever the reference check says of the need
         rho = None if t['aside'] else t['rho']
-        credited, evidence = min(options, key=lambda o: o[0])
-        credited = max(0.0, credited)
+        credited, evidence = counted(t, tr)
         pre = 0.0 if t['aside'] else (t['pre'] or 0.0)
-        pre_note = f"loses about {pre:.1f} g before the first layer ({len(t['lost'])} of its prints, drawn to the printer's)"
+        pre_note = f"loses about {tenths(pre)} g before the first layer ({len(t['lost'])} of its prints, drawn to the printer's)"
         loose = measured(est, t, on)
         if not loose:                                                # no answer looser than 1.3.0's until the reserve is measured
             if old[0] < credited or (old[1] and old[0] <= credited): credited, evidence = old[0], old[1]   # at a tie, 1.3.0's words
             if old[2] > pre: pre, pre_note = old[2], old[3]
         if credited < g: fix.update(credited=credited, evidence=evidence)
-        if round(pre, 1) > 0: fix.update(pre=pre, pre_note=pre_note)
+        if pre > 0: fix.update(pre=pre, pre_note=pre_note)            # however little: rounded to a tenth first, 0.04 g was dropped where 1.3.0's rule adds it
         if rho is not None and round(rho, 3) > 1: fix.update(rho=rho, rho_note=f"its reading falls {rho:.3f} g per sliced gram ({len(t['rated'])} of its prints, drawn to the printer's)")
-        if loose: fix.update(margin=t['q'], margin_note=f"measured from {est['printer']['scored']} scored prints")
+        # Not in use (the setting off, or not yet earned): the same figure is a floor under the fixed reserve, which it can
+        # only raise. That takes forecasts alone, not readings at empty: evidence that a check must be stricter needs less.
+        q = t['q'] if loose else t['floor']
+        if q is not None: fix.update({'margin' if loose else 'floor': q, 'margin_note' if loose else 'floor_note': f"measured from {est['printer']['scored']} scored prints"})
         if fix: out[label] = fix
     return out
 
 def a_words(t):
     kinds = {}
-    for kind, _, _ in t['exact']: kinds[kind] = kinds.get(kind, 0) + 1
+    for kind, _, _ in t['spools']: kinds[kind] = kinds.get(kind, 0) + 1
     seen = ', '.join(f"{n} {'run-dr' + ('ies' if n > 1 else 'y') if k == 'dry' else 'weighed near empty'}" for k, n in sorted(kinds.items()))
     whose = "spools in this printer's trays" if t['a_from'] == 'printer' else 'spools in it'
     return f"{whose} read up to {t['a']:.0f} g when empty" + (f' ({seen})' if seen else '')
 
-def reserve_words(serial, history=None, cfg=None):
-    """The reserve a check on this printer uses, in one short clause."""
+def lacking(p):
+    """What a printer (estimates' 'printer') still lacks before a reserve can be measured on it, in words; [] when nothing."""
+    more = SPREAD_DF - p['df']
+    return [x for x in (many(SCORED_MIN - p['scored'], 'more scored print') if p['scored'] < SCORED_MIN else '',
+                        '' if more <= 0 else 'readings at empty of 3 spools in one tray, or of 2 in each of two' if not p['spools'] else
+                        f"{many(more, 'more reading')} at empty, of {'another spool' if more == 1 else 'other spools'}, in a tray that already has one") if x]
+
+def reserve_words(serial, rows, history=None, cfg=None):
+    """The card's footnote on the reserve, in one clause: which reserve the rows of this check used, and what the measured
+    one still lacks. With the measured reserve off, as it is unless turned on, the reserve is the fixed one and there
+    is nothing to add to what the results say ('') unless past prints raised it for a row. '' also when no row came
+    to a reserve (nothing loaded to judge). With it on, the rows past prints raised are named as well: said only with
+    it off, a reserve of 44 g was "the fixed one" while the measured reserve was not yet earned."""
+    judged = [r for r in rows if r.get('reserve') is not None]
+    if not judged: return ''
+    of = lambda rs: ', '.join(sorted({r['trays'][0]['label'] for r in rs}))
+    raised = [r for r in judged if r.get('raised')]
+    larger = f"for {of(raised)} the reserve is larger than the fixed one: its past prints put the printer's figure further out" if raised else ''
+    if not (cfg or {}).get('measured_reserve', False): return larger
     p = estimates((load() if history is None else history).get(serial, {}))['printer']
-    if not (cfg or {}).get('measured_reserve', True): return 'the reserve is the fixed one (measuring it is off)'
-    if p['scored'] >= SCORED_MIN and p['df'] >= SPREAD_DF: return f"the reserve is measured from {p['scored']} scored prints and {p['exact']} readings at empty"
-    need = [x for x in (f"{SCORED_MIN - p['scored']} more scored prints" if p['scored'] < SCORED_MIN else '',
-                        f"{SPREAD_DF - p['df']} more readings at empty in a tray that has one" if p['df'] < SPREAD_DF else '') if x]
-    return 'the reserve is the fixed one: ' + ' and '.join(need) + ' measure it'
+    used = [r for r in judged if r.get('measured')]
+    measured = f"the reserve is measured from {many(p['scored'], 'scored print')} and readings at empty of {many(p['spools'], 'spool')}"
+    if used and len(used) == len(judged): return measured
+    parts = [f'for {of(used)} {measured}'] if used else []
+    if raised: parts.append(larger)
+    if len(judged) > len(used) + len(raised): parts.append('for the other filaments it is the fixed one' if parts else 'the reserve is the fixed one')
+    if not used:
+        need = lacking(p)
+        parts.append(f"to be measured it still needs {' and '.join(need)}" if need else 'it is measured only for a tray that has a reading at empty of its own')
+    return '; '.join(parts)
 
 
 # ---------------------------------------------------------------- weigh-ins
@@ -415,26 +616,54 @@ def weigh(serial, label, reading, grams, spool, now=None):
     keep(serial, label, 'weighs', {'at': now, 'reading': reading, 'weight': float(grams), 'spool': spool})
     fg.log(f'{label}: weighed, {grams:.0f} g on a spool that read {reading:.0f} g')
 
-def weigh_offer(serial, rows, cfg, now=None, state=None):
-    """The tray whose weighing would settle a check, or None: a row the check finds short of enough (tight, two spools,
-    not enough) that would be enough at the hopeful end of what is known (its reading taken as true, the sliced need,
-    the reserve's floor), on a spool the printer measures; at most once a week per tray and once a day in all, never
-    for a quiet guard (no one-line cards) or with learning off."""
-    if not cfg.get('learn') or not cfg.get('ok_seconds'): return None
-    now = time.time() if now is None else now
-    asked = ((state if state is not None else fg.load_state()).get('weigh_asked') or {}).get(serial, {})
-    if now - asked.get('', 0) < WEIGH_ANY: return None
+def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False, history=None):
+    """The tray whose weighing can settle a check, or None. A weigh-in only ever counts a spool lower, or takes the place
+    of an earlier weigh-in of it; it lifts neither what the tray reads at empty nor a fixed reserve. So one is offered
+    only for a row the check finds short of enough (tight, two spools, not enough) that used the measured reserve
+    (r['measured']: with the settings as they come, none does), and by one rule: its fullest spool, counted with the
+    earlier weigh-in left out (the hopeful figure, from counted), is counted higher than it is now, and then holds
+    the need and the reserve the row was judged by. For filaments that share a spool that need is what they need
+    together (fg.share_spools): by each row's own, a weigh-in was offered for a spool never weighed, which no weight
+    on a scale could make enough for both, and the offer used up the week's and the day's. On a spool the printer
+    measures; at most once a week per tray and once a day in all, never for a quiet guard (no one-line cards) or with
+    learning off, and never while a job is on the printer (busy): its readings are moving, and a spool weighed then is
+    set against a reading it no longer has."""
+    if not cfg.get('learn') or not cfg.get('ok_seconds') or busy: return None
+    now, est = time.time() if now is None else now, None
+    # The note of what was offered when ('weigh_asked' in state.json: {serial: {tray: time, '': the latest}}) is read as
+    # the guard wrote it and no further: in another shape (a hand edit, a damaged file) it once ended every check of
+    # the printer as an error. What is no time there was never asked.
+    note = (state if state is not None else fg.load_state()).get('weigh_asked')
+    note = note.get(serial) if isinstance(note, dict) else None
+    asked = lambda label: note[label] if isinstance(note, dict) and moment(note.get(label)) else 0        # moment: number()'s own bounds end before today
+    if now - asked('') < WEIGH_ANY: return None
     for r in rows:
-        if r['status'] not in ('TIGHT', 'SPLIT', 'SHORT') or not r['trays']: continue
+        if r['status'] not in ('TIGHT', 'SPLIT', 'SHORT') or not r['trays'] or not r.get('measured'): continue
         t = r['trays'][0]
-        if t.get('entered') or t.get('reading') is None or now - asked.get(t['label'], 0) < WEIGH_TRAY: continue
-        hopeful = t['reading'] - (t.get('reserved') or 0.0)
-        if hopeful >= r['sliced'] + max(RESERVE_FLOOR[0], RESERVE_FLOOR[1] * r['sliced']): return t
+        if t.get('entered') or t.get('reading') is None or now - asked(t['label']) < WEIGH_TRAY: continue
+        est = est or estimates((load() if history is None else history).get(serial, {}))
+        hopeful = counted(est['trays'].get(t['label']) or est['blank'], dict(t, grams=t['reading']), weighed=False)[0] - (t.get('reserved') or 0.0)
+        if (t['grams'] or 0.0) < hopeful >= r.get('together', r['need']) + r['reserve']: return t
     return None
 
 def asked(serial, label, now=None):
+    """Notes that a weigh-in of this tray was offered now (weigh_offer). A note in a shape the guard did not write is
+    begun again: left as it was, the offer it does not hold back could never be noted, and came at every check."""
     now = time.time() if now is None else now
-    fg.update_state(lambda s: s.setdefault('weigh_asked', {}).setdefault(serial, {}).update({label: now, '': now}))
+    def note(s):
+        if not isinstance(s.get('weigh_asked'), dict): s['weigh_asked'] = {}
+        if not isinstance(s['weigh_asked'].get(serial), dict): s['weigh_asked'][serial] = {}
+        s['weigh_asked'][serial].update({label: now, '': now})
+    fg.update_state(note)
+
+def unasked(serial, label):
+    """Takes back that a weigh-in was offered for a tray (asked), the day's one offer with it: its weigh-in was refused,
+    and the next check may offer it again. A note the guard did not write (no dict where the printers, or a printer's
+    trays, should be) is left as it is: this runs inside the refusal, and what it raised kept the refusal from the window."""
+    def change(s):
+        noted = s.get('weigh_asked').get(serial) if isinstance(s.get('weigh_asked'), dict) else None
+        if isinstance(noted, dict): [noted.pop(key, None) for key in (label, '')]
+    fg.update_state(change)
 
 
 # ---------------------------------------------------------------- recording
@@ -482,6 +711,8 @@ class Recorder:
     cancelled, or replaced by another job."""
     def __init__(self, serial):
         self.serial, self.job, self.last = serial, None, None          # last: (when, state, layer, {label: tray}) of the look before
+        self.told = None                                                # the key of the last job open() was asked about: a job matched to
+                                                                        # no slice is said once, also when no record opens and it is asked again
 
     def look(self, status, now=None):
         now = time.time() if now is None else now
@@ -493,16 +724,22 @@ class Recorder:
         if self.job is None and state in fg.BUSY: self.job = self.open(status, key, now)
         job = self.job
         if job is None: return
-        if last and now - last[0] > gl.GAP: self.unsound(f'not followed for {(now - last[0]) / 60:.0f} minutes')
+        if last and now - last[0] > gl.GAP: job['gap'] = True; self.unsound(f'not followed for {(now - last[0]) / 60:.0f} minutes')
         if status.get('mapping') != job['mapping'] and not job.get('remapped'):        # an AMS that refills from another tray may do this: the trace shows it
             job['remapped'] = [layer, status.get('mapping')]; self.unsound(f'its trays changed at layer {layer}')
+        # Objects skipped on the printer: the print draws less than it was sliced for, and its record, sound and whole,
+        # read as a gauge that counts short (a rate at the clip's edge), which counted every tray of the printer lower.
+        if status.get('s_obj'): self.unsound('objects were skipped on the printer')
         stepped = last and last[1] in fg.BUSY and state in ('RUNNING', 'PAUSE') and layer == last[2] + 1 and now - last[0] <= SAMPLE_SPAN
         for label, tr in job['trays'].items():
             t = trays.get(label)
             if t is None:
                 if label not in empty or state not in ('RUNNING', 'PAUSE') or tr.get('gone'): continue
-                if not tr.get('empty'): tr['empty'] = layer                     # the first look that shows it empty: one more to be sure
-                else: tr['gone'] = True; self.gone(label, tr, tr['empty'], now, status)
+                if tr.get('empty') is None:                                     # the first look that shows it empty: one more to be sure (None, not 0: layer 0 is a layer)
+                    tr['empty'], tr['fresh'] = layer, bool(last and tr.get('read') == (last[0], last[2]) and now - last[0] <= SAMPLE_SPAN and 0 <= layer - last[2] <= 1); continue
+                tr['gone'] = True
+                try: self.gone(label, tr, tr['empty'], now, status)
+                except OSError: tr['gone'] = False; raise                       # learned.json could not be written now: the next look records it
                 continue
             tr['empty'] = None
             g = t['grams']
@@ -511,7 +748,10 @@ class Recorder:
             if tr['last'] is not None and g > tr['last']: self.unsound(f'{label} read {tr["last"]:.0f} g, then {g:.0f} g')
             if g <= 0: self.unsound(f'{label} read 0 g' + (f' (it read {tr["last"]:.0f} g before)' if tr['last'] is not None else ''))
             if tr['last'] is not None and g < tr['last'] and same_spool(tr['spool'], spool(t)): tr['fed'] = tr['last'] if tr.get('fed') is None else min(tr['fed'], tr['last'])
-            tr['last'] = g
+            if tr.get('dry') and tr['spool'].get('id') and spool(t).get('id') == tr['spool']['id']:    # by the tag only: a spool without one is not told from another like it
+                if tr.get('back') is None: tr['back'] = g
+                elif g < tr['back']: self.back(label, tr)
+            tr['last'], tr['read'] = g, (now, layer)
             if tr['before'] is None and layer < 1 and state in fg.BUSY: tr['before'] = g
             if stepped:
                 if layer == 1: tr['start'] = g
@@ -528,9 +768,17 @@ class Recorder:
         elif state not in fg.BUSY: self.close('failed or cancelled' if state == 'FAILED' else f'it stopped without finishing ({state})', now)
 
     def open(self, status, key, now):
-        """A job record, or None when the job's trays cannot be named: then nothing of it can be told by tray."""
-        trays = fg.trays_of(status)[0]
-        s, pairs, _ = gl.paired(status, fg.load_state().get('slices', []), [t['label'] for t in trays])
+        """A job record, or None when the job's trays cannot be named: then nothing of it can be told by tray. Not sound
+        from the start when the plate is kept in several slices that fit the job and differ (gl.versions): which of them
+        the printer runs cannot be read, and the record took the newest one's grams. A job matched to no slice
+        (gl.unmatched) is said in the log, with why: only how low its trays fed is recorded of it. Up to now that went
+        unsaid, and learning had nothing of most prints of a project with several plates."""
+        trays, slices = fg.trays_of(status)[0], fg.load_state().get('slices', [])
+        s, pairs, _ = gl.paired(status, slices, [t['label'] for t in trays])
+        why = '' if s or key == self.told else gl.unmatched(status, slices)
+        self.told = key
+        if why: fg.log(f'{why}; learning records only how low its trays fed')
+        again = ['the plate was sliced again: which of its slices is printed cannot be told'] if len(gl.versions(status, slices)) > 1 else []
         labels = gl.mapped_labels(status)
         drawn = {l for l, _ in pairs} or ({l for l in labels if l} if labels and None not in labels else set())
         if not drawn: return None
@@ -538,12 +786,20 @@ class Recorder:
         if not parts.get('layers') or any(f['slot'] not in parts['layers'] for _, f in pairs): parts = None
         by_label = {t['label']: t for t in trays}
         return {'key': key, 'name': status.get('subtask_name') or '', 'opened': now, 'mapping': status.get('mapping'), 'profile': parts,
-                'slots': {l: [f['slot'] for m, f in pairs if m == l] for l in drawn}, 'sound': True, 'why': [], 'finished': None,
+                'slots': {l: [f['slot'] for m, f in pairs if m == l] for l in drawn}, 'sound': not again, 'why': again, 'finished': None,
                 'trays': {l: {'spool': spool(by_label[l]), 'before': None, 'start': None, 'samples': [], 'stride': 1, 'end_first': None, 'end': None,
                               'last': None, 'fed': None} for l in drawn if l in by_label and by_label[l]['grams'] is not None}}
 
     def unsound(self, why):
-        if why not in self.job['why']: self.job['sound'] = False; self.job['why'].append(why)
+        """Notes why the job's record is not sound: each reason once, the first WHY_MOST of them; the rest are counted."""
+        job = self.job; job['sound'] = False
+        if why in job['why']: return
+        if len(job['why']) < WHY_MOST: job['why'].append(why)
+        else: job.setdefault('more', set()).add(why)
+
+    @staticmethod
+    def reasons(job):
+        return job['why'] + ([f"and {len(job['more'])} more"] if job.get('more') else [])
 
     @staticmethod
     def given(job, label, first, last=None):
@@ -558,22 +814,45 @@ class Recorder:
 
     def gone(self, label, tr, layer, now, status):
         """A tray the job draws on was reported empty in two looks in a row while the job ran (from `layer`): a run-dry when
-        its last reading was low enough and the profile has the print drawing on it then; else its spool was taken out."""
+        its last reading was low enough and the profile has the print drawing on it then; else its spool was taken out.
+        Recorded only with the reading the tray had as it emptied: from the look before the first that showed it empty,
+        in a job followed without a gap. A reading from before the computer slept is what the tray read hours and many
+        grams earlier, and went into every tray of the printer as its reading at empty."""
         reading, job = tr['last'], self.job
-        if reading is None: return
+        if reading is None: self.unsound(f'{label} emptied before any reading of it'); return
         if not job['profile']:                                         # what the print draws on, and when, cannot be told
-            fg.log(f'{label} emptied during "{job["name"]}", a print not sliced on this computer: nothing learned from it')
+            fg.log(f'{label} emptied during "{job["name"]}", a print matched to no slice with a per-layer profile: nothing learned from it')
             self.unsound(f'{label} emptied'); return
         feeding = sum(self.given(job, label, max(0, layer - 1), layer + 1)) > 0
         if reading > DRY_MOST or not feeding:
             fg.log(f'{label}: a spool reading {reading:.0f} g was taken out during "{job["name"]}" at layer {layer}'
                    + ('' if feeding else ', where the print was not drawing on it') + ': not a run-dry, nothing learned from it')
             self.unsound(f'{label}: its spool was taken out'); return
+        if not tr.get('fresh') or job.get('gap'):
+            fg.log(f'{label} emptied during "{job["name"]}" at layer {layer}, but ' + ('the print was not followed all the way' if tr.get('fresh') else f'its last reading, {reading:.0f} g, was not from the look before')
+                   + ': a run-dry of which nothing is learned')
+            self.unsound(f'{label} emptied'); return
         needed = sum(self.given(job, label, layer))
-        keep(self.serial, label, 'dry', {'at': now, 'job': job['name'], 'reading': reading, 'layer': layer, 'needed': needed, 'spool': tr['spool'],
-                                         'print_error': status.get('print_error'), 'hms': status.get('hms')})
+        event = {'at': now, 'job': job['name'], 'reading': reading, 'layer': layer, 'needed': needed, 'spool': tr['spool'], 'print_error': status.get('print_error'), 'hms': status.get('hms')}
+        keep(self.serial, label, 'dry', event)
+        tr['dry'], tr['back'] = event, None
         fg.log(f'{label} ran dry at layer {layer} of "{job["name"]}" reading {reading:.0f} g; the job still needed {needed:.1f} g of it')
         self.unsound(f'{label} ran dry')
+
+    def back(self, label, tr):
+        """Takes back the run-dry this job noted for a tray: the spool it held then, by its tag, is in it again and its
+        reading falls, so it was lifted out and put back, not run dry. The tray may run dry later in the job."""
+        event = tr['dry']
+        with fg.state_lock():
+            history = load()
+            dries = history.get(self.serial, {}).get(label, {}).get('dry', [])
+            kept = [d for d in dries if (d.get('at'), d.get('reading'), d.get('job')) != (event['at'], event['reading'], event['job'])]
+            if len(kept) < len(dries): dries[:] = kept; save(history)
+        tr.update(dry=None, back=None, gone=False)
+        job, was, now_ = self.job, f'{label} ran dry', f'{label}: its spool was lifted out and put back'
+        job['why'] = [now_ if w == was else w for w in job['why']]
+        if was in job.get('more', ()): job['more'].remove(was); job['more'].add(now_)
+        fg.log(f'{label}: the spool that read {event["reading"]:.0f} g when the tray emptied is in it again and feeding: not a run-dry, taken back')
 
     @staticmethod
     def fed_at(tr):
@@ -584,10 +863,20 @@ class Recorder:
 
     def close(self, why, now=None):
         """Writes the job's records in one go: for every tray, the lowest reading it fed at; with a profile, its record and
-        score (forecast by the model as it stood before this job); then looks for a change in each scored tray's errors."""
-        job, self.job = self.job, None
-        now = time.time() if now is None else now
-        if why: job['sound'] = False; job['why'].append(why)
+        score (forecast by the model as it stood before this job); then looks for a change in each scored tray's errors.
+        The job leaves the recorder once that is written. When learned.json cannot be had at that moment (OSError: held
+        by another program past the write's retries), it stays, and the next look closes it again: taken off first, the
+        whole print's record was dropped for good. Any other failure would repeat at every look, so the job goes."""
+        job, now = self.job, time.time() if now is None else now
+        if why: self.unsound(why)
+        try: notes = self.write(job, now)
+        except OSError: raise
+        except Exception: self.job = None; raise
+        self.job = None
+        if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(self.reasons(job))})'))
+
+    def write(self, job, now):
+        """close's write of a job's records; returns the trays it wrote a record for."""
         with fg.state_lock():
             history = load()
             est, scored, notes = estimates(history.get(self.serial, {})), [], []
@@ -603,7 +892,7 @@ class Recorder:
                 record = {'at': job['opened'], 'job': job['name'], 'spool': tr['spool'], 'before': tr['before'], 'start': tr['start'], 'samples': tr['samples'],
                           'end_first': tr['end_first'], 'end': tr['end'], 'layer0': layer0, 'whole': whole, 'fed': fed,
                           'sliced': {'from': first, 'to': to, 'printed': printed, 'purge': purge}, 'remapped': job.get('remapped'),
-                          'sound': job['sound'], 'why': list(job['why'])}
+                          'sound': job['sound'], 'why': self.reasons(job)}
                 n = printed + purge + layer0
                 if job['sound'] and whole and tr['before'] is not None and n >= RATE_JOB_GRAMS:
                     learned, applied = forecast(est['trays'].get(label) or est['blank'], n)
@@ -617,10 +906,10 @@ class Recorder:
                 jobs = [j for j in since(h['jobs'], start) if j.get('score')]
                 i = change_found([j['score'] for j in jobs])
                 if i is not None:
-                    add(history, self.serial, label, 'changes', {'at': jobs[i]['at'], 'found': now, 'job': jobs[i]['job']})
-                    fg.log(f'{label}: its readings changed from "{jobs[i]["job"]}" on: what was learned of it before no longer counts')
+                    add(history, self.serial, label, 'changes', {'at': jobs[i].get('at', 0), 'found': now, 'job': jobs[i].get('job', '')})
+                    fg.log(f'{label}: its readings changed from "{jobs[i].get("job", "")}" on: its rate, its loss before the first layer and its scores start again from there')
             save(history)
-        if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(job["why"])})'))
+        return notes
 
 
 # ---------------------------------------------------------------- the command
@@ -641,22 +930,25 @@ def printed_and_purged(jobs):
 
 def report(history, names=None, learning=True, cfg=None):
     """learned: the text, line by line."""
-    names, on = names or {}, (cfg or {}).get('measured_reserve', True)
+    names, on = names or {}, (cfg or {}).get('measured_reserve', False)
     lines = [f"Learning from prints is {'on' if learning else 'off'}" + ('' if history else ': nothing recorded yet')]
     for serial, by_tray in sorted(history.items()):
         est = estimates(by_tray); p = est['printer']
         lines.append(names.get(serial, serial))
-        lines.append(f"  reserve: {reserve_words(serial, history, cfg)}" + (f"; forecasts fell short by up to {p['q']:.3f} x (print + {MARGIN_K:.0f} g)" if p['q'] is not None else ''))
+        need = lacking(p)
+        lines.append('  reserve: ' + ('the fixed one (measuring it from past prints is experimental, and off)' if not on else
+                                      f"the fixed one; to be measured it still needs {' and '.join(need)}" if need else 'measured, for a tray that has a reading at empty of its own')
+                     + (f"; forecasts fell short by up to {p['q']:.3f} x (print + {MARGIN_K:.0f} g)" if p['q'] is not None else ''))
         if p['rho'] is not None:
             lines.append(f"  printer: readings fall {p['rho']:.3f} g per sliced gram over {many(p['ratios'], 'print')} (ratios clipped to {p['clip'][0]:.3f}..{p['clip'][1]:.3f}); "
                          + ('trays are drawn to it fully (they cannot be told apart)' if p['k_rho'] is None else f"a tray's own prints count against {p['k_rho']:.1f} of the printer's"))
             lines.append('  by filament product (a report only): ' + '; '.join(f"{fid} {r:.3f} over {n} print{'s' if n != 1 else ''}" + (f" ({ci[0]:.3f}..{ci[1]:.3f})" if ci else '')
-                                                                              for fid, (r, n, ci) in sorted(p['products'].items())))
+                                                                              for fid, (r, n, ci) in sorted(p['products'].items(), key=lambda x: str(x[0]))))
         for label, h in sorted(by_tray.items()):
             t, jobs, dries = est['trays'][label], h.get('jobs', []), h.get('dry', [])
             lines.append(f"  {label}: {len(jobs)} print{'s' if len(jobs) != 1 else ''} recorded, {sum(1 for j in jobs if j.get('sound'))} sound, {len(t['scores'])} scored"
                          + (f"; {len(dries)} run-dr{'ies' if len(dries) != 1 else 'y'}" if dries else '') + (f"; weighed {len(h['weighs'])} time{'s' if len(h['weighs']) != 1 else ''}" if h.get('weighs') else ''))
-            if t['change']: lines.append(f"    a change in its readings was noticed on {day(t['change']['found'])}, from \"{t['change']['job']}\": what came before no longer counts")
+            if t['change']: lines.append(f"    a change in its readings was noticed on {day(t['change']['found'])}, from \"{t['change'].get('job', '?')}\": its rate, pre and scores start again from there")
             if t['scores']:
                 err = lambda f: sum(abs(s['fell'] - s[f]) for s in t['scores']) / len(t['scores'])
                 lines.append(f"    forecast of the fall, off by on average: learned {err('learned'):.1f} g, without learning {err('n'):.1f} g"
@@ -668,20 +960,18 @@ def report(history, names=None, learning=True, cfg=None):
                          + (f" (its own {m:.3f} over {len(t['rated'])} print{'s' if len(t['rated']) != 1 else ''}" + (f", 90 % interval {ci[0]:.3f}..{ci[1]:.3f}" if ci else '') + ')' if m is not None else
                             ' (no sound whole print of its own: the printer\'s)' if t['rho'] is not None else ': no sound whole print on this printer yet'))
             lines.append('    pre   ' + ('-' if t['pre'] is None else f"{t['pre']:.1f} g") + (f" (its own {t['loss'][0]:.1f} g over {many(len(t['lost']), 'print')})" if t['loss'][0] is not None else ''))
-            seen = [v for v, exact in t['obs'] if not exact]
+            seen = [v for v, _ in t['low']]
             source = {'own': 'from its own spools', 'printer': "from the printer's spools", 'spread': 'its spools, with their spread from spool to spool'}[t['a_from']]
             lines.append('    empty ' + (f"{t['a']:.0f} g: the most it reads with its spool empty ({source})" if t['a'] is not None else 'what it reads with its spool empty is not known') + '; seen: '
                          + (', '.join(f"{v:.0f} g {'ran dry' if k == 'dry' else 'weighed near empty'}" for k, v, _ in t['exact']) or 'no run-dry or weigh-in near empty')
                          + (f"; {len(seen)} spool{'s' if len(seen) != 1 else ''} still feeding at {min(seen):.0f} g or more" if seen else ''))
             for d in dries[-3:]:
-                lines.append(f"      ran dry {time.strftime('%d %b %H:%M', time.localtime(d['at']))} at layer {d['layer']} of \"{d['job']}\", reading {d['reading']:.0f} g"
-                             + (f", {d['needed']:.1f} g still to go" if d.get('needed') is not None else ''))
+                lines.append(f"      ran dry {time.strftime('%d %b %H:%M', time.localtime(d['at']))} at layer {d.get('layer', '?')} of \"{d.get('job', '?')}\", reading {d['reading']:.0f} g"
+                             + (f", {d['needed']:.1f} g still to go" if number(d.get('needed')) else ''))
             if measured(est, t, on): lines.append(f"    margin {t['q']:.3f} x (print + {MARGIN_K:.0f} g): the measured reserve is in use")
             else:
-                why = [x for x in (f"{SCORED_MIN - p['scored']} more scored prints on the printer" if p['scored'] < SCORED_MIN else '',
-                                   f"{SPREAD_DF - p['df']} more readings at empty in a tray that has one" if p['df'] < SPREAD_DF else '',
-                                   'a reading at empty of its own' if len(t['exact']) < OWN_EXACT_MIN else '', 'the setting is off' if not on else '') if x]
-                lines.append('    margin not in use: ' + (', '.join(why) or 'no bound yet'))
+                why = need + [x for x in ('a reading at empty of its own' + (' since the change' if t['start'] else '') if len(t['earned']) < OWN_EXACT_MIN else '', 'the setting is off' if not on else '') if x]
+                lines.append('    margin not in use: ' + ('; '.join(why) or 'no bound yet'))
             split = printed_and_purged(jobs)
             lines.append('    per gram printed / purged: ' + (f'{split[0]:.3f} / {split[1]:.3f} g (a report only, not used)' if split else 'not enough to tell'))
     return lines
