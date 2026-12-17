@@ -150,6 +150,23 @@ def test_check_judges_the_plates_of_a_file_together_as_well(state, tmp_path, mon
     assert fg.main(['check', exported(tmp_path, [480, 480])]) == 1 and 'Filament is tight for this print: Brackets.gcode.3mf all plates together' in capsys.readouterr().out
     assert fg.main(['check', exported(tmp_path, [400])]) == 0 and 'together' not in capsys.readouterr().out   # one plate: one answer
 
+def test_all_plates_together_adds_the_loss_before_the_first_layer_for_each_plate(state, tmp_path, monkeypatch, capsys):
+    """What a tray loses before the first layer (learned: guard_learn's pre) is lost at the start of every print, and "all
+    plates together" is a print of each plate. It was added once: three plates of 60 g on a tray that loses 4 g needed
+    184 g together, 8 g less than the three answers above it add up to."""
+    import guard_learn
+    monkeypatch.setattr(guard_learn, 'corrections', lambda *a, **k: {'C3': {'pre': 4.0, 'pre_note': 'loses about 4 g before the first layer'}})
+    running(monkeypatch, blue_reads(1000))
+    def needs(plates, *more, of='need'):
+        assert fg.main(['check', exported(tmp_path, plates), '--json', *more]) == 0
+        return [r['rows'][0].get(of) for r in json.loads(capsys.readouterr().out)]
+    assert needs([60, 60, 60]) == [64.0, 64.0, 64.0, 192.0]
+    assert needs([60, 60, 60], '--times', '2') == [128.0, 128.0, 128.0, 384.0]            # each copy of each plate is a start
+    other = gcode(weights='50.00', used='1', ids='GFA01;GFG02;GFA00')                     # the blue of another product: another filament, from the same spool
+    assert needs([60, other], of='together') == [None, None, 118.0]                       # judged together: 110 g and the two starts
+    both = fg.plates_together([fg.parse_plate(gcode()), fg.parse_plate(gcode(weights='60.00', used='1')), fg.parse_plate(gcode(weights='5.00,7.00', colours='#0A2989;#FFFFFF;#0A2989'))])
+    assert [(f['colour'], f['grams'], f['plates']) for f in both['filaments']] == [('#0A2989', 81.99, [1, 2, 3]), ('#C12E1F', 10.87, [1])]   # the plates it is printed on, each once
+
 def no_weight(weights='0.00,10.87', density='0,1.27,1.26', lengths=None, **more):
     """A G-code whose blue (slot 1) Bambu Studio gives 0.00 g: its profile has density 0, as a profile made by hand does
     until one is entered. lengths: the header's "total filament length [mm]", one for each filament in use."""

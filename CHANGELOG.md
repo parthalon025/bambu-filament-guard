@@ -138,6 +138,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `check FILE` ended in the largest of its answers' exit codes: a file with one plate that is not enough (2) and one that could not be checked (3) ended in 3, and a script that stops on 2 went on. It now ends in 2 when any answer is "not enough" or "not loaded", otherwise in 3 when any could not be checked; `--popup` shows that answer.
 - "Ignore for this project" was kept under the number Bambu Studio gives a plate's sliced file, which another plate of the project can have after Bambu Studio is started again: that plate, as short, was ignored as well. An ignore now also keeps the plate's layer count and each filament's sliced amount, and ends when the first differs or the second is more than 5 g from what it was (an ignore kept before this ignores nothing).
 - In a G-code whose header has no `; filament:` line, a filament at 0.00 g (a profile with density 0) was left out without a word, though the header gave it a length, and the plate was judged on its other filaments. A slot at 0.00 g with a length above 0 is now a filament without a weight there too: "unknown"; with no length to tell by it is taken as not in use, as before, and Limits says so.
+- For all plates of a file together, `check FILE` added what a tray was learned to lose before the first layer once: three plates could need less together than one by one. It is now added for each plate the filament is printed on.
 
 ## [1.4.0] - 2026-11-20
 

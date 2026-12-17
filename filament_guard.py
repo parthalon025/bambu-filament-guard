@@ -456,13 +456,15 @@ def plates_of_file(path):
 def plates_together(plates):
     """One plate that needs what the plates of a file need together, for "Print all plates": the grams of each filament
     added up over the plates. A filament is one material, colour, product and nozzle, whichever slot it is in; without
-    a weight on one plate (parse_plate) it has none in all."""
+    a weight on one plate (parse_plate) it has none in all. 'plates' of a filament: the plates it is printed on, by
+    their place in the file. Each of them is a print of its own, with a start of its own (assess)."""
     sums = {}
-    for plate in plates:
+    for n, plate in enumerate(plates, start=1):
         for f in plate['filaments']:
             key = (f['type'].upper(), f['colour'], f['fid'], f['nozzle'])
-            if key in sums: sums[key]['grams'] = None if None in (sums[key]['grams'], f['grams']) else sums[key]['grams'] + f['grams']
-            else: sums[key] = dict(f)
+            if key not in sums: sums[key] = dict(f, plates=[n]); continue
+            sums[key]['grams'] = None if None in (sums[key]['grams'], f['grams']) else sums[key]['grams'] + f['grams']
+            if n not in sums[key]['plates']: sums[key]['plates'].append(n)
     return {'printer_model': plates[0]['printer_model'], 'time': '', 'layers': None, 'filaments': list(sums.values())}
 
 def lines_of(stream, size=1 << 20):
@@ -927,8 +929,10 @@ def assess(fil, trays, cfg, times=1):
     row['sliced'] = need                                     # what the slicer says; the need below never falls under it
     # What was learned of the trays (guard_learn): the largest rate and loss before layer 1 of the matching spools, as
     # which of them the print draws on first cannot be read; so learning another tray first never lowers the need.
+    # The loss comes at every start: once for each copy, and of "all plates together" (plates_together) for each plate
+    # the filament is printed on. Added once for all of them, three plates together needed less than one by one.
     rho, pre = max(group, key=lambda t: t.get('rho') or 0), max(group, key=lambda t: t.get('pre') or 0)
-    need = row['need'] = need * max(1.0, rho.get('rho') or 1.0) + (pre.get('pre') or 0) * times
+    need = row['need'] = need * max(1.0, rho.get('rho') or 1.0) + (pre.get('pre') or 0) * times * len(fil.get('plates') or [1])
     if not known:
         whys = {}                                            # why each entered amount is out of date (guard_ledger.lapse): {reason: [trays]}
         for t in group:
@@ -1100,7 +1104,8 @@ def share_spools(rows, filaments, trays, cfg, times):
         shared = lambda them: ' + '.join(t['label'] for t in row['trays'] if any(t['label'] in labels[n] for n in them if n != i))
         if len(with_it) > 1:
             total = sum(filaments[n]['grams'] for n in with_it)
-            joint = assess(dict(fil, grams=total), trays, cfg, times)
+            starts = sorted({p for n in with_it for p in filaments[n].get('plates') or ()})    # of all plates together: the plates any of them is printed on
+            joint = assess(dict(fil, grams=total, plates=starts), trays, cfg, times)
             if SEVERITY[joint['status']] > SEVERITY[row['status']]: row['status'] = joint['status']
             row['note'] = (f"filaments {', '.join(str(rows[n]['slot']) for n in with_it)} share {shared(with_it)} and need {total * times:.0f} g together"
                            + (f": {joint['note']}" if joint['note'] else ''))
