@@ -152,3 +152,18 @@ def h2d_live(*groups, b4=None, extruder=0, **top):
     status['device']['extruder']['info'][extruder]['filam_bak'] = list(groups)
     if b4 is not None: status['ams']['ams'][0]['tray'][3] = ams_tray(3, 'PLA', 'FFFFFF', 'GFA00', b4, 'PLA Basic')
     return dict(status, **top)
+
+
+def project_3mf(path, index, name=None, sliced=None, listed=None):
+    """The project file Bambu Studio writes beside a temporary G-code (.<pid>.<n>.3mf) or saves: slice_info.config
+    names the plates sliced in it (sliced: indexes, default [index]), model_settings.config lists plates (listed:
+    [(index, name)], default the one). Returns the path."""
+    import zipfile
+    sliced = [index] if sliced is None else sliced
+    listed = [(index, name or '')] if listed is None else listed
+    info = ''.join(f'<plate><metadata key="index" value="{i}"/></plate>' for i in sliced)
+    settings = ''.join(f'<plate><metadata key="plater_id" value="{i}"/><metadata key="plater_name" value="{n}"/></plate>' for i, n in listed)
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('Metadata/slice_info.config', f'<?xml version="1.0"?><config><header/>{info}</config>')
+        z.writestr('Metadata/model_settings.config', f'<?xml version="1.0"?><config>{settings}</config>')
+    return str(path)

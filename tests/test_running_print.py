@@ -77,7 +77,7 @@ def test_a_job_is_matched_to_its_slice_whatever_plate_the_printer_names(state):
     assert gl.match_slice(job['subtask_name'], 625, slices, ['B2']) is None and gl.paired(job, slices, ['B2']) == (None, [], {'B2'})
     watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(job); watch.see(job)       # followed: the log says why, once
     assert (state / 'guard.log').read_text().count(f'job "{job["subtask_name"]}" (plate 1, 625 layers, 1 filament) is matched to no slice: it fits these alike, '
-                                                   'and no "Send print job" told them apart: plate 3, 625 layers, 358 g; plate 2, 625 layers, 801 g') == 1
+                                                   'and no "Send print job" told them apart: PETG plate, 625 layers, 358 g; PETG plate, 625 layers, 801 g') == 1
     gl.note_send([(SHELF, 2, shelf_plate(2)), (SHELF, 3, shelf_plate(3))], now=100.0)    # both could go: still alike
     assert gl.paired(job, fg.load_state()['slices'], ['B2'])[0] is None
     gl.note_send([(SHELF, 3, shelf_plate(3))], now=200.0)                                    # sent from a Bambu Studio that had sliced plate 3 alone

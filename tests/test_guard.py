@@ -450,7 +450,7 @@ def blue_print(monkeypatch, need, reads, title='Bracket', plate_no=1, folder=Non
     """The answer for a plate that needs `need` g of blue PLA, with a blue spool that reads `reads` g: sliced as plate
     plate_no of the project, into the session folder named (a temporary G-code the guard knows) when one is."""
     running(monkeypatch, spools((BLUE_PLA, reads)))
-    res = fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1')), CFG, title); res['pid'], res['plate_no'] = 1, plate_no
+    res = fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1')), CFG, title); res['pid'], res['plate_no'], res['plate_index'] = 1, plate_no, plate_no
     if folder: res['gcode'] = str(folder / 'Metadata' / f'.1.{plate_no - 1}.gcode')
     return res
 
@@ -701,7 +701,7 @@ class Icon:
 
 def answer(plate_no, status, title='Bracket', pid=1, error=None, **more):
     """An answer as evaluate gives it, cut down to what the guard reads to show it: one filament with this result."""
-    return dict({'title': title, 'plate_no': plate_no, 'pid': pid, 'error': error, 'worst': status, 'times': 1, 'rows': [{'slot': 1, 'status': status}],
+    return dict({'title': title, 'plate_no': plate_no, 'plate_index': plate_no, 'pid': pid, 'error': error, 'worst': status, 'times': 1, 'rows': [{'slot': 1, 'status': status}],
                  'printer': {'model': 'Bambu Lab H2D', 'state': 'IDLE'}}, **more)
 
 def warned(first, *then, cfg=CFG, **how):
@@ -1089,7 +1089,7 @@ def test_a_warning_found_for_send_print_job_shows_though_the_dialog_has_closed(s
     project_of(tmp_path, monkeypatch, [TOO_MUCH, FINE])
     guard = guard_with(); guard.tray = Icon(); at_send(guard)
     assert guard.card.shown == [('show', 0)] and guard.card.where is None and guard.card.res['plate_no'] == 1
-    assert guard.tray.was == [('danger', 'Not enough filament for this print · Farm, plate 1')]
+    assert guard.tray.was == [('danger', 'Not enough filament for this print · Farm, PLA plate')]
     project_of(tmp_path, monkeypatch, [FINE, FINE])                                          # nothing to warn of: nothing shows, as beside the dialog
     guard = guard_with(); guard.tray = Icon(); at_send(guard)
     assert guard.card.shown == [] and guard.tray.was == []
@@ -2175,7 +2175,7 @@ def test_the_line_under_a_full_cards_headline_wraps_like_its_footnote(state, mon
     import guard_ui
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
     title = ' '.join(['A bracket for the shelf in the hall, second try with the thicker walls and the holes moved 3 mm to the left'] * 2)
-    res = dict(fg.evaluate(fg.parse_plate(gcode()), CFG, title), plate_no=2)
+    res = dict(fg.evaluate(fg.parse_plate(gcode()), CFG, title), plate_no=2, plate_index=2)
     under, footnote = [w for w in card_widgets(monkeypatch, res) if type(w).__name__ == 'Label' and (title in w.k['text'] or w.k['text'].startswith('Spools as the'))]
     banner = guard_ui.WRAP - guard_ui.SIZE['mark'] - 2 * guard_ui.PAD['md']                 # in the banner, beside the mark: the card no wider than the footnote
     assert under.k['text'].startswith(title + ' · plate 2 · Bambu Lab H2D') and (under.k['wraplength'], footnote.k['wraplength']) == (banner, guard_ui.WRAP)
@@ -2324,11 +2324,11 @@ def test_at_send_print_job_a_plate_that_cannot_be_read_is_one_that_was_not_check
     _, odd, writing = project_of(tmp_path, monkeypatch, [FINE, gcode(used=None), gcode(complete=False)])   # plate 2: totals that cannot be placed; plate 3: not all there yet
     guard = guard_with(); at_send(guard); res = guard.card.res
     assert guard.card.shown == [('show', 0)] and guard.card.where == 4321 and guard.rank(res) == (1, 0)
-    assert (res['plate_no'], res['title'], res['error']) == (3, 'Farm', 'Bambu Studio is still writing the G-code of plate 3')   # the newest of the two
+    assert (res['plate_no'], res['title'], res['error']) == (3, 'Farm', 'Bambu Studio is still writing the G-code of a plate')   # the newest of the two
     writing.unlink(); guard = guard_with(); at_send(guard); res = guard.card.res
-    assert (res['plate_no'], res['error']) == (2, 'the G-code of plate 2 cannot be read (2 filament totals for 3 filaments and no "; filament:" line to place them)')
+    assert (res['plate_no'], res['error']) == (2, 'the G-code of a plate cannot be read (2 filament totals for 3 filaments and no "; filament:" line to place them)')
     log = (state / 'guard.log').read_text()
-    assert log.count('at "Send print job": Enough filament for this print: Farm') == 2 and 'at "Send print job": Filament could not be checked: Farm |   the G-code of plate 2 cannot be read' in log
+    assert log.count('at "Send print job": Enough filament for this print: Farm') == 2 and 'at "Send print job": Filament could not be checked: Farm |   the G-code of a plate cannot be read' in log
     odd.write_text(gcode(weights=TOO_MUCH)); again = []                                      # sliced again, and "Check again" on that card: the file is read anew
     monkeypatch.setattr(guard, 'deliver', lambda new, **how: again.append(new)); guard.recheck(res); guard.todo.get(timeout=5)()
     assert (again[0]['plate_no'], again[0]['error'], again[0]['worst']) == (2, None, 'SHORT')

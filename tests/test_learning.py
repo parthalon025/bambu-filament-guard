@@ -88,7 +88,7 @@ def test_a_job_is_recorded_from_its_slice_whatever_plate_the_printer_names(state
     gn.forget(); taller = lambda state, layer, status, t: (dict(pot_job(state, layer, status, t)[0], total_layer_num=12), t)
     run_job(gn.Recorder('SERIAL'), fault=taller, task='32')                                   # a job of 12 layers: no slice fits it
     assert 'jobs' not in gn.load()['SERIAL']['C3'] and (state / 'guard.log').read_text().count(
-        'job "Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Pot" fits it: plate 3, 10 layers, 41 g; '
+        'job "Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Pot" fits it: a plate, 10 layers, 41 g; '
         'learning records only how low its trays fed') == 1
 
 def test_the_end_reading_is_the_one_a_minute_after_the_print_finished(state):
