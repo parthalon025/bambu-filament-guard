@@ -1504,6 +1504,33 @@ def report_text(res):
     if picks: lines.append('  trays to pick: ' + '; '.join(picks))
     return '\n'.join(lines)
 
+def plan_text(res):
+    """The recommended trays for "Send print job", one line each: '1  Bambu PLA Basic -> C2'. '' without a plan (res['plan'])."""
+    names = {r['slot']: r['name'] or r['type'] for r in res.get('rows') or []}
+    return '\n'.join(f"{x['slot']}  {names.get(x['slot'], '')} -> {x['tray']}" for x in res.get('plan') or [])
+
+def apply_text(res, plan, filled, dialog):
+    """What "Apply recommended" tells: the plan as text (the trays to pick), and, when it filled "Send print job", what went in and what did not."""
+    if not plan: return 'There is no recommended plan for this plate.'
+    def one(x): return f"{x['slot']} -> {x['tray']}" if isinstance(x, dict) and 'slot' in x and 'tray' in x else str(x)
+    pick = plan_text(dict(res, plan=plan))
+    if filled is None:
+        return ('Pick these trays in "Send print job":\n' if dialog else 'Pick these trays in "Send print job" (it is not open):\n') + pick
+    out = ('Put into "Send print job": ' + ', '.join(one(x) for x in filled.get('filled') or []) + '. ') if filled.get('filled') else ''
+    if filled.get('failed'): out += 'Not set, pick by hand: ' + ', '.join(one(x) for x in filled['failed']) + (f" ({filled['reason']})" if filled.get('reason') else '') + '.'
+    elif not out: out = filled.get('reason') or 'Nothing was set.'
+    return out + '\nSend is yours to press.'
+
+def restock_text(res):
+    """The restock list of res['insights'], one spool a line, for the clipboard. '' when there is none."""
+    out = []
+    for x in ((res.get('insights') or {}).get('restock') or []):
+        days = x.get('days_left')
+        out.append(f"{x.get('label', '')} {x.get('name') or x.get('type') or ''}".strip() + (f": {x['grams']:.0f} g left" if isinstance(x.get('grams'), (int, float)) else '')
+                   + (f", {x['per_week']:.0f} g a week" if isinstance(x.get('per_week'), (int, float)) else '')
+                   + (f", {days:.0f} days left" if isinstance(days, (int, float)) else ', not enough history') + (f" ({x['note']})" if x.get('note') else ''))
+    return '\n'.join(out)
+
 def exit_code(res):
     if res['error']: return 3
     return {0: 0, 1: 1, 2: 1, 3: 1, 4: 2}[SEVERITY[res['worst']]]
@@ -1700,6 +1727,13 @@ def ignore_covers(entry, res):
     return len(was) == len(now) and all(as_accepted(old, new) for old, new in zip(was, now))
 
 
+ACTIONS = {}                                              # what Guard.act does for a name the guard does not know: name -> fn(guard, res, arg)
+
+def register_action(name, fn):
+    """Adds an action for Guard.act (a button of the card, registered with guard_ui.register_button, names it). The guard's own names stand."""
+    ACTIONS[name] = fn
+
+
 class Guard:
     """The running guard: it shows every answer, and does what the card and the icon ask for. Everything that
     touches the card runs on the Tk thread, through `todo`; asking the printer takes seconds and runs on threads of
@@ -1888,6 +1922,65 @@ class Guard:
             try: guard_learn.asked(res['printer']['serial'], arg['label'])
             except OSError as e: log(f"{arg['label']}: that a weigh-in was offered could not be noted ({e.__class__.__name__}: {e}): it may be offered again")
         elif name == 'weigh': self.weigh_in(res, *arg)
+        elif name == 'tab':
+            if self.card.tab != arg: self.card.select(arg)
+        elif name == 'copy': self.copy(res, arg)
+        elif name == 'all_plates': self.all_plates(res)
+        elif name == 'apply': self.apply(res)
+        elif name in ACTIONS:
+            try: ACTIONS[name](self, res, arg)
+            except Exception as e:                            # an action added from outside must not end the guard's loop
+                log(f'the action {name} failed: {e.__class__.__name__}: {e}'); self.card.tell(f'That did not work ({e.__class__.__name__}).', 'danger')
+
+    def copy(self, res, tab=None):
+        """The plain-text answer on the clipboard; on the Insights tab, the restock list."""
+        text = restock_text(res) if tab == 'insights' else report_text(res)
+        if not text: self.card.tell('Nothing to copy.'); return
+        self.root.clipboard_clear(); self.root.clipboard_append(text)
+        self.card.tell('Restock list copied.' if tab == 'insights' else 'Answer copied.')
+
+    def all_plates(self, res):
+        """Checks the plates of the project together (check_all, as `check --all` does)."""
+        path = newest_gcode(res.get('pid'))
+        if not path: self.card.tell('No sliced plate found.', 'warn'); return
+        self.card.tell('Checking all plates…')
+        def then(out):
+            if isinstance(out, dict) and 'rows' in out:
+                out.setdefault('pid', res.get('pid')); out.setdefault('at', time.time()); self.deliver(out, full=True, beside=self.card.beside)
+            else: self.card.tell(str(out) if out else 'Nothing to report.')
+        self.later(lambda: check_all(path, self.cfg), then, lambda: self.card.tell('The plates could not be checked together; the log has why.', 'danger'))
+
+    def apply(self, res):
+        """"Apply recommended": checks the plate again, as the plan would print it, and takes the advice. When "Send print job" is open
+        the trays are put into it (guard_send.fill); otherwise they are shown to pick by hand. Never presses Send, never asks the
+        printer anything beyond the check, and notes in the state file that the advice was taken."""
+        import guard_ui
+        def work():
+            new = self.again(res)
+            if new.get('error'): new = res                    # the printer could not be asked now: the advice of the card stands
+            plan = new.get('plan') or res.get('plan') or []
+            dialogs = guard_ui.send_dialogs() if plan else {}
+            filled, guard_send = None, None
+            if dialogs:
+                try: import guard_send
+                except ImportError: pass
+                if guard_send:
+                    pid = res.get('pid') if res.get('pid') in dialogs.values() else next(iter(dialogs.values()))
+                    filled = guard_send.fill(pid, plan, new)          # the fresh answer: fill checks the dialog shows this plate, and names the trays
+            summary = getattr(guard_send, 'summary', None) if filled is not None else None
+            return new, plan, next(iter(dialogs), None), filled, (summary(filled) if summary else None)
+        def then(out):
+            new, plan, dialog, filled, said = out
+            beside = dialog if dialog and guard_ui.visible(dialog) else (self.card.beside if guard_ui.visible(self.card.beside) else None)
+            self.deliver(new, full=True, beside=beside)
+            text = said or apply_text(new, plan, filled, bool(dialog))
+            self.card.tell(text, 'warn' if not plan or (filled or {}).get('failed') else 'ok')
+            log(f"{res['title']}: apply recommended: " + text.replace('\n', ' | '))
+            if plan:
+                try: update_state(lambda st: st.setdefault('advice', {}).__setitem__(res['title'], {'at': time.time(), 'plan': plan, 'filled': bool(filled and filled.get('filled'))}))
+                except OSError as e: log(f'that the advice was taken could not be noted ({e.__class__.__name__}: {e})')
+        self.card.tell('Checking the plate as the plan would print it…')
+        self.later(work, then, lambda: self.card.tell('The plate could not be checked again; the log has why.', 'danger'))
 
     def weigh_in(self, res, tray, grams, told=None):
         """A weigh-in saved in its window: kept only against a reading the printer gives now. It was set against the reading

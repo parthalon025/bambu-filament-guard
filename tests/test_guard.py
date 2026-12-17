@@ -487,11 +487,14 @@ def test_the_card_says_that_an_ignore_is_for_this_plate(state, monkeypatch):
     """An ignore is kept per plate of a project, as the full card's footnote and the docs say: another plate of that
     project still warns. The button said "Ignore for this project", and the one line of an ignored finding "Ignored
     for this project": more than the guard does."""
+    import guard_ui
     first = blue_print(monkeypatch, 60, 55); ignored = dict(first, ignored=True)
-    assert card_shown(monkeypatch, first)[1] == ['Check again', 'Ignore for this plate']
+    tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar
+    bar = lambda buttons: [b for b in buttons if b not in tabs]
+    assert bar(card_shown(monkeypatch, first)[1]) == ['Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
     assert card_shown(monkeypatch, ignored, brief=8)[:2] == (['Not enough filament for this print', 'Ignored for this plate'], ['Details'])
     labels, buttons, _ = card_shown(monkeypatch, ignored)
-    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and buttons == ['Check again', 'Stop ignoring']
+    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and bar(buttons) == ['Copy', 'Check all plates', 'Check again', 'Stop ignoring']
 
 @pytest.mark.windows
 def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_project(state, tmp_path, monkeypatch):
@@ -1292,7 +1295,7 @@ def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_
     place the README and README.txt give: inside your user folder, where no other account can change what is started
     at each logon."""
     links = {link.split('#')[0] for link in fg.re.findall(r'\]\((?!https?:|#)([^)]+)\)', document('README.md'))}
-    copied = fg.re.search(r"for name in \(('README\.md'[^)]*)\)", document('build.py')).group(1)
+    copied = fg.re.search(r"for name in \(([^)]*'README\.md'[^)]*)\)", document('build.py')).group(1)   # wherever README.md stands in the tuple
     assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
     assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
 
@@ -2243,8 +2246,9 @@ def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2))); res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
     edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
     for theme in ('light', 'dark'):
-        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button']
-        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this plate']
+        tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar: they have no border
+        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button' and w.k['text'] not in tabs]
+        assert [w.k['text'] for w in buttons] == ['Apply recommended', 'Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
         assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
     assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
 
