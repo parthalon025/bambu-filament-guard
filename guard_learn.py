@@ -223,12 +223,14 @@ def keep(serial, label, kind, item, most=None):
         history = load(); add(history, serial, label, kind, item); save(history)
 
 def whose(history, label, printer, names, kind=None):
-    """The serial of the printer whose tray `label` is meant (one with records of `kind`, when a kind is given): the one
-    `printer` names (its serial, or its model as names maps serials to models), or the only one there is. ValueError, in
-    words, when there is none, or more than one and none is named."""
-    mine = [s for s, trays in history.items() if (trays.get(label, {}).get(kind) if kind else label in trays) and (printer is None or printer in (s, names.get(s)))]
+    """(the serial of the printer whose tray `label` is meant, the tray's name as it is kept): a tray with records of
+    `kind`, when a kind is given, named in any case of letters (c3 is C3, ext is Ext), on the printer `printer` names
+    (its serial, or its model as names maps serials to models), or on the only one there is. ValueError, in words,
+    when there is none, or more than one and none is named."""
+    mine = [(s, l) for s, trays in history.items() for l, h in trays.items()
+            if l.casefold() == label.casefold() and (h.get(kind) if kind else True) and (printer is None or printer in (s, names.get(s)))]
     if not mine: raise ValueError({'weighs': f'no weigh-in of {label} is kept', 'dry': f'no run-dry of {label} is kept'}.get(kind, f'nothing is learned of a tray {label}') + (f' on {printer}' if printer else ''))
-    if len(mine) > 1: raise ValueError(f"{label} is a tray of more than one printer: name one with --printer ({', '.join(names.get(s, s) for s in mine)})")
+    if len(mine) > 1: raise ValueError(f"{mine[0][1]} is a tray of more than one printer: name one with --printer ({', '.join(names.get(s, s) for s, _ in mine)})")
     return mine[0]
 
 def forget(label=None, printer=None, names=None):
@@ -249,7 +251,7 @@ def forget(label=None, printer=None, names=None):
             if whole: fg.write_json(aside, whole, separators=(',', ':')); what += f', kept aside as {aside},'
             history = {s: trays for s, trays in history.items() if s not in mine}
         else:
-            serial = whose(history, label, printer, names)
+            serial, label = whose(history, label, printer, names)
             del history[serial][label]
             what = f'what was learned of {label} on {names.get(serial, serial)}'
         save(history)
@@ -264,7 +266,7 @@ def forget_weigh(label, printer=None, names=None):
     Returns what was taken back, in words; ValueError when there is none, or it cannot be told which printer's."""
     with fg.state_lock():
         history, names = load(), names or {}
-        serial = whose(history, label, printer, names, 'weighs')
+        serial, label = whose(history, label, printer, names, 'weighs')
         w = history[serial][label]['weighs'].pop()
         save(history)
     what = f"the weigh-in of {label} on {names.get(serial, serial)} of {day(w['at'])}, {w['weight']:.0f} g on a spool that read {w['reading']:.0f} g,"
@@ -276,7 +278,7 @@ def forget_dry(label, printer=None, names=None):
     hand while the print drew on it) is the reading at empty of every tray of the printer for as long as it is kept."""
     with fg.state_lock():
         history, names = load(), names or {}
-        serial = whose(history, label, printer, names, 'dry')
+        serial, label = whose(history, label, printer, names, 'dry')
         d = history[serial][label]['dry'].pop()
         save(history)
     what = f"the run-dry of {label} on {names.get(serial, serial)} of {day(d['at'])}, reading {d['reading']:.0f} g" + (f" in \"{d['job']}\"" if d.get('job') else '') + ','

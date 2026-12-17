@@ -462,6 +462,19 @@ def test_forget_with_a_printer_and_no_tray_forgets_that_printer_only(state, monk
     assert set(gn.load()) == {'S1AAA', 'S2BBB', 'S3CCC'}
     assert fg.main(['learned', '--forget']) == 0 and gn.load() == {}                         # with no printer named: everything, as before
 
+def test_a_tray_is_named_in_any_case_of_letters_when_forgetting(state, monkeypatch, capsys):
+    """`learned --forget c3` answered "nothing is learned of a tray c3": tray names were matched letter for letter, and
+    the same for --forget-weigh and --forget-dry, and for Ext, the external spool. A tray's name is matched whatever
+    the case, and the answer names the tray as the guard does."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(OSError('no Bambu Studio here')))
+    spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}
+    gn.keep('S1', 'C3', 'dry', empty_at(20.0)); gn.weigh('S1', 'C3', 110.0, 92.0, spool, now=50.0); gn.keep('S1', 'Ext', 'dry', empty_at(9.0))
+    assert fg.main(['learned', '--forget-weigh', 'c3']) == 0 and capsys.readouterr().out.startswith('the weigh-in of C3 on S1 of ') and gn.load()['S1']['C3']['weighs'] == []
+    assert fg.main(['learned', '--forget-dry', 'c3']) == 0 and capsys.readouterr().out.startswith('the run-dry of C3 on S1 of ') and gn.load()['S1']['C3']['dry'] == []
+    assert fg.main(['learned', '--forget', 'c3']) == 0 and capsys.readouterr().out == 'what was learned of C3 on S1 is forgotten\n' and set(gn.load()['S1']) == {'Ext'}
+    assert fg.main(['learned', '--forget', 'EXT']) == 0 and capsys.readouterr().out == 'what was learned of Ext on S1 is forgotten\n' and gn.load()['S1'] == {}
+    assert fg.main(['learned', '--forget', 'c4']) == 1 and capsys.readouterr().out == 'nothing is learned of a tray c4\n'
+
 def test_a_print_sent_right_after_one_finished_is_recorded_and_the_first_counts_as_finished(state):
     benchy()
     def quick(rec, t, before, task):                                                     # FINISH seen twice, 15 s apart: not yet settled

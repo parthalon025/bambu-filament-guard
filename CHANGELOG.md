@@ -91,6 +91,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A plate sliced again with another result, while its earlier slice was still kept for the job on the printer, was learned from with the newer slice's grams whichever of the two was printed: a reading that fell 42 g against 31 g sliced became the tray's rate. Which slice a printer runs cannot be read, so such a print's record is now kept as not sound.
 - A reading that ticked 1 g up and down during a print gave the print's record one more reason for every tick ("C3 read 948 g, then 949 g"): 401 reasons for 400 layers, 12.7 kB in `learned.json` and one line of 10.9 kB in the log. A record now keeps each reason once and the first ten, and counts the rest ("and 391 more").
 - A tray that emptied before the first layer, while the print's start ran, was never taken for emptied: a spool that ran dry there was not recorded as a run-dry, and one taken out left the print's record in use. It is now seen as at any other layer.
+- `learned --forget c3` answered "nothing is learned of a tray c3": a tray's name was matched letter for letter. `--forget`, `--forget-weigh` and `--forget-dry` now take a tray's name in any case of letters.
 
 ## [1.4.0] - 2026-11-20
 
