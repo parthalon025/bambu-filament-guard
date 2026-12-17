@@ -10,7 +10,7 @@ import pytest
 
 import filament_guard as fg
 import guard_ledger as gl
-from helpers import CFG, gcode, sliced, e, running, blue_reads
+from helpers import CFG, gcode, sliced, e, running, blue_reads, spool
 
 
 def profile_of(body, weights, layers=3, why=None, **more):
@@ -164,8 +164,21 @@ def test_a_filament_in_use_that_bambu_studio_gives_no_weight_is_kept_without_one
     assert kept(no_weight(density='1.24,1.27,1.26', lengths='310.52,3600.10')) == [(1, '#0A2989', None, 1.24), (3, '#C12E1F', 10.87, 1.26)]   # by its length alone
     assert kept(no_weight(density='1.24,1.27,1.26', lengths='0.00,3600.10')) == [(3, '#C12E1F', 10.87, 1.26)]    # named, and not used: as before
     assert kept(no_weight(density='1.24,1.27,1.26')) == [(3, '#C12E1F', 10.87, 1.26)]                             # nothing says it is used
-    assert [f['slot'] for f in fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None))['filaments']] == [2, 3]   # no "; filament:" line: a slot at 0 is not in use
+    assert [f['slot'] for f in fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None))['filaments']] == [2, 3]   # no "; filament:" line and no length: a slot at 0 is taken as not in use
     assert kept(gcode()) == [(1, '#0A2989', 9.99, 1.26), (3, '#C12E1F', 10.87, 1.26)]
+
+def test_a_length_tells_a_filament_without_a_weight_where_no_filament_line_names_the_slots(state, monkeypatch):
+    """A header without "; filament:" gives every slot a total. A slot at 0.00 g whose length is above 0 is printed (its
+    profile has density 0): it was dropped without a word and the plate judged on the other filaments alone. With no
+    length to tell by, a slot at 0 is taken as not in use, as before (docs/limits.md)."""
+    kept = lambda **header: [(f['slot'], f['grams']) for f in fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None, **header))['filaments']]
+    assert kept(lengths='310.52,1650.00,3600.10') == kept(lengths='310.52,1650.00,3600.10', density='1.24,1.27,1.26') == [(1, None), (2, 5.0), (3, 10.87)]
+    assert kept(lengths='0.00,1650.00,3600.10') == [(2, 5.0), (3, 10.87)]                 # a length of 0: not in use
+    assert kept() == kept(lengths='310.52,1650.00') == [(2, 5.0), (3, 10.87)]             # no length, or lengths that are not one for each total: nothing to tell by
+    running(monkeypatch, {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'tray': [spool(0, 1000, 'PLA', '0A2989'), spool(1, 1000, 'PETG', 'FFFFFF'), spool(2, 1000, 'PLA', 'C12E1F')]}]}})
+    res = fg.evaluate(fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None, lengths='310.52,1650.00,3600.10')), CFG, 'Vase')
+    assert [(r['slot'], r['status'], r['need']) for r in res['rows']] == [(1, 'UNKNOWN', None), (2, 'OK', 5.0), (3, 'OK', 10.87)]
+    assert res['worst'] == 'UNKNOWN' and fg.exit_code(res) == 1 and res['rows'][0]['note'].startswith('Bambu Studio gives no weight for this filament')
 
 def test_a_plate_with_no_filament_the_guard_can_weigh_is_not_checked(state, tmp_path, monkeypatch, capsys):
     """Every filament in use at 0.00 g: no row to judge, and the worst of no rows read "Enough filament for this print",

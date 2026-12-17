@@ -418,8 +418,11 @@ def parse_plate(text):
         if grams <= 0:
             # 0.00 g is also what Bambu Studio writes for a filament that is printed, when its profile has density 0 (a
             # profile made by hand, until one is entered). Dropped as not in use, a two-colour plate once read "enough" on
-            # the other colour alone. In use: named by "; filament:", and with a length, or a density of 0.
-            if not used or not (at(lengths, n, 0.0) > 0 or at(densities, slot, None) == 0): continue
+            # the other colour alone. In use: with a length above 0, whether or not "; filament:" names the slots (a header
+            # without that line gives every slot a total); or named by "; filament:" and of density 0. A header without
+            # that line and without a length for each total has nothing to tell a slot that is not used from one that
+            # cannot be weighed: there a slot at 0 is left out, as it always was (docs/limits.md).
+            if not (at(lengths, n, 0.0) > 0 or used and at(densities, slot, None) == 0): continue
             grams = None
         filaments.append({'slot': slot, 'type': at(types, slot, '?'), 'fid': at(fids, slot), 'colour': at(colours, slot, '#808080')[:7].upper(),
                           'name': re.sub(r'\s*@.*$', '', at(names, slot)), 'grams': grams,
