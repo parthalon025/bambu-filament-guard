@@ -1737,6 +1737,32 @@ def test_the_amount_window_opens_on_the_screen_its_card_is_on(monkeypatch):
     del asked[:]; assert placed((1160, 440), (0, 0, 1920, 1040), owner=None) == '+1160+292' and asked == [1]   # a card with no window of Bambu Studio's: by a window of its own
 
 @pytest.mark.windows
+def test_a_card_larger_than_bambu_studios_window_stays_on_its_screen(monkeypatch):
+    """In the corner the card was put by the window's bottom right edge and nothing else: one larger than a small window
+    stood with its header, its ✕ and its headline off the screen (1500 by 900 pixels in a window of 1366 by 728: at
+    '+-224+-228'). It is held to the work area of the screen that window is on, the card's top left corner first, as
+    the card beside a dialog is."""
+    import guard_ui, types
+    def placed(window, area, size=(300, 100), scale=1.0):
+        class User32:
+            IsIconic = staticmethod(lambda hwnd: 0)
+            def GetClientRect(self, hwnd, r): r._obj.right, r._obj.bottom = window[2] - window[0], window[3] - window[1]
+            def ClientToScreen(self, hwnd, p): p._obj.x += window[0]; p._obj.y += window[1]
+        monkeypatch.setattr(guard_ui, 'u32', User32()); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
+        monkeypatch.setattr(guard_ui, 'work_area', lambda hwnd: types.SimpleNamespace(left=area[0], top=area[1], right=area[2], bottom=area[3]))
+        tk_stand_in(monkeypatch); Toplevel = sys.modules['tkinter'].Toplevel
+        for name, value in (('winfo_reqwidth', size[0]), ('winfo_reqheight', size[1]), ('winfo_fpixels', 96.0 * scale)):
+            monkeypatch.setattr(Toplevel, name, lambda self, *a, value=value: value)
+        card = guard_ui.Card(None); card.win, card.owner = Toplevel(), 77; card.follow()
+        return card.win.k['geometry']
+    assert placed((0, 0, 1920, 1040), (0, 0, 1920, 1040)) == '+1530+884'                     # where it fits, as before: 90 and 56 pixels from the window's edges at 100 %
+    assert placed((0, 0, 1920, 1040), (0, 0, 1920, 1040), scale=1.5) == '+1485+856'          # and 135 and 84 at 150 %
+    assert placed((0, 0, 1366, 728), (0, 0, 1366, 728), size=(1500, 900)) == '+0+0'          # larger than the window and its screen: the header is what shows
+    assert placed((0, 0, 1366, 728), (0, 0, 1366, 728), size=(300, 900)) == '+976+0'         # too high alone
+    assert placed((-1920, 0, -554, 728), (-1920, 0, 0, 1040), size=(1500, 900)) == '+-1920+0'   # on a screen left of the primary one: held to that screen
+    assert placed((1500, 200, 2500, 900), (0, 0, 1920, 1040)) == '+1620+744'                 # a window with its corner past the screen's edge: the card is not out there with it
+
+@pytest.mark.windows
 def test_asking_for_a_screens_work_area_makes_no_new_type_each_time():
     """work_area defined its MONITORINFO structure inside the function: a class for every call, and ctypes keeps the
     pointer type of each for good. 6 kB a call, 2.5 calls a second while a card stands beside a dialog."""

@@ -185,9 +185,11 @@ class Card:
             u32.GetWindowRect(owner, ctypes.byref(r))
             x = r.right + gap if r.right + gap + w <= area.right else r.left - gap - w
             spot = (max(area.left, x), max(area.top, min(r.top, area.bottom - h)))
-        else:                                                                # in the bottom right corner of the main window
-            r, p = wt.RECT(), wt.POINT(); u32.GetClientRect(owner, ctypes.byref(r)); p.x, p.y = r.right, r.bottom; u32.ClientToScreen(owner, ctypes.byref(p))
-            spot = (p.x - int(CARD_RIGHT * scale) - w, p.y - int(CARD_BOTTOM * scale) - h)
+        else:                                                                # in the bottom right corner of the main window, and on the screen that window is on:
+            r, p, area = wt.RECT(), wt.POINT(), work_area(self.owner)        # put by the corner alone, a card larger than the window had its header, ✕ and headline off the screen
+            u32.GetClientRect(owner, ctypes.byref(r)); p.x, p.y = r.right, r.bottom; u32.ClientToScreen(owner, ctypes.byref(p))
+            x, y = p.x - int(CARD_RIGHT * scale) - w, p.y - int(CARD_BOTTOM * scale) - h
+            spot = (max(area.left, min(x, area.right - w)), max(area.top, min(y, area.bottom - h)))
         if spot != self.spot: self.spot = spot; self.win.geometry(f'+{spot[0]}+{spot[1]}')
 
     # -- building blocks
