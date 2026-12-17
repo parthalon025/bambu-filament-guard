@@ -643,6 +643,11 @@ def asked(serial, label, now=None):
     now = time.time() if now is None else now
     fg.update_state(lambda s: s.setdefault('weigh_asked', {}).setdefault(serial, {}).update({label: now, '': now}))
 
+def unasked(serial, label):
+    """Takes back that a weigh-in was offered for a tray (asked), the day's one offer with it: its weigh-in was refused,
+    and the next check may offer it again."""
+    fg.update_state(lambda s: [s.get('weigh_asked', {}).get(serial, {}).pop(key, None) for key in (label, '')])
+
 
 # ---------------------------------------------------------------- recording
 

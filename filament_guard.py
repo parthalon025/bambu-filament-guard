@@ -1618,33 +1618,41 @@ class Guard:
             except OSError as e: log(f"{arg['label']}: that a weigh-in was offered could not be noted ({e.__class__.__name__}: {e}): it may be offered again")
         elif name == 'weigh': self.weigh_in(res, *arg)
 
-    def weigh_in(self, res, tray, grams):
+    def weigh_in(self, res, tray, grams, told=None):
         """A weigh-in saved in its window: kept only against a reading the printer gives now. It was set against the reading
         of the card it came from, however old: C3 at 105 g on the card, a print, the spool weighed at 20 g, and the tray
         was kept as one that reads 105 g with 20 g on it, which counted every tray of the printer 85 g lower. The printer
         is asked again; the weigh-in is kept, against the reading it gives, when no job is on the printer and the tray
         holds the same spool (tag, material, colour) at a reading within WEIGH_MOVED of the one the window showed.
-        Otherwise nothing is kept, and a card says why and offers the new check to weigh from."""
+        Otherwise nothing is kept. The window has stayed open with the weight typed, and is told why and what to do
+        (told, see guard_ui.Card); where it has gone meanwhile, a card says why and offers the new check to weigh from.
+        A weigh-in refused takes back the note that one was offered (guard_learn.unasked): "Check again, then weigh
+        from the new card" led to a card without "Weigh C3…", for a week. One that is kept notes the offer anew, or the
+        next card would ask for the spool just weighed."""
         import guard_ui, guard_learn
         label, beside = tray['label'], self.card.beside
         where = lambda: beside if guard_ui.visible(beside) else None
-        def refuse(why):
+        def refuse(why, do='Save again in a moment.'):
+            log(f'{label}: weigh-in not saved: {why}')
+            try: guard_learn.unasked(res['printer']['serial'], label)
+            except OSError as e: log(f'{label}: that its weigh-in was refused could not be noted ({e.__class__.__name__}: {e}): it may not be offered again this week')
+            if told and told(f'{why}: weigh-in not saved. {do}'): return
             self.say('Weigh-in not saved', [(False, f'{why}: weigh-in not saved. Check again, then weigh from the new card.')], 'warn', res.get('pid'), where(),
                      buttons=[('Check again', lambda: self.recheck(res, where()))])
-            log(f'{label}: weigh-in not saved: {why}')
         def then(new):
             now = None if new['error'] else next((t for r in new['rows'] for t in r['trays'] if t['label'] == label), None)
-            if new['error']: why = f"The printer could not be asked what {label} reads now ({new['error']})"
-            elif new['printer']['state'] in BUSY: why = f"The {new['printer']['model']} is printing, and {label}'s reading is moving"
-            elif not now or now.get('reading') is None or (now.get('spool'), now['type'].upper(), now['colour']) != (tray.get('spool'), tray['type'].upper(), tray['colour']):
-                why = f'{label} no longer holds the spool that card showed'
-            elif abs(now['reading'] - tray['reading']) > WEIGH_MOVED: why = f"{label} read {tray['reading']:.0f} g on that card and reads {now['reading']:.0f} g now"
-            else:
-                try: guard_learn.weigh(res['printer']['serial'], label, now['reading'], grams,
-                                       {'id': now.get('spool'), 'type': now['type'], 'colour': now['colour'], 'fid': now.get('fid'), 'weight': now.get('weight')})
-                except OSError as e: why = f'The weigh-in of {label} could not be written ({e.__class__.__name__})'
-                else: return self.recheck(res, where())
-            refuse(why)
+            if new['error']: return refuse(f"The printer could not be asked what {label} reads now ({new['error']})")
+            if new['printer']['state'] in BUSY: return refuse(f"The {new['printer']['model']} is printing, and {label}'s reading is moving", 'Weigh the spool from a new check when the print is over.')
+            if not now or now.get('reading') is None or (now.get('spool'), now['type'].upper(), now['colour']) != (tray.get('spool'), tray['type'].upper(), tray['colour']):
+                return refuse(f'{label} no longer holds the spool that card showed', 'Put the spool back in its tray, then save again.')
+            if abs(now['reading'] - tray['reading']) > WEIGH_MOVED:
+                return refuse(f"{label} read {tray['reading']:.0f} g on that card and reads {now['reading']:.0f} g now", 'Check again, then weigh from the new card.')
+            try: guard_learn.weigh(res['printer']['serial'], label, now['reading'], grams,
+                                   {'id': now.get('spool'), 'type': now['type'], 'colour': now['colour'], 'fid': now.get('fid'), 'weight': now.get('weight')})
+            except OSError as e: return refuse(f'The weigh-in of {label} could not be written ({e.__class__.__name__})')
+            self.act('asked', res, tray)
+            if told: told('')
+            self.recheck(res, where())
         self.later(lambda: self.again(res), then, lambda: refuse(f'The printer could not be asked what {label} reads now'))
 
     def again(self, res):
