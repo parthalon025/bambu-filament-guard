@@ -53,7 +53,9 @@ subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', '--dis
                        '--target', os.path.join(out, 'Lib', 'site-packages'), '-r', os.path.join(here, 'requirements-bundle.txt')])
 
 os.makedirs(os.path.join(out, 'app'))
-for path in [os.path.join(here, 'filament_guard.py')] + sorted(glob.glob(os.path.join(here, 'guard_*.py'))) + [os.path.join(here, name) for name in ('README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md')]:
+# opentag3d_spec.json is the OpenTag3D memory map guard_tag.py reads at run time. It ships beside the code and is never
+# fetched: the guard makes no internet connection. Without it here, a built guard reads no spool tag at all.
+for path in [os.path.join(here, 'filament_guard.py')] + sorted(glob.glob(os.path.join(here, 'guard_*.py'))) + [os.path.join(here, name) for name in ('opentag3d_spec.json', 'README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md')]:
     shutil.copy2(path, os.path.join(out, 'app'))
 shutil.copytree(os.path.join(here, 'docs'), os.path.join(out, 'app', 'docs'))
 # The embeddable Python looks for modules only where this file says: its own library, tkinter, the packages, the guard.

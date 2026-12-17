@@ -4,6 +4,14 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- Spool tags the guard can write: an [OpenTag3D](https://opentag3d.info/) NFC sticker you put on a spool of your own holds how much is left, and the guard reads it in place of a weighed amount typed by hand. A Bambu spool's own tag is signed and the AMS rejects any tag whose signature does not match, so it can be read but never updated; this is a second tag the AMS ignores, on an ordinary NTAG215 that any phone or a cheap reader can also read. The tag also keeps what the spool has delivered against what it claimed (this spool's own accuracy, which unlike the tray's travels with the spool), how often it has been dried and when, what it cost, and when it was opened. A reading goes in as an amount the printer cannot measure, so the check, the reserve and the subtraction for a print already running are unchanged, and a tag whose filament is not the tray's is refused rather than entered. The field layout is read from `opentag3d_spec.json`, which ships beside the guard and is never fetched: tag support adds no internet connection. See [Spool tags](docs/spool-tags.md).
+
+### Changed
+
+- The guard writes one thing, and only when you ask it to: an OpenTag3D tag you have added to a spool. It still sends the printer no command that changes it, and still makes no internet connection. The README's "Read-only and local" and "Privacy and security" say so.
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
