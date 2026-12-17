@@ -1271,7 +1271,11 @@ def studio_pid(gcode_path):
     return int(m.group(1)) if m else None
 
 def plate_number(gcode_path):
-    """The plate a temporary G-code belongs to, counted from 1 as Bambu Studio shows it (the name counts from 0)."""
+    """The number of a temporary G-code, counted from 1 (the name counts from 0). It tells the plates of one copy of
+    Bambu Studio apart, and is not the plate's number in its project: the name's number is one count over every plate
+    that copy has sliced since it started, of any project (GLOBAL_PLATE_INDEX in PartPlate::get_tmp_gcode_path, which
+    the temporary project files count too). Terra_Pot's two plates were 1 and 2 on 2026-12-14, and the plate of Modu_Pot
+    sliced next, its plate 5, was 3. The printer names the file it prints by the project's plate (guard_ledger.job_plate)."""
     m = temp_name(gcode_path)
     return int(m.group(2)) + 1 if m else None
 
@@ -1321,7 +1325,8 @@ def remember_slice(title, plate_no, plate, profile=None):
     (an unchanged re-slice takes the place of its like): the job on the printer may be printed from an earlier one, and
     guard_ledger counts it by the one that needs most (versions). And no slice is let go, for either limit, that a job
     a printer was last seen with may be printed from (the state's 'on', guard_ledger.note_job): the nine-up that
-    prints for a day is still there after thirty other plates."""
+    prints for a day is still there after thirty other plates. A slice that a "Send print job" offered before it was
+    remembered is marked as offered then (guard_ledger.note_send)."""
     import guard_ledger
     version, folder = studio_version(), os.path.join(STATE_DIR, 'profiles')
     name = profile_name(title, plate_no, plate) if profile else None
@@ -1337,8 +1342,10 @@ def remember_slice(title, plate_no, plate, profile=None):
             mine = {'title': title, 'plate': plate_no, 'layers': plate.get('layers'), 'at': time.time(),
                     'filaments': [{k: f[k] for k in ('slot', 'grams', 'type', 'colour', 'fid', 'nozzle') if k in f} for f in plate['filaments']]}
             if name: mine['profile'] = name
+            sent = guard_ledger.offered(mine, st.get('sent'))
+            if sent: mine['sent'] = sent
             same = lambda s: (s['title'], s.get('plate')) == (title, plate_no)
-            held = lambda s: any(guard_ledger.fits(s, job.get('name') or '', job.get('layers'), job.get('plate')) for job in st.get('on', {}).values())
+            held = lambda s: any(guard_ledger.fits(s, job.get('name') or '', job.get('layers')) for job in st.get('on', {}).values())
             rest = [s for s in st.get('slices', []) if not (same(s) and (s.get('layers'), s['filaments']) == (mine['layers'], mine['filaments']))]
             older = [s for s in rest if same(s)]
             gone = [id(s) for s in older[2:] if not held(s)]
@@ -1667,8 +1674,8 @@ class Guard:
         sending Bambu Studio has sliced, because which of them is being sent cannot be read; the answer that most asks
         to be seen (rank) shows, when it is a warning, and names its plate. Of more than SEND_MOST plates the ones
         sliced last are checked, and what shows says how many were not: silence beside the dialog means every sliced
-        plate is fine."""
-        import guard_ui
+        plate is fine. The plates read there are what could go: guard_ledger.note_send keeps them."""
+        import guard_ui, guard_ledger
         key = None if beside else 'icon'                      # beside the dialog only a warning shows: no line while it is checked
         if key in self.busy: self.checking(key, self.busy[key][1]); return     # asked again while its check runs: it says so, and starts nothing
         newest = newest_gcode(pid)
@@ -1680,7 +1687,7 @@ class Guard:
         paths, older = plates[:SEND_MOST], len(plates[SEND_MOST:])
         if key: self.checking(key, checking_text(printer_for(plate_at(newest))), studio_pid(newest))
         def work():
-            seen, out, unread, failed = {}, [], [], {}
+            seen, out, unread, failed, offer = {}, [], [], {}, []
             for path in paths:
                 try:
                     with open(path, 'rb') as f: plate = parse_plate(read_head(f))
@@ -1694,6 +1701,7 @@ class Guard:
                     continue
                 if not plate['filaments']: continue
                 title, model = project_title(path), plate['printer_model']
+                offer.append((title, plate_number(path), plate))
                 # A check that fails is tried once more: one reading that timed out once dropped the plate being sent. A
                 # printer that gave no reading either time is not asked again for each plate (30 plates, 10 s a try):
                 # its other plates get that answer.
@@ -1704,6 +1712,9 @@ class Guard:
                 res['pid'], res['plate_no'], res['gcode'], res['at'] = studio_pid(path), plate_number(path), path, time.time()
                 if not res['error']: res['ignored'] = self.ignored(res)
                 out.append(res)
+            if beside and offer and not unread and not older:                    # every plate that can go was read: kept, to tell apart the slices a job fits alike
+                try: guard_ledger.note_send(offer)
+                except Exception as e: log(f'the plates that could go at "Send print job" could not be kept ({e.__class__.__name__}: {e})')
             return (max(out, key=self.rank) if out else None), unread, out        # the newest of those that most ask to be seen
         def then(found):
             res, unread, out = found
