@@ -25,6 +25,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Learns each tray's accuracy.** Follows the prints and learns, per tray, how far its reading can be trusted: what it reads when a spool runs dry, and how far it falls per gram printed. As it comes, this only makes a check stricter. An experimental setting, off unless you turn it on, measures the reserve from the guard's own forecasts instead of fixing it. See [Learning from previous prints](docs/learning.md).
 - **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
+- **Compares nozzle sizes.** `compare-nozzles` slices the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and shows the print time and grams against your current nozzle.
 - **Read-only and local.** Sends the printer no command that changes it. See [Privacy and security](#privacy-and-security).
 
 ## Contents
@@ -127,6 +128,7 @@ The card's buttons, the icon's menu and settings, how spools are matched and how
 python filament_guard.py status       # running? where is the log?
 python filament_guard.py check        # the newest slice of the running Bambu Studio, as text
 python filament_guard.py check FILE.gcode.3mf --times 9   # nine prints of a sliced file
+python filament_guard.py compare-nozzles FILE.3mf   # print time and grams of a saved project with each nozzle size
 python filament_guard.py trays        # the spools each printer reports
 python filament_guard.py learned      # what was learned from previous prints, per tray; --forget [TRAY] starts again,
                                       # --forget-weigh TRAY takes back that tray's latest weigh-in
@@ -142,6 +144,8 @@ python filament_guard.py uninstall    # remove the shortcut and stop
 | 1 | Tight, two spools needed, or amount unknown |
 | 2 | Not enough, or the material or colour is not loaded |
 | 3 | Could not be checked: no slice, a file or a printer that cannot be read, or a command line that was not understood (a mistyped option, `--times` below 1) |
+
+`compare-nozzles` slices a saved project again with Bambu Studio's own command-line slicer, once for each nozzle size Bambu Studio has a profile for on the project's printer (0.2, 0.4, 0.6 and 0.8 on the X1 Carbon and the H2D), and prints the print time and grams of each, with the change against the current nozzle. Without FILE it compares the project of the newest slice, and that slice's plate; `--plate N` names another, `--json` prints the rows. It exits with 0 when a size was compared and 3 when none could be. How each size is sliced is in [Using the guard](docs/using.md#comparing-nozzle-sizes).
 
 > [!TIP]
 > **After a Bambu Studio update**, run `selftest` (or Self-test in the icon's menu). When Bambu Studio writes a slice the guard cannot read, a card says so once for that version, the icon goes grey until a slice reads again, and every such file is in the log.

@@ -7,6 +7,7 @@ What the guard does from the moment a plate is sliced, what its card and icon sh
 - [How it works](#how-it-works)
 - [The card](#the-card)
 - [The icon and its settings](#the-icon-and-its-settings)
+- [Comparing nozzle sizes](#comparing-nozzle-sizes)
 - [What the results mean](#what-the-results-mean)
 
 ## How it works
@@ -81,6 +82,25 @@ The file can be written by hand; the guard reads it when it starts, so a change 
 ```
 
 The address as plain text, `{"printers": {"<serial>": "192.168.1.50"}}`, is read as well. The guard finds a printer by listening for what the printer announces on the local network (UDP ports 2021 and 1990). When a card says that a printer is not announcing itself although it is on, Windows Firewall may be keeping those announcements from the guard: allow the guard (`pythonw.exe`) on private networks, or give the address as above. An announcement is taken only when it names a local address: a printer with a public address must be named in `config.json`. Any device on the network can send such an announcement; with the address in `config.json` the guard does not listen for that printer at all (see [SECURITY.md](../SECURITY.md)).
+
+## Comparing nozzle sizes
+
+`compare-nozzles [FILE]` answers whether another nozzle size would make a print faster or slower, and use more or less filament, and by how much. It slices the saved project again with Bambu Studio's own command-line slicer (`bambu-studio.exe`, of the installed Bambu Studio), once for each nozzle size Bambu Studio has a profile for on the project's printer: 0.2, 0.4, 0.6 and 0.8 on the X1 Carbon and the H2D. On a two-nozzle printer both nozzles are changed to the compared size. It never runs by itself, and it changes nothing in the project.
+
+Each size is sliced from that size's own profiles: the printer profile, the print profile that printer profile names as its standard (`0.30mm Standard @BBL X1C 0.6 nozzle` for the X1 Carbon's 0.6), and for each filament the profile of the same filament made for that nozzle. The settings you changed in the project's print profile (infill, supports, walls, and so on: Bambu Studio lists them in the project) are put back, except the ones that go with the nozzle: layer height, first layer height and every line width come from the size's profile, so that a bigger nozzle is not judged with a smaller nozzle's lines. The current nozzle is sliced the same way. The project as it is, with nothing changed, is sliced once more and shows as "as saved": that is the print you would send now.
+
+| Column | Shows |
+|---|---|
+| nozzle | The size; "now" marks the current one, which the changes are measured against. |
+| layer | The layer height that size was sliced with. |
+| time | Bambu Studio's estimate of the print time. |
+| filament | The grams of all filaments together, and of each where there are several. |
+| change | Against the current nozzle: the time and the grams, each also in percent. |
+| spools | Each size's grams against the spools loaded now, as a check judges them ("enough", "tight", "NOT ENOUGH"…): a bigger nozzle can run a spool dry where the current one would not. The printer is asked once. |
+
+A size Bambu Studio has no profile for, for the printer or for one of the project's filaments (TPU has none for a 0.2 nozzle), is left out, and the line under the table names it and why. A size whose slice fails shows why on its own row; the others still show. What each slice's G-code says it was sliced with (nozzle, layer height, line width) is checked against what was given, and a slice that did not take its settings shows as not sliced: given only the 0.6 profile's name, Bambu Studio keeps the project's 0.4 mm lines and layers under the 0.6 profile's speeds, and such a slice read 8 h 51 m where the right one reads 6 h 40 m.
+
+A slice takes seconds for a small plate and minutes for a large one, longer on a 0.2 nozzle. A bigger nozzle is not always faster: Bambu's standard profiles for a 0.6 nozzle on a standard hotend keep the 0.4's flow limit (21 mm³/s for PLA Basic on the X1 Carbon) and lower the speeds, so on a shoe rack printed with 5 % infill the 0.6 took 2 % longer and 26 % more filament than the 0.4. The hotend type is the project's own: with a high-flow hotend set in the project the same 0.6 slice took 21 % less time. `--json` prints every row, with the lines of each slice's G-code that show what it was sliced with.
 
 ## What the results mean
 
