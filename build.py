@@ -79,6 +79,8 @@ open(os.path.join(out, 'README.txt'), 'w', newline='').write('\r\n'.join([
     '  Delete the old folder.',
     '  If the old Uninstall.cmd was run first and the old copy is 1.4.0 or earlier, copy config.json from the old',
     "  folder's app\\ into %LOCALAPPDATA%\\BambuFilamentGuard before you open Install.cmd.", '',
+    'To run a command of app\\README.md: open a terminal in this folder and write .\\python.exe app\\filament_guard.py',
+    'where the page writes python filament_guard.py, as in: .\\python.exe app\\filament_guard.py selftest', '',
     'What Windows may ask at the first start:',
     '  "Windows protected your PC", when Install.cmd opens: the file came from the internet and is not signed.',
     '  Choose "More info", then "Run anyway". (Or before unzipping: right-click the zip, Properties, Unblock.)',

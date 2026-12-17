@@ -70,7 +70,7 @@ A useful report holds:
 - the guard's version (`VERSION` in `filament_guard.py`, or the number in the zip's name)
 - the Bambu Studio version
 - the printer model and its firmware version
-- the output of `python filament_guard.py selftest`
+- the output of `python filament_guard.py selftest` (with the packaged guard: `.\python.exe app\filament_guard.py selftest`, in a terminal opened in its folder)
 - the lines of `%LOCALAPPDATA%\BambuFilamentGuard\guard.log` around the event
 
 **Remove printer serial numbers and IP addresses** from everything you paste, and never post a LAN access code. The log and the output of `selftest`, `trays`, `learned` and `check --json` can hold serials and IP addresses. The log also holds project titles, print job names and file paths under the Windows user's folder, with the user name in them.

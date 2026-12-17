@@ -1162,6 +1162,18 @@ def test_the_readme_the_zip_and_the_release_notes_give_the_same_steps_for_an_upd
     assert {name: [step for step in UPDATING if step not in text] for name, text in texts.items()} == {name: [] for name in texts}
     assert not any('Uninstall.cmd` in its folder stops it too' in text or 'Uninstall.cmd in its folder stops it too' in text for text in texts.values())
 
+def test_the_documents_say_how_a_command_is_run_with_the_packaged_guard():
+    """Every command was written "python filament_guard.py ...", which the unzipped folder has not: its Python is
+    python.exe in the folder and the scripts are in app\\, as build.py writes into Uninstall.cmd. Both issue forms
+    require the self-test's output, and nothing said how a user of the zip gets it."""
+    root = fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__)))
+    read = lambda *path: open(fg.os.path.join(root, *path), encoding='utf-8').read()
+    assert '"%~dp0python.exe" "%~dp0app\\\\filament_guard.py" uninstall' in read('build.py')       # what the zip itself runs
+    assert '`.\\python.exe app\\filament_guard.py` where this page and the documentation write `python filament_guard.py`' in read('README.md')
+    assert '.\\\\python.exe app\\\\filament_guard.py selftest' in read('build.py')                   # README.txt
+    for form in ('bug_report.yml', 'printer_report.yml'):
+        assert '`.\\python.exe app\\filament_guard.py selftest`' in read('.github', 'ISSUE_TEMPLATE', form) and 'guard.log' in read('.github', 'ISSUE_TEMPLATE', form).split('id: selftest')[1].split('- type:')[0]
+
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after
     install_on. The stand-in's main loop turns, as Tk's does, until the card that ends the install is shown, and that

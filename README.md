@@ -137,6 +137,8 @@ python filament_guard.py selftest     # can the guard read this Bambu Studio and
 python filament_guard.py uninstall    # remove the shortcut and stop
 ```
 
+With the packaged guard there is no `python` command and the scripts are in `app\`: open a terminal in the guard's folder and write `.\python.exe app\filament_guard.py` where this page and the documentation write `python filament_guard.py`, as in `.\python.exe app\filament_guard.py selftest`.
+
 `check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
 
 | Exit code | Meaning |

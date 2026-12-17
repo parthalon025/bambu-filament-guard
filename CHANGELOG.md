@@ -139,6 +139,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A key in `config.json` that is no setting (`margin_pc` for `margin_pct`) and an address under a serial number that is no printer's in Bambu Studio were passed over without a word. The card at the start and the self-test name both, a serial number is read in capitals or small letters, and a setting put right from the menu is no longer named.
 - After a first install with no LAN access code in Bambu Studio yet, the install card ticked "It checks every plate you slice" and no slice then showed anything. The card now has a warning in that tick's place, every slice is answered with one line that says what is missing, and the README and `README.txt` say how the code gets into Bambu Studio and how to see that a check can be made.
 - The README's steps for an update offered the old `Uninstall.cmd` as a way to stop the old copy, the one path on which the settings of 1.4.0 stay behind, while the release notes forbade it. The README, `README.txt` in the zip and the release notes now give one procedure in the same words, and say what to do if the old `Uninstall.cmd` was run first.
+- Every command in the README, the documentation and the issue forms was written `python filament_guard.py …`, which the unzipped folder of the packaged guard has not. The README, `README.txt` and both issue forms now say what to write there: `.\python.exe app\filament_guard.py …`, in a terminal opened in the guard's folder.
 
 ## [1.4.0] - 2026-11-20
 
