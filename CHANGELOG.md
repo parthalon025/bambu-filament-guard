@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- Pre-flight checks: besides "is there enough", the guard reads what the printer already reports and says so on the answer (`preflight`, and a line each in `check`'s text). It warns of moisture-sensitive filament (PETG, PA, PC, TPU, PVA, PET-CF and the like) in an AMS at or above 30 % humidity (`humidity_warn_pct`; where the AMS gives only its 1-5 level, level 2 or lower, `humidity_warn_level`), with the spool's own drying temperature and time. It calls it danger when the slice was made for another nozzle diameter than the one fitted (per nozzle on the H2D), and when carbon- or glass-fibre filament is to print on a nozzle that is not hardened. It warns when the slice's nozzle temperature is outside the spool's range, and lists the printer's active errors (HMS) with their code and Bambu's wiki link, the AMS's first. Nothing is shown where nothing is wrong or where the printer does not say. The guard only reads: it never starts a drying cycle.
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
