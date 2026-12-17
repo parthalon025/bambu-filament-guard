@@ -246,6 +246,8 @@ class Card:
                     if p['state'] in fg.BUSY else '')
             spools += ''.join(f" The print running now needs {g:.0f} g more of {label}'s filament than the loaded spools hold." for label, g in (p.get('beyond') or {}).items())
             if p.get('reserve'): spools += f" {p['reserve'][:1].upper()}{p['reserve'][1:]}."
+            switch = fg.switch_text(res)
+            if switch: spools += f" {switch[:1].upper()}{switch[1:]}."
             if res.get('weigh'):
                 spools += f" Weighing the spool in {res['weigh']['label']} would settle it: the guard then counts that spool by what it held."
             ignored = ' Ignored for this project: it shows as one line until the finding changes.' if res.get('ignored') else ''

@@ -92,15 +92,43 @@ def test_grams_left():
     assert fg.grams_left({'remain_g': 0, 'remain': 0, 'tray_weight': '0'}) is None    # an external spool holder with nothing known
 
 def test_trays_of_a_two_nozzle_status():
+    """Without a track switch, bits 8-11 of the AMS 'info' word name the nozzle it feeds: 0 right, 1 left."""
     status = {'device': {'extruder': {'info': [{'id': 0, 'snow': 0x0202}, {'id': 1, 'snow': 0xFEFF}]}},
-              'ams': {'ams': [{'id': '1', 'info': '51001E03', 'tray': [{'id': '1', 'tray_type': 'PLA', 'tray_color': 'C12E1FFF', 'remain_g': 81, 'tray_info_idx': 'GFA00'}, {'id': '2'}]},
-                              {'id': '2', 'info': '50001E03', 'tray': [{'id': '2', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'remain_g': 105}]}]},
+              'ams': {'ams': [{'id': '1', 'info': '01000103', 'tray': [{'id': '1', 'tray_type': 'PLA', 'tray_color': 'C12E1FFF', 'remain_g': 81, 'tray_info_idx': 'GFA00'}, {'id': '2'}]},
+                              {'id': '2', 'info': '00000003', 'tray': [{'id': '2', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'remain_g': 105}]}]},
               'vir_slot': [{'id': '254', 'tray_type': ''}]}
     trays, two = fg.trays_of(status)
-    assert two and [(t['label'], t['nozzle'], t['grams'], t['colour']) for t in trays] == [('B2', 'left', 81, '#C12E1F'), ('C3', 'right', 105, '#0A2989')]
+    assert two and [(t['label'], t['nozzle'], t['switch'], t['grams'], t['colour']) for t in trays] == [('B2', 'left', False, 81, '#C12E1F'), ('C3', 'right', False, 105, '#0A2989')]
     assert [t['weight'] for t in trays] == [None, None]
     status['ams']['ams'][0]['tray'][0]['tray_weight'] = '1000'
     assert fg.trays_of(status)[0][0]['weight'] == 1000
+    del status['ams']['ams'][1]['info']                                             # no word: the tray the right nozzle loaded tells
+    assert [t['nozzle'] for t in fg.trays_of(status)[0]] == ['left', 'right']
+
+# The owner's H2D (firmware 01.04.20.00) behind a Filament Track Switch, 2026-12-16: 0xE in bits 8-11 of both AMS words,
+# and bits 24-27 the switch inlet (1 for B, 0 for C), which the guard up to 1.5.0 read as the nozzle.
+H2D_SWITCH = {'device': {'extruder': {'info': [{'id': 0, 'snow': 65535, 'spre': 515}, {'id': 1, 'snow': 65279, 'spre': 256}]},
+                         'fila_switch': {'in': [-1, -1], 'info': 0, 'out': [0, 1], 'stat': 0}},
+              'ams': {'ams': [{'id': '1', 'info': '51001E03', 'tray': [{'id': '1', 'tray_type': 'PETG', 'tray_color': '000000FF', 'tray_info_idx': 'GFG00', 'remain_g': 1000, 'tray_weight': '1000'}]},
+                              {'id': '2', 'info': '50001E03', 'tray': [{'id': '1', 'tray_type': 'PLA', 'tray_color': 'FFFFFFFF', 'tray_info_idx': 'GFA00', 'remain_g': 388, 'tray_weight': '1000'}]}]}}
+
+def test_trays_behind_the_track_switch_feed_either_nozzle():
+    trays, two = fg.trays_of(H2D_SWITCH)
+    assert two and [(t['label'], t['nozzle'], t['switch']) for t in trays] == [('B2', None, True), ('C2', None, True)]
+    # An X2D (ha-bambulab PR #2166): an AMS 2 Pro and an AMS HT on the switch, the HT's filament at the left nozzle now.
+    x2d = {'device': {'extruder': {'info': [{'id': 0, 'snow': 65535}, {'id': 1, 'snow': 32768}]}, 'fila_switch': {'in': [32768, -1], 'out': [1, 1]}},
+           'ams': {'ams': [{'id': '0', 'info': '11001E03', 'tray': [{'id': '2', 'tray_type': 'PLA', 'tray_color': '000000FF'}]},
+                           {'id': '128', 'info': '10002E04', 'tray': [{'id': '0', 'tray_type': 'PA', 'tray_color': '000000FF'}]}]}}
+    assert [(t['label'], t['nozzle'], t['switch']) for t in fg.trays_of(x2d)[0]] == [('A3', None, True), ('HT-A', None, True)]
+
+def test_a_filament_for_the_left_nozzle_is_found_behind_the_switch():
+    """2026-12-16, a shoe rack in black PETG for the left nozzle: "PETG is loaded only for the other nozzle (B2)"."""
+    trays, _ = fg.trays_of(H2D_SWITCH)
+    for side in ('left', 'right'):
+        row = fg.assess(fil(358.2, '#000000', 'PETG', 'GFG00', nozzle=side), trays, CFG)
+        assert row['status'] == 'OK' and row['trays'][0]['label'] == 'B2'
+    plain = [dict(t, nozzle='right', switch=False) for t in trays]                  # the same spools plumbed to the right nozzle only
+    assert fg.assess(fil(358.2, '#000000', 'PETG', 'GFG00', nozzle='left'), plain, CFG)['status'] == 'MISSING'
 
 def test_watcher_reports_a_finished_plate_once(tmp_path, monkeypatch):
     meta = tmp_path / 'bamboo_model' / 'Thu_Nov_19' / '01_02_03#1#9' / 'Metadata'; meta.mkdir(parents=True)
@@ -370,6 +398,15 @@ BLUE = {'printer_model': 'Bambu Lab H2D', 'time': '', 'layers': 27,
         'filaments': [{'slot': 1, 'type': 'PLA', 'fid': 'GFA00', 'colour': '#0A2989', 'name': 'Bambu PLA Basic', 'grams': 85.3, 'nozzle': None}]}
 BLUE_JOB = {'gcode_state': 'RUNNING', 'subtask_name': 'Benchy', 'layer_num': 1, 'total_layer_num': 27, 'mc_percent': 0, 'mapping': [514],
             'ams': {'ams': [{'id': '2', 'tray': [{'id': '2', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'tray_info_idx': 'GFA00', 'remain_g': 105, 'tray_weight': '1000'}]}]}}
+
+def test_the_answer_says_the_track_switch_feeds_either_nozzle(state, monkeypatch):
+    plate = {'printer_model': 'Bambu Lab H2D', 'time': '', 'layers': 10,
+             'filaments': [{'slot': 1, 'type': 'PETG', 'fid': 'GFG00', 'colour': '#000000', 'name': 'Bambu PETG Basic', 'grams': 358.2, 'nozzle': 'left'}]}
+    running(monkeypatch, dict(H2D_SWITCH, gcode_state='IDLE')); res = fg.evaluate(plate, CFG, 'Shoe rack')
+    assert res['rows'][0]['status'] == 'OK' and res['printer']['switch'] == ['B', 'C']
+    assert 'the Filament Track Switch feeds either nozzle from AMS B and C, so their spools count for both' in fg.report_text(res)
+    one_nozzle = dict(plate, filaments=[dict(plate['filaments'][0], nozzle=None)])  # a plate for one nozzle: nothing to say
+    assert 'Track Switch' not in fg.report_text(fg.evaluate(one_nozzle, CFG, 'Shoe rack'))
 
 def test_the_running_print_is_taken_off_its_spool_first(state, monkeypatch):
     """2026-11-19: a 9-up plate needing 85.3 g of blue was printing at 0 % from C3, read at 105 g. The same plate, sliced

@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- Filament Track Switch (H2D, H2C, X2D): an AMS behind the switch feeds either nozzle, and its spools now count for both. The guard read the switch inlet an AMS is plugged into as the nozzle it feeds, and called a loaded spool "not loaded" ("PETG is loaded only for the other nozzle"). The nozzle is now read as Bambu Studio reads it (bits 8–11 of the AMS's `info` word). The card and the plain-text answer say when the switch is why a spool counts for either nozzle, and `trays` marks those spools "either nozzle (track switch)".
+
 ## [1.5.0] - 2026-11-24
 
 ### Changed
