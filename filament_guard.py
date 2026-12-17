@@ -1412,20 +1412,25 @@ def ignore_key(res):
     """(project, plate) under which "Ignore for this project" is kept for an answer, both as the state file names them;
     None when there is nothing to tell the project by. A project that was never saved shares its title with every other
     such project (one ignored at 5 g short muted them all): it is told by the session folder of its G-code, and not at
-    all when the answer comes from no temporary G-code (`check --popup`)."""
+    all when the answer comes from no temporary G-code (`check --popup`). The plate is plate_number: Bambu Studio's
+    count of the temporary files it has written, not the plate's place in its project. It tells the plates of one
+    running copy of Bambu Studio apart and no more, so what is kept under it says which plate it was (shortfalls)."""
     project = res['title'] if res['title'] != UNSAVED else os.path.dirname(os.path.dirname(res['gcode'])) if res.get('gcode') else None
     return (project, str(res.get('plate_no'))) if project else None
 
 def shortfalls(res):
-    """What an ignore accepts of an answer: per row its slot, its result, its material and colour, and the grams it falls
-    short by, twice: of the spools AMS auto refill goes on between, and of all its spools (0 where they hold the need,
-    all of it where no spool counts). The need is the one the row was judged by, with the filaments that share its
-    spools (share_spools). The second figure alone was kept before: an ignore at "short by 5 g; AMS auto refill does
-    not go on from A1 to A2" stood at 95 g, since A2 held it. The card's "short by" is the first figure while all the
-    spools hold the need and the second from there on, so it falls back to nothing where the need passes them: kept
-    alone, an ignore at 95 g would stand with the need 105 g larger."""
-    def short(r, held): return round(max(0.0, (r.get('together') or r['need'] or 0.0) - (r[held] or 0.0)), 1)   # no need: a filament without a weight (parse_plate)
-    return [[r['slot'], r['status'], r['type'], r['colour'], short(r, 'reach'), short(r, 'total')] for r in res['rows']]
+    """What an ignore accepts of an answer: per row its slot, its result, its material and colour, the plate's layer count,
+    the row's need as sliced, and the grams it falls short by, twice: of the spools AMS auto refill goes on between,
+    and of all its spools (0 where they hold the need, all of it where no spool counts). That need is the one the row
+    was judged by, with the filaments that share its spools (share_spools). The second figure alone was kept before:
+    an ignore at "short by 5 g; AMS auto refill does not go on from A1 to A2" stood at 95 g, since A2 held it. The
+    card's "short by" is the first figure while all the spools hold the need and the second from there on, so it falls
+    back to nothing where the need passes them: kept alone, an ignore at 95 g would stand with the need 105 g larger.
+    The layer count and the sliced need are what is known of the plate itself: after a restart of Bambu Studio another
+    plate of the project can have this plate's number (ignore_key)."""
+    layers, grams = (res.get('plate') or {}).get('layers'), lambda g: g if g is None else round(g, 2)   # no need: a filament without a weight (parse_plate)
+    def short(r, held): return round(max(0.0, (r.get('together') or r['need'] or 0.0) - (r[held] or 0.0)), 1)
+    return [[r['slot'], r['status'], r['type'], r['colour'], layers, grams(r.get('sliced', r['need'])), short(r, 'reach'), short(r, 'total')] for r in res['rows']]
 
 def ignore_lasts(entry):
     """Whether an ignore kept in the state file ({'at', 'rows': shortfalls}) is still in its IGNORE_DAYS. 1.4 kept a bare
@@ -1433,12 +1438,17 @@ def ignore_lasts(entry):
     return isinstance(entry, dict) and isinstance(entry.get('at'), (int, float)) and 0 <= time.time() - entry['at'] <= IGNORE_DAYS * 86400
 
 def ignore_covers(entry, res):
-    """Whether a kept ignore covers an answer: it lasts, the rows, their filaments and their results are the ones
-    accepted, and no row is more than IGNORE_GROWTH further short than it was then, by either figure (shortfalls). One
-    kept without the filaments, as 1.5.0 did before its release, covers nothing."""
+    """Whether a kept ignore covers an answer: it lasts; the rows, their filaments and results and the plate's layer count
+    are the ones accepted; each row's need as sliced is within IGNORE_GROWTH of what it was (the same plate, sliced
+    again with little changed, not another one that has its number); and no row is more than IGNORE_GROWTH further
+    short than it was, by either figure (shortfalls). An entry kept in an earlier shape, without the filament or
+    without the layer count and the need, covers nothing: its plate is asked about once more."""
     if not ignore_lasts(entry): return False
     was, now = entry['rows'], shortfalls(res)
-    return [r[:4] for r in was] == [r[:4] for r in now] and all(new[k] - old[k] <= IGNORE_GROWTH for old, new in zip(was, now) for k in (4, 5))
+    def as_accepted(old, new):
+        return (len(old) == len(new) and old[:5] == new[:5] and (old[5] == new[5] if None in (old[5], new[5]) else abs(new[5] - old[5]) <= IGNORE_GROWTH)
+                and all(new[k] - old[k] <= IGNORE_GROWTH for k in (6, 7)))
+    return len(was) == len(now) and all(as_accepted(old, new) for old, new in zip(was, now))
 
 
 class Guard:
