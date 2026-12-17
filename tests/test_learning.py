@@ -475,6 +475,26 @@ def test_a_tray_is_named_in_any_case_of_letters_when_forgetting(state, monkeypat
     assert fg.main(['learned', '--forget', 'EXT']) == 0 and capsys.readouterr().out == 'what was learned of Ext on S1 is forgotten\n' and gn.load()['S1'] == {}
     assert fg.main(['learned', '--forget', 'c4']) == 1 and capsys.readouterr().out == 'nothing is learned of a tray c4\n'
 
+def test_two_printers_of_one_model_are_told_apart_by_the_end_of_their_serial(state, monkeypatch, capsys):
+    """Two H2Ds, each with a C3 that has a history: `learned` headed both "Bambu Lab H2D", `--forget C3` asked for
+    --printer and gave the choices as "(Bambu Lab H2D, Bambu Lab H2D)", and the model was refused with the same
+    sentence. Only a serial worked, which no output of the guard shows. Each is now named as the card names it, with
+    the last four characters of its serial, and --printer takes those four (or more of the serial's end)."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'S1A-SERIAL-0001': 'code', 'S1A-SERIAL-0002': 'code', 'S2B-SERIAL-0003': 'code'}})
+    monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'S1A': 'Bambu Lab H2D', 'S2B': 'Bambu Lab A1'})
+    for serial in ('S1A-SERIAL-0001', 'S1A-SERIAL-0002', 'S2B-SERIAL-0003'): gn.keep(serial, 'C3', 'dry', empty_at(20.0))
+    both = '(Bambu Lab H2D (…0001), Bambu Lab H2D (…0002))'
+    assert fg.main(['learned']) == 0 and [l for l in capsys.readouterr().out.split('\n') if l.startswith('Bambu')] == ['Bambu Lab H2D (…0001)', 'Bambu Lab H2D (…0002)', 'Bambu Lab A1']
+    assert fg.main(['learned', '--forget', 'C3']) == 1 and capsys.readouterr().out == f'C3 is a tray of more than one printer: name one with --printer {both[:-1]}, Bambu Lab A1)\n'
+    for kind in ('--forget', '--forget-dry'):
+        assert fg.main(['learned', kind, 'C3', '--printer', 'Bambu Lab H2D']) == 1 and capsys.readouterr().out == f'C3 is a tray of more than one printer: name one with --printer {both}\n'
+    assert fg.main(['learned', '--forget', '--printer', 'Bambu Lab H2D']) == 1 and capsys.readouterr().out == f'Bambu Lab H2D is more than one printer: name one with --printer {both}\n'
+    assert fg.main(['learned', '--forget-dry', 'C3', '--printer', '0002']) == 0 and capsys.readouterr().out.startswith('the run-dry of C3 on Bambu Lab H2D (…0002) of ')
+    assert fg.main(['learned', '--forget', 'C3', '--printer', 'Bambu Lab H2D (…0001)']) == 0 and capsys.readouterr().out == 'what was learned of C3 on Bambu Lab H2D (…0001) is forgotten\n'
+    assert fg.main(['learned', '--forget', '--printer', 'RIAL-0002']) == 0 and capsys.readouterr().out.startswith('everything learned of Bambu Lab H2D (…0002), kept aside as ')
+    assert fg.main(['learned', '--forget', '--printer', '003']) == 1 and capsys.readouterr().out == 'nothing is learned of a printer 003\n'   # four characters or more: fewer name too many
+    assert set(gn.load()) == {'S1A-SERIAL-0001', 'S2B-SERIAL-0003'} and gn.load()['S1A-SERIAL-0001'] == {}
+
 def test_a_print_sent_right_after_one_finished_is_recorded_and_the_first_counts_as_finished(state):
     benchy()
     def quick(rec, t, before, task):                                                     # FINISH seen twice, 15 s apart: not yet settled

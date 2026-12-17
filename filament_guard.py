@@ -2007,7 +2007,7 @@ def main(argv=None):
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
     forgets.add_argument('--forget-weigh', metavar='TRAY', help="take back that tray's latest weigh-in (e.g. C3): the rest of what was learned stays")
     forgets.add_argument('--forget-dry', metavar='TRAY', help="take back that tray's latest run-dry (e.g. C3), when it was none: the rest of what was learned stays")
-    learned.add_argument('--printer', help='with --forget TRAY, --forget-weigh TRAY or --forget-dry TRAY: the printer, by serial or model, when more than one has that tray; with --forget alone: forget that printer only')
+    learned.add_argument('--printer', help='with --forget TRAY, --forget-weigh TRAY or --forget-dry TRAY: the printer, by model, serial or the last four characters of its serial, when more than one has that tray; with --forget alone: forget that printer only')
     for name in ('install', 'uninstall', 'setup', 'status', 'stop', 'trays', 'selftest'): sub.add_parser(name)
     try: a = ap.parse_args(argv)
     except SystemExit as e: raise SystemExit(3 if e.code == 2 else e.code)        # argparse ends a command line it cannot read with 2, which is "not enough" to a script that gates on `check`
@@ -2026,7 +2026,7 @@ def main(argv=None):
         return 1 if any(mark is False for mark, _ in lines) else 0
     if a.cmd == 'learned':
         import guard_learn
-        try: names = {p['serial']: p['model'] for p in known_printers(bs_conf())}
+        try: names = {p['serial']: p['name'] for p in known_printers(bs_conf())}    # the model, with the end of the serial where two share one
         except (OSError, ValueError): names = {}
         if a.forget is not None or a.forget_weigh or a.forget_dry:
             try: print(guard_learn.forget_weigh(a.forget_weigh, a.printer, names) if a.forget_weigh else guard_learn.forget_dry(a.forget_dry, a.printer, names) if a.forget_dry

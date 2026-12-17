@@ -222,29 +222,37 @@ def keep(serial, label, kind, item, most=None):
     with fg.state_lock():
         history = load(); add(history, serial, label, kind, item); save(history)
 
+def named(printer, serial, names):
+    """Whether `printer`, as --printer gives it, names the printer of this serial: by the serial or its end (four
+    characters or more: where two printers are of one model the guard shows the last four, and nothing else tells
+    them apart), or by its name as names has it ("Bambu Lab H2D (…0002)", fg.known_printers) or that name's model."""
+    name = names.get(serial)
+    return printer in (serial, name) or (name or '').startswith(printer + ' (…') or (len(printer) >= 4 and serial.endswith(printer))
+
 def whose(history, label, printer, names, kind=None):
     """(the serial of the printer whose tray `label` is meant, the tray's name as it is kept): a tray with records of
     `kind`, when a kind is given, named in any case of letters (c3 is C3, ext is Ext), on the printer `printer` names
-    (its serial, or its model as names maps serials to models), or on the only one there is. ValueError, in words,
-    when there is none, or more than one and none is named."""
+    (see named), or on the only one there is. ValueError, in words, when there is none, or more than one and none is
+    named."""
     mine = [(s, l) for s, trays in history.items() for l, h in trays.items()
-            if l.casefold() == label.casefold() and (h.get(kind) if kind else True) and (printer is None or printer in (s, names.get(s)))]
+            if l.casefold() == label.casefold() and (h.get(kind) if kind else True) and (printer is None or named(printer, s, names))]
     if not mine: raise ValueError({'weighs': f'no weigh-in of {label} is kept', 'dry': f'no run-dry of {label} is kept'}.get(kind, f'nothing is learned of a tray {label}') + (f' on {printer}' if printer else ''))
     if len(mine) > 1: raise ValueError(f"{mine[0][1]} is a tray of more than one printer: name one with --printer ({', '.join(names.get(s, s) for s, _ in mine)})")
     return mine[0]
 
 def forget(label=None, printer=None, names=None):
-    """Empties the history, one printer's (printer and no label), or one tray's: label, and printer (its serial, or its
-    model as names maps serials to models) where more than one printer has such a tray. Returns what was forgotten, in
-    words; ValueError when that cannot be told (no such tray or printer, or which printer's)."""
+    """Empties the history, one printer's (printer and no label), or one tray's: label, and printer (as named reads it:
+    its serial or the end of it, its name or its model, names mapping serials to names) where more than one printer has
+    such a tray. Returns what was forgotten, in words; ValueError when that cannot be told (no such tray or printer, or
+    which printer's)."""
     with fg.state_lock():
         history, names = load(), names or {}
         if label is None:
             # A printer named without a tray is that printer alone: read only beside a tray, it let `learned --forget
             # --printer X` forget every printer, and one that matches nothing too.
-            mine = [s for s in history if printer in (s, names.get(s))] if printer is not None else list(history)
+            mine = [s for s in history if named(printer, s, names)] if printer is not None else list(history)
             if printer is not None and not mine: raise ValueError(f'nothing is learned of a printer {printer}')
-            if printer is not None and len(mine) > 1: raise ValueError(f"{printer} is more than one printer: name one with --printer ({', '.join(mine)})")
+            if printer is not None and len(mine) > 1: raise ValueError(f"{printer} is more than one printer: name one with --printer ({', '.join(names.get(s, s) for s in mine)})")
             # The whole history is set aside, not destroyed: it takes a spool run dry and weeks of prints to learn, and
             # went at one click in the icon's menu. One copy, replaced each time, and only by a history that holds something.
             what, aside, whole = 'everything learned' + (f' of {names.get(mine[0], mine[0])}' if printer is not None else ''), path() + '.forgotten', fg.read_json(path(), {})
