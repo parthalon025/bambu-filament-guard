@@ -179,6 +179,30 @@ def test_what_a_job_needs_beyond_an_entered_spool_comes_off_the_next_entered_spo
     assert {label: entry['grams'] for label, entry in fg.load_state()['spools']['SERIAL'].items()} == {'A1': 0, 'A2': 750}
     assert 'A1 -50 g, A2 -250 g that it needs beyond A1' in (state / 'guard.log').read_text()
 
+def test_what_a_job_needs_beyond_an_entered_spool_comes_off_its_backup_group_where_the_printer_reports_it(state, monkeypatch):
+    """A1, A2 and A3 hold the same black PLA without tags, entered as 50 g, 1000 g and 400 g. The printer pairs A1 with
+    A3 (filam_bak), not with A2, the fullest: the 250 g a 300 g job needs beyond A1 come off A3, while the job prepares
+    and once the ledger has counted it. With AMS auto refill off they come off no spool: the print stops at A1's end."""
+    part(300.0); spools = [spool(0), spool(1), spool(2)]
+    for label, grams in (('A1', 50), ('A2', 1000), ('A3', 400)): gl.enter('SERIAL', {'label': label, 'type': 'PLA', 'colour': '#101010'}, grams)
+    paired = dict(home_flag=1 << 10, filam_bak=[1 << 0 | 1 << 2])                                  # bit AMS id * 4 + tray: A1 and A3
+    watch = gl.JobWatch('SERIAL', CFG); watch.look(printing('IDLE', spools, task='1', **paired))
+    before = amounts_at(monkeypatch, watch, printing('PREPARE', spools, **paired), needing(950))
+    assert before == ('TIGHT', {'A2': 1000, 'A3': 150, 'A1': 0})
+    for status in (printing('RUNNING', spools, layer=1, **paired), printing('FINISH', spools, layer=100, **paired)):
+        assert amounts_at(monkeypatch, watch, status, needing(950)) == before
+    assert {label: entry['grams'] for label, entry in fg.load_state()['spools']['SERIAL'].items()} == {'A1': 0, 'A2': 1000, 'A3': 150}
+    assert 'A1 -50 g, A3 -250 g that it needs beyond A1' in (state / 'guard.log').read_text()
+
+def test_with_auto_refill_off_what_a_job_needs_beyond_an_entered_spool_comes_off_no_other(state, monkeypatch):
+    part(300.0); spools = [spool(0), spool(1)]; off = dict(home_flag=0, filam_bak=[1 << 0 | 1 << 1])
+    for label, grams in (('A1', 50), ('A2', 1000)): gl.enter('SERIAL', {'label': label, 'type': 'PLA', 'colour': '#101010'}, grams)
+    watch = gl.JobWatch('SERIAL', CFG); watch.look(printing('IDLE', spools, task='1', **off))
+    assert amounts_at(monkeypatch, watch, printing('RUNNING', spools, layer=1, **off), needing(950))[1] == {'A2': 1000, 'A1': 0}
+    assert {label: entry['grams'] for label, entry in fg.load_state()['spools']['SERIAL'].items()} == {'A1': 0, 'A2': 1000}
+    res = fg.evaluate(needing(950), CFG, 'Next')
+    assert res['printer']['beyond'] == {'A1': 250} and 'it needs 250 g more than A1 holds, and AMS auto refill is off' in fg.report_text(res)
+
 def test_what_a_job_needs_beyond_a_measured_spool_comes_off_the_entered_spool_of_it_once(state, monkeypatch):
     """The job's own tray, A1, is one the printer measures, at 50 g; A2, the same filament without a tag, is entered at
     1000 g. The 250 g the job needs beyond A1's reading come off A2 when the job is counted, and the check does not take

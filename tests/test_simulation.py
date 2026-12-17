@@ -111,7 +111,7 @@ def simulate(scenario, prints, seed=1889, cfg=None):
                 c = counts[method]; c['rows'] += 1
                 if row['status'] == 'OK': c['ok'] += 1; c['ok_dry'] += not fits
                 if fits: c['fit'] += 1; c['fit_warned'] += row['status'] in ('TIGHT', 'SPLIT', 'SHORT')
-            looser += fg.SEVERITY[new['status']] < fg.SEVERITY[was['status']]
+            looser += fg.severity(new) < fg.severity(was)
             if new['status'] == 'OK' and was['status'] != 'OK': loosened.append((k, f'A{i + 1}', not fits))
             if new['status'] == 'OK' and not fits:
                 misses.append({'print': k, 'tray': f'A{i + 1}', 'reads': reading(i), 'left': round(trays[i]['left'], 1), 'takes': round(1.5 + kappa[i] * need[i], 1), 'need': round(new['need'], 1),

@@ -8,10 +8,11 @@ empty after it was seen holding that filament: at a check (apply), and at the fo
 Counting down errs to the low side, because a figure that is too low warns early and one that is too high loses a
 print:
   - a print is counted in full when it starts to run, also when it is later cancelled;
-  - what a print needs beyond the amount of its tray comes off the other loaded spools of the same filament, the
-    fullest first (take_off): with AMS auto refill the print goes on from one of them. An entered spool's part comes
-    off its entry. When the tray's own amount is not known, how much that is cannot be told, and the entries of that
-    filament are out of date;
+  - what a print needs beyond the amount of its tray comes off the spools AMS auto refill goes on with (take_off): the
+    others of the tray's backup group, in the order the printer lists them, where it reports its groups; else the
+    other loaded spools of the same filament, the fullest first; none while auto refill is off. An entered spool's
+    part comes off its entry. When the tray's own amount is not known, how much that is cannot be told, and the
+    entries of that filament are out of date;
   - an amount entered while a print runs (or after it was counted) has what that print still needs of it taken off at
     the next look at the printer (catch_up): the amount weighed is what the spool held then, and the print goes on.
     Of a print whose slice has no per-layer profile all it needs comes off; a print the guard cannot count at all makes
@@ -151,25 +152,12 @@ def taken_off(status, state, serial):
     return status.get('gcode_state') in RUN and not state.get('ended', {}).get(serial)
 
 def mapped_labels(status):
-    """The tray of each filament of the job the printer shows: its label, '' for a filament that is not used, None for
-    a tray that cannot be named. None in all when the printer reports no mapping. A tray is numbered AMS id * 256 +
-    tray: 514 = AMS C, tray 3 = "C3" (read on the H2D, firmware 01.04). External spools: 254 and 255, alone or as the
-    AMS id; that numbering has not been seen on a print."""
+    """The tray of each filament of the job the printer shows: its label, '' for a filament that is not used (65535),
+    None for a tray that cannot be named (fg.pos_label reads the numbers). None in all when the printer reports no
+    mapping."""
     mapping = status.get('mapping')
     if not isinstance(mapping, list) or not mapping: return None
-    external = status.get('vir_slot') or ([status['vt_tray']] if isinstance(status.get('vt_tray'), dict) else [])
-    ext = {str(t.get('id')): ('Ext' if i == 0 else f'Ext{i + 1}') for i, t in enumerate(external)}
-    out = []
-    for code in mapping:
-        if not isinstance(code, int): out.append(None); continue
-        ams, tray = code >> 8, code & 0xFF
-        if code in (65535, -1): out.append('')
-        elif code in (254, 255): out.append(ext.get(str(code)))
-        elif ams in (254, 255): out.append(ext.get(str(ams)))
-        elif ams >= 128: out.append(f'HT-{chr(65 + ams - 128)}')
-        elif ams < 26 and tray < 4: out.append(f'{chr(65 + ams)}{tray + 1}')
-        else: out.append(None)
-    return out
+    return ['' if code in (65535, -1) else fg.pos_label(code, status) for code in mapping]
 
 def drawn_on(status):
     """The trays the job the printer shows may draw on: the ones its tray mapping names; every loaded tray when the
@@ -285,16 +273,18 @@ def owed(status, slices):
         out.update({label: max(g, out.get(label, 0.0)) for label, g in one.items()})
     return out, True
 
-def take_off(book, trays, need, now, fils=None):
+def take_off(book, trays, need, now, fils=None, groups=None):
     """Takes what a job needs of each tray (need: {label: grams}) off the entries counted in this step (now: their
-    labels), and what it needs beyond a tray's amount off the other loaded spools of the same filament
-    (fg.same_filament), the fullest first: with AMS auto refill the print goes on from one of them, and fg.credit takes
-    it off them the same way while the job prepares. An entered spool's part comes off its entry; that of a spool the
+    labels), and what it needs beyond a tray's amount off the spools AMS auto refill goes on with (fg.same_filament;
+    groups: fg.backup_groups): the others of the tray's backup group in the printer's order, where it reports them;
+    else the other loaded spools of the same filament, the fullest first; none while auto refill is off. fg.credit
+    takes it off them the same way while the job prepares. An entered spool's part comes off its entry; that of a spool the
     printer measures is left to its reading. A tray's amount is its entry's grams, or the reading of a tray the
     printer measures (trays: fg.trays_of). Where it is not known (no tag and no entry, or an entry out of date), what
     goes beyond it cannot be told, and the entered spools of its filament become out of date. So they do for a tray
     that is no longer loaded: the print has gone on from another spool; of its filament as the slice names it (fils:
-    filaments_of), or, when the slice does not, any spool.
+    filaments_of), or, when the slice does not, any spool. (A tray that is gone is in no group the printer reports now:
+    its spools are told by its filament, whatever groups says.)
     The same where what the job draws on a tray cannot be told (need None: a job the guard cannot count, a filament
     without a weight): the entered spools of that tray's filament may be what it goes on from.
     Kept with the entries while the job runs, for fg.credit: 'over', what the job needs beyond an entry that no entered
@@ -305,8 +295,8 @@ def take_off(book, trays, need, now, fils=None):
     by, took, doubt = {t['label']: t for t in trays}, [], []
     for label, n in need.items():
         t, e = by.get(label), book.get(label)
-        own, who = e if e and not e.get('stale') else None, t or (fils or {}).get(label)
-        mates = [o['label'] for o in trays if o['label'] in now and o['label'] != label and not book[o['label']].get('stale') and (fg.same_filament(who, o) if who else not own)]
+        own, who, pairs = e if e and not e.get('stale') else None, t or (fils or {}).get(label), groups if t else None
+        mates = [o['label'] for o in trays if o['label'] in now and o['label'] != label and not book[o['label']].get('stale') and (fg.same_filament(who, o, pairs) if who else not own)]
         if n is None:
             for l in mates: lapse(book[l], f'a print the guard could not count drew on {label} and may have gone on from it'); doubt.append((l, f'what it draws on {label} cannot be told'))
             continue
@@ -317,8 +307,8 @@ def take_off(book, trays, need, now, fils=None):
             for l in mates: lapse(book[l], f'a print on {label}, whose amount is not known, may have gone on from it'); doubt.append((l, f"{label}'s amount is not known"))
             continue
         have = {o['label']: book[o['label']]['grams'] if o['label'] in mates else o['grams'] for o in trays       # in the trays' order, as credit takes equals
-                if o['label'] in mates or (who and o['grams'] is not None and o['label'] not in book and fg.same_filament(who, o))}
-        for l in sorted(have, key=lambda l: -have[l]):
+                if o['label'] in mates or (who and o['grams'] is not None and o['label'] not in book and fg.same_filament(who, o, pairs))}
+        for l in fg.backup_order(label, list(have), pairs, have):
             g = min(have[l], excess); excess -= g
             if g <= 0 or l not in mates: continue                           # a measured spool's part shows in its reading: nothing to keep
             book[l]['grams'] -= g; took.append((l, g, label))
@@ -342,7 +332,7 @@ def count(serial, status):
         for label, e in book.items():
             e['job'] = key; e.pop('over', None); e.pop('gave', None)          # what the job before left to other spools is history
             if label in unknown: lapse(e, 'a print the guard could not count has drawn on it')
-        took, doubt = take_off(book, trays, dict(drawn, **dict.fromkeys(unknown)), set(book), filaments_of(status, state.get('slices', [])))
+        took, doubt = take_off(book, trays, dict(drawn, **dict.fromkeys(unknown)), set(book), filaments_of(status, state.get('slices', [])), fg.backup_groups(fg.refill_of(status)))
         fg.log(f"job \"{status.get('subtask_name')}\" counted: " + (', '.join(f'{l} -{g:.0f} g' + (f' that it needs beyond {b}' if b else '') for l, g, b in took) or 'no entered spool drawn on')
                + (f"; out of date: {', '.join(sorted(l for l in unknown if l in book))}" if unknown & set(book) else '')
                + ''.join(f"; out of date: {l}, which the print may go on from: {b}" for l, b in doubt))
@@ -367,7 +357,7 @@ def catch_up(serial, status, state=None):
             for l, e in late.items():
                 if l in unknown: lapse(e, 'a print the guard could not count has drawn on it'); fg.log(f'{l}: entered during "{name}", a print the guard cannot count: out of date')
                 elif l not in need: e['missed'] = key
-        took, doubt = take_off(book, trays, dict(need, **dict.fromkeys(unknown)), set(late), filaments_of(status, st.get('slices', [])))
+        took, doubt = take_off(book, trays, dict(need, **dict.fromkeys(unknown)), set(late), filaments_of(status, st.get('slices', [])), fg.backup_groups(fg.refill_of(status)))
         for l, g, b in took:
             fg.log(f'{l}: entered during "{name}": ' + (f'what that print still needs beyond {b}, {g:.0f} g' if b else f'what that print still needs of it, {need[l]:.0f} g' if counted else
                                                            f'all that print needs of it, {need[l]:.0f} g (how far it is cannot be told)') + f", taken off: {book[l]['grams']:.0f} g")

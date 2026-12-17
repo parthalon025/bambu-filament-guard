@@ -210,7 +210,7 @@ def test_learning_can_only_make_a_check_stricter():
         need = fil(max(1.0, rnd.choice([rnd.uniform(1, 400), max(t['grams'] or 0 for t in trays) - rnd.uniform(0, 40)])))   # often just under the fullest: where a reserve decides
         for times in (1, 3):
             a, b = fg.assess(need, plain, CFG, times), fg.assess(need, learned, CFG, times)
-            assert fg.SEVERITY[b['status']] >= fg.SEVERITY[a['status']] and b['need'] >= a['need']
+            assert fg.severity(b) >= fg.severity(a) and b['need'] >= a['need']
 
 def test_learned_says_what_was_learned_and_forget_empties_it(state, monkeypatch, capsys):
     def no_studio(): raise OSError('no Bambu Studio here')
@@ -393,7 +393,7 @@ def test_no_answer_is_looser_than_1_3_0s_until_the_reserve_is_measured():
             a, b = fg.assess(need, old, cfg, times), fg.assess(need, new, cfg, times)
             assert b.get('sliced') is None or b['need'] >= b['sliced'] == need['grams'] * times
             if b.get('measured'): assert earned and b['reserve'] >= max(5.0, 0.02 * b['need']) - 1e-9
-            if not earned: assert fg.SEVERITY[b['status']] >= fg.SEVERITY[a['status']] and b['need'] >= a['need'] - 1e-9
+            if not earned: assert fg.severity(b) >= fg.severity(a) and b['need'] >= a['need'] - 1e-9
 
 def test_a_tray_borrows_the_printers_rate_from_its_first_print_and_one_odd_print_is_clipped():
     h = {'A1': {'jobs': [scored(107.0, at=float(i)) for i in range(3)]}}                     # reading fell 105 g for 99 g sliced from layer 1
