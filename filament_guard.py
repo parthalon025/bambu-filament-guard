@@ -724,13 +724,14 @@ def printer_ip(serial, cfg, refresh=False):
     earlier version kept is not used and goes from the state file at this look, listened or not: an address that is no
     local one (it took whatever an announcement named), and whatever is kept under a key that is no serial Bambu
     Studio knows (it kept every USN it heard, for good: a burst of junk made the state file, read whole every 3
-    seconds, hundreds of MB)."""
+    seconds, hundreds of MB). While Bambu Studio's configuration cannot be read, no key is taken for such a one."""
     fixed = next((entry.get('ip') for s, entry in cfg.get('printers', {}).items() if s.upper() == serial.upper()), None)   # written in small letters, it is this printer's all the same
     if fixed: return fixed
     try: known = set(bs_conf().get('access_code', {})) | {serial}
-    except Exception: known = {serial}
-    tidy = lambda kept: {s: a for s, a in (kept.items() if isinstance(kept, dict) else ()) if s in known and local_address(a)}
-    times = lambda kept: {s: t for s, t in (kept.items() if isinstance(kept, dict) else ()) if s in known and type(t) in (int, float)}
+    except Exception: known = None           # which serials are printers cannot be told now (Bambu Studio may be writing its configuration): what is kept for the others stays
+    ours = lambda s: known is None or s in known
+    tidy = lambda kept: {s: a for s, a in (kept.items() if isinstance(kept, dict) else ()) if ours(s) and local_address(a)}
+    times = lambda kept: {s: t for s, t in (kept.items() if isinstance(kept, dict) else ()) if ours(s) and type(t) in (int, float)}
     state = load_state(); ips = tidy(state.get('ips', {}))
     listen = (refresh or serial not in ips) and time.time() - times(state.get('listened')).get(serial, 0) > (0 if serial not in ips else 600)
     if not listen and ips == state.get('ips', {}): return ips.get(serial)

@@ -2319,6 +2319,20 @@ def test_the_menus_start_automatically_leaves_the_shortcut_of_another_copy_alone
     assert not lnk.exists() and guard.card.shown == [] and made == []                         # this copy's own: removed, as before
     guard.toggle_autostart(); assert made == [1] and guard.card.shown == []                   # and none there: made
 
+def test_what_is_kept_for_the_other_printers_stays_while_bambu_studios_configuration_cannot_be_read(state, monkeypatch):
+    """Which serials are printers is read from Bambu Studio's configuration at every look for an address. While that
+    could not be read (Bambu Studio writing it at that moment), the printer asked for was taken for the only one: the
+    addresses and listen times kept for the others went, and each was listened for again, eight seconds, at its next
+    check. What cannot be told is left as it is; an address that is no local one goes all the same."""
+    monkeypatch.setattr(fg, 'bs_conf', no_studio); listened = []
+    monkeypatch.setattr(fg, 'discover', lambda want, seconds=8.0: listened.append(want) or {}); monkeypatch.setattr(fg.time, 'time', lambda: 1000.0)
+    ips, times = {'SERIAL': '192.0.2.50', 'SERIAL2': '192.0.2.51'}, {'SERIAL': 900.0, 'SERIAL2': 950.0}
+    fg.update_state(lambda st: st.update(ips=dict(ips), listened=dict(times), discovered_at=990.0))
+    assert fg.printer_ip('SERIAL', CFG) == '192.0.2.50' and fg.printer_ip('SERIAL', CFG, refresh=True) == '192.0.2.50' and listened == []   # within its ten minutes
+    st = fg.load_state(); assert (st['ips'], st['listened']) == (ips, times)
+    fg.update_state(lambda st: st['ips'].update(SERIAL2='printer.example.net'))
+    assert fg.printer_ip('SERIAL', CFG) == '192.0.2.50' and fg.load_state()['ips'] == {'SERIAL': '192.0.2.50'} and fg.load_state()['listened'] == times
+
 def test_one_printer_found_does_not_keep_another_from_being_looked_for(state, monkeypatch):
     """A printer whose address is kept is listened for again at most every ten minutes, when it does not answer there.
     That was one timer for all printers: within ten minutes of listening for any of them, a second printer that had
