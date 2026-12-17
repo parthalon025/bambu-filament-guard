@@ -278,6 +278,20 @@ def test_a_tray_that_empties_without_a_reading_of_it_makes_the_record_unsound(st
     rec.gone('C3', tr, 3, 6.0, h2d('RUNNING', 3, None))
     assert not rec.job['sound'] and rec.job['why'] == ['C3 emptied before any reading of it'] and 'SERIAL' not in gn.load()
 
+def test_a_tray_that_empties_before_the_first_layer_is_seen_to_empty(state):
+    """While the printer runs a job's start (RUNNING, layer 0), the layer a tray was first seen empty at was noted as 0,
+    which read as "not seen empty yet" at every later look: the tray was never taken for emptied. A spool that ran dry
+    there at 20 g was not recorded, and one taken out left the print's record sound. Layer 0 is a layer like any other."""
+    benchy(); rec = gn.Recorder('SERIAL')
+    looks(rec, [('PREPARE', 27, 20.0), ('RUNNING', 0, 20.0), ('RUNNING', 0, None), ('RUNNING', 0, None)])
+    [dry] = gn.load()['SERIAL']['C3']['dry']
+    assert (dry['reading'], dry['layer']) == (20.0, 0) and dry['needed'] == pytest.approx(41.0) and rec.job['why'] == ['C3 ran dry']
+    gn.forget(); rec = gn.Recorder('SERIAL')
+    looks(rec, [('PREPARE', 27, 300.0), ('RUNNING', 0, 300.0), ('RUNNING', 0, None), ('RUNNING', 0, None)])
+    assert 'SERIAL' not in gn.load() and rec.job['why'] == ['C3: its spool was taken out']
+    rec = gn.Recorder('SERIAL'); looks(rec, [('PREPARE', 27, 20.0), ('PREPARE', 27, None), ('PREPARE', 27, None)])
+    assert 'SERIAL' not in gn.load() and rec.job['sound']                                  # while it prepares, a tray may be empty: nothing draws on it yet
+
 def test_each_number_is_used_only_past_its_threshold():
     at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
     assert not gn.rules({})['dry']['used'] and gn.rules({'dry': [{'at': at, 'reading': 20.0}]})['dry']['value'] == 20.0         # dry: from the first

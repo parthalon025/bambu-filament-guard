@@ -697,7 +697,7 @@ class Recorder:
             t = trays.get(label)
             if t is None:
                 if label not in empty or state not in ('RUNNING', 'PAUSE') or tr.get('gone'): continue
-                if not tr.get('empty'):                                         # the first look that shows it empty: one more to be sure
+                if tr.get('empty') is None:                                     # the first look that shows it empty: one more to be sure (None, not 0: layer 0 is a layer)
                     tr['empty'], tr['fresh'] = layer, bool(last and tr.get('read') == (last[0], last[2]) and now - last[0] <= SAMPLE_SPAN and 0 <= layer - last[2] <= 1); continue
                 tr['gone'] = True
                 try: self.gone(label, tr, tr['empty'], now, status)
