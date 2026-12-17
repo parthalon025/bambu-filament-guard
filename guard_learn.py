@@ -618,14 +618,15 @@ def weigh(serial, label, reading, grams, spool, now=None):
 
 def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False, history=None):
     """The tray whose weighing can settle a check, or None: a row the check finds short of enough (tight, two spools,
-    not enough) that would be enough, by its own need and its own reserve, were its fullest spool to hold what it
-    reads. A weigh-in only ever counts a spool lower, or takes the place of an earlier weigh-in of it; it lifts neither
-    what the tray reads at empty nor a fixed reserve. So only a row that used the measured reserve is offered one
-    (r['measured']: with the settings as they come, none is), and only where an earlier weigh-in of that spool is what
-    keeps it short: the hopeful figure is what the model counts the tray with, that weigh-in left out (counted). On a
-    spool the printer measures; at most once a week per tray and once a day in all, never for a quiet guard (no
-    one-line cards) or with learning off, and never while a job is on the printer (busy): its readings are moving, and
-    a spool weighed then is set against a reading it no longer has."""
+    not enough) that would be enough, by the need and the reserve it was judged by, were its fullest spool to hold what
+    it reads. For filaments that share a spool that need is what they need together (fg.share_spools): by each row's
+    own, a weigh-in was offered that could not settle the check. A weigh-in only ever counts a spool lower, or takes
+    the place of an earlier weigh-in of it; it lifts neither what the tray reads at empty nor a fixed reserve. So only
+    a row that used the measured reserve is offered one (r['measured']: with the settings as they come, none is), and
+    only where an earlier weigh-in of that spool is what keeps it short: the hopeful figure is what the model counts
+    the tray with, that weigh-in left out (counted). On a spool the printer measures; at most once a week per tray and
+    once a day in all, never for a quiet guard (no one-line cards) or with learning off, and never while a job is on
+    the printer (busy): its readings are moving, and a spool weighed then is set against a reading it no longer has."""
     if not cfg.get('learn') or not cfg.get('ok_seconds') or busy: return None
     now, est = time.time() if now is None else now, None
     asked = ((state if state is not None else fg.load_state()).get('weigh_asked') or {}).get(serial, {})
@@ -636,7 +637,7 @@ def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False, history=Non
         if t.get('entered') or t.get('reading') is None or now - asked.get(t['label'], 0) < WEIGH_TRAY: continue
         est = est or estimates((load() if history is None else history).get(serial, {}))
         hopeful = counted(est['trays'].get(t['label']) or est['blank'], dict(t, grams=t['reading']), weighed=False)[0] - (t.get('reserved') or 0.0)
-        if hopeful >= r['need'] + r['reserve']: return t
+        if hopeful >= r.get('together', r['need']) + r['reserve']: return t
     return None
 
 def asked(serial, label, now=None):

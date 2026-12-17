@@ -463,7 +463,7 @@ def test_an_ignored_finding_comes_back_when_it_grows_on_another_plate_or_after_a
     assert guard.card.shown == [('show', 0)] and first['rows'][0]['note'] == 'short by 5 g'
     guard.act('ignore', first)
     kept = fg.load_state()['ignored']
-    assert kept == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 5.0]]}}} and guard.card.shown[-1] == ('close',)
+    assert kept == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 'PLA', '#0A2989', 5.0, 5.0]]}}} and guard.card.shown[-1] == ('close',)
     assert card_for(blue_print(monkeypatch, 60, 55)) == 'line' and card_for(blue_print(monkeypatch, 60, 55), beside=4321) is None    # as accepted: one line, nothing at the dialog
     assert card_for(blue_print(monkeypatch, 60, 50.5)) == 'line'                             # 4.5 g further short: within what was accepted
     assert card_for(blue_print(monkeypatch, 60, 49)) == 'full' and card_for(blue_print(monkeypatch, 400, 30), beside=4321) == 'full'   # 6 g further, and 365 g further
@@ -484,7 +484,7 @@ def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_proje
     Such a project is told by the session folder of its G-code; without one there is nothing to keep an ignore under."""
     monday, later = tmp_path / 'bamboo_model' / 'Mon_Nov_23' / '10_00_00#1#5', tmp_path / 'bamboo_model' / 'Tue_Dec_01' / '09_00_00#1#7'
     first = blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=monday); guard = guard_with(); guard.deliver(first); guard.act('ignore', first)
-    assert fg.load_state()['ignored'] == {str(monday): {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 5.0]]}}}
+    assert fg.load_state()['ignored'] == {str(monday): {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 'PLA', '#0A2989', 5.0, 5.0]]}}}
     assert card_for(blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=monday)) == 'line'          # the project it was said of, sliced again
     assert card_for(blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=later)) == 'full'           # another unsaved project, the same finding
     loose = blue_print(monkeypatch, 60, 55, 'Unsaved project')                                             # no G-code the guard knows (check --popup)
@@ -499,9 +499,44 @@ def test_an_ignore_kept_by_an_earlier_version_counts_as_lapsed(state, monkeypatc
     res = blue_print(monkeypatch, 60, 55)
     assert card_for(res) == 'full' and card_for(blue_print(monkeypatch, 60, 55, 'Unsaved project', folder=state / 'session')) == 'full'
     guard = guard_with(); guard.deliver(res); guard.act('ignore', res)
-    assert fg.load_state()['ignored'] == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 5.0]]}}}
+    assert fg.load_state()['ignored'] == {'Bracket': {'1': {'at': pytest.approx(time.time(), abs=60), 'rows': [[1, 'SHORT', 'PLA', '#0A2989', 5.0, 5.0]]}}}
     fg.update_state(lambda st: st['ignored'].__setitem__('Bracket', {'1': {'at': 'yesterday', 'rows': 5}}))    # an entry no version wrote
     assert card_for(blue_print(monkeypatch, 60, 55)) == 'full'
+
+def ignore_of(res):
+    """What "Ignore for this project" keeps of an answer (Guard.act)."""
+    return {'at': time.time(), 'rows': fg.shortfalls(res)}
+
+def test_an_ignore_ends_when_the_card_says_further_short_or_the_slot_holds_another_filament(state, monkeypatch):
+    """An ignore kept, for each filament, its own need less all that its spools hold. That is 0 g where the spools hold
+    the need but AMS auto refill does not go on from one to the other, and where two slots are short only of what they
+    need of one spool together: ignored at "short by 5 g", such a plate stayed one line at "short by 95 g". Kept now:
+    the need the filament was judged by, less what auto refill reaches and less all its spools hold, and neither may
+    grow by more than 5 g. And the material and colour: another filament in the slot, as short, was covered too."""
+    def blue(need, a1, a2=100):                               # two blue spools a shade apart: AMS auto refill does not go on from one to the other
+        running(monkeypatch, spools((BLUE_PLA, a1), ('0A2A8C', a2)))
+        return fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1')), CFG, 'Bracket')
+    first = blue(405, 400); accepted = ignore_of(first)
+    assert first['rows'][0]['note'] == 'short by 5 g; AMS auto refill does not go on from A1 to A2 (100 g)' and accepted['rows'] == [[1, 'SHORT', 'PLA', '#0A2989', 5.0, 0.0]]
+    assert fg.ignore_covers(accepted, blue(409, 400)) and not fg.ignore_covers(accepted, blue(411, 400)) and not fg.ignore_covers(accepted, blue(405, 394))
+    assert blue(600, 400)['rows'][0]['note'] == 'short by 100 g' and not fg.ignore_covers(ignore_of(blue(495, 400)), blue(600, 400))   # "short by 95 g" before: 5 g more on the card, 105 g more to print
+    assert blue(90, 60, 5)['rows'][0]['note'] == 'short by 25 g' and not fg.ignore_covers(ignore_of(blue(90, 60, 20)), blue(90, 60, 5))   # the spool apart holds 15 g less
+    def two(a1):                                              # slots 1 and 3 of one blue, 80 g each, and one spool of it
+        running(monkeypatch, spools((BLUE_PLA, a1)))
+        return fg.evaluate(fg.parse_plate(gcode(weights='80.0,80.0', colours='#0A2989;#FFFFFF;#0A2989')), CFG, 'Bracket')
+    first = two(150); accepted = ignore_of(first)
+    assert [r['note'] for r in first['rows']] == ['filaments 1, 3 share A1 and need 160 g together: short by 10 g'] * 2
+    assert accepted['rows'] == [[1, 'SHORT', 'PLA', '#0A2989', 10.0, 10.0], [3, 'SHORT', 'PLA', '#0A2989', 10.0, 10.0]]
+    assert fg.ignore_covers(accepted, two(146)) and not fg.ignore_covers(accepted, two(144))
+    def one(colour, need=60):
+        running(monkeypatch, spools((colour, 55)))
+        return fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1', colours=f'#{colour};#FFFFFF;#{colour}')), CFG, 'Bracket')
+    accepted = ignore_of(one(BLUE_PLA)); petg = one(BLUE_PLA); petg['rows'][0]['type'] = 'PETG'
+    assert fg.ignore_covers(accepted, one(BLUE_PLA)) and not fg.ignore_covers(accepted, one(RED_PLA)) and not fg.ignore_covers(accepted, petg)   # as short, of another colour or material
+    assert not fg.ignore_covers({'at': time.time(), 'rows': [[1, 'SHORT', 5.0]]}, one(BLUE_PLA))            # kept without the filament, as 1.5.0 did before its release: ignores nothing
+    running(monkeypatch, spools((RED_PLA, 500)))
+    gone = lambda need: fg.evaluate(fg.parse_plate(gcode(weights=f'{need:.2f}', used='1')), CFG, 'Bracket')
+    assert fg.shortfalls(gone(60)) == [[1, 'COLOUR', 'PLA', '#0A2989', 60.0, 60.0]] and not fg.ignore_covers(ignore_of(gone(60)), gone(70))     # not loaded: short by all it needs, as it was
 
 def project_of(tmp_path, monkeypatch, weights, title='Farm'):
     """A project sliced by one Bambu Studio (process 1), "slice all": one plate for each of weights (the grams of its blue

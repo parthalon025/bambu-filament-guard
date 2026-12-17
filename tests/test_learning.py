@@ -889,6 +889,22 @@ def test_a_weigh_in_is_asked_for_only_when_it_would_settle_the_answer(state):
     assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 2 * 86400) is None and gn.weigh_offer('S', [other], MEASURED, now=1e6 + 2 * 86400)['label'] == 'B1'   # once a week a tray
     assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 8 * 86400)['label'] == 'C3'
 
+def test_no_weigh_in_is_offered_that_cannot_settle_what_two_filaments_need_of_the_spool_together(state):
+    """Two slots of one blue share C3 and are judged on what they need together (share_spools). The offer went by each
+    row's own need and reserve: for two of 53 g, C3 reading 110 g and counted as 80 g since its weigh-in, a weigh-in
+    was offered, though the 106 g it would be counted with at best are less than the 107 g they need together."""
+    history = {'S': {'C3': weighed_history()}}; gn.save(history)
+    def rows(each):
+        c3 = [tray('C3', 110, colour='#0A2989', weight=1000.0)]; trays = fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, history, MEASURED))
+        fils = [dict(BLUE['filaments'][0], slot=slot, grams=each) for slot in (1, 2)]
+        out = [fg.assess(f, trays, MEASURED) for f in fils]; fg.share_spools(out, fils, trays, MEASURED, 1)
+        return out
+    two = rows(53.0)
+    assert [(r['status'], r['need'], r['together'], r['best'], r['measured']) for r in two] == [('SHORT', 54.0, 107.0, 80.0, True)] * 2
+    assert gn.weigh_offer('S', two, MEASURED, now=1e6) is None
+    two = rows(45.0)                                          # 91 g together and a reserve of 5 g: the spool's reading would do
+    assert [(r['status'], r['together'], r['reserve']) for r in two] == [('SHORT', 91.0, 5.0)] * 2 and gn.weigh_offer('S', two, MEASURED, now=1e6)['label'] == 'C3'
+
 def test_a_weighed_spool_is_counted_with_no_more_than_it_held(state):
     spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}
     c3 = lambda g, tag=TAG: gn.corrections('SERIAL', [dict(tray('C3', g, colour='#0A2989', weight=1000.0), spool=tag)]).get('C3', {})

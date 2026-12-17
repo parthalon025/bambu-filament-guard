@@ -891,7 +891,7 @@ def assess(fil, trays, cfg, times=1):
     the note then names it, whatever the answer."""
     need = fil['grams'] * times if fil['grams'] is not None else None
     row = {'slot': fil['slot'], 'type': fil['type'], 'name': fil['name'], 'colour': fil['colour'], 'nozzle': fil['nozzle'], 'need': need,
-           'trays': [], 'best': None, 'total': None, 'note': ''}
+           'trays': [], 'best': None, 'reach': None, 'total': None, 'note': ''}
     same = [t for t in trays if t['type'].upper() == fil['type'].upper()]
     reach = [t for t in same if not fil['nozzle'] or t['nozzle'] in (None, fil['nozzle'])]
     if not reach:
@@ -962,6 +962,7 @@ def assess(fil, trays, cfg, times=1):
     in_ams = lambda t: t['grams'] is not None and not t['label'].startswith('Ext')
     chain = max(([t] + [o for o in group if in_ams(t) and in_ams(o) and same_filament(t, o)] for t in group if t['grams'] is not None), key=lambda c: sum(t['grams'] for t in c))
     reach, apart = sum(t['grams'] for t in chain), [t for t in group if t['grams'] and t not in chain]
+    row['reach'] = reach                                     # beside the fullest spool and all of them: what the print gets without a spool changed by hand
     if row['best'] >= need + reserve: row['status'] = 'OK'
     elif row['best'] >= need: row['status'] = 'TIGHT'; row['note'] = (f"{row['best'] - need:.0f} g to spare, and " + (
         f"past prints put the figure up to {reserve:.0f} g out" if row['measured'] or row['raised'] else f"the AMS's figure can be {reserve:.0f} g out"))
@@ -1100,6 +1101,8 @@ def share_spools(rows, filaments, trays, cfg, times):
             if SEVERITY[joint['status']] > SEVERITY[row['status']]: row['status'] = joint['status']
             row['note'] = (f"filaments {', '.join(str(rows[n]['slot']) for n in with_it)} share {shared(with_it)} and need {total * times:.0f} g together"
                            + (f": {joint['note']}" if joint['note'] else ''))
+            row['together'] = joint['need']                  # the need its result and its note are of, and the reserve: what an ignore and
+            if 'reserve' in joint: row['reserve'] = joint['reserve']   # the offer of a weigh-in go by (shortfalls, guard_learn.weigh_offer)
         if unweighed:
             if row['status'] == 'OK': row['status'] = 'UNKNOWN'
             one = len(unweighed) == 1
@@ -1412,9 +1415,15 @@ def ignore_key(res):
     return (project, str(res.get('plate_no'))) if project else None
 
 def shortfalls(res):
-    """What an ignore accepts of an answer: per row its slot, its result and the grams it falls short by (the need less
-    what its spools hold; 0 when they hold it)."""
-    return [[r['slot'], r['status'], round(max(0.0, (r['need'] or 0.0) - (r['total'] or 0.0)), 1)] for r in res['rows']]   # no need: a filament without a weight (parse_plate)
+    """What an ignore accepts of an answer: per row its slot, its result, its material and colour, and the grams it falls
+    short by, twice: of the spools AMS auto refill goes on between, and of all its spools (0 where they hold the need,
+    all of it where no spool counts). The need is the one the row was judged by, with the filaments that share its
+    spools (share_spools). The second figure alone was kept before: an ignore at "short by 5 g; AMS auto refill does
+    not go on from A1 to A2" stood at 95 g, since A2 held it. The card's "short by" is the first figure while all the
+    spools hold the need and the second from there on, so it falls back to nothing where the need passes them: kept
+    alone, an ignore at 95 g would stand with the need 105 g larger."""
+    def short(r, held): return round(max(0.0, (r.get('together') or r['need'] or 0.0) - (r[held] or 0.0)), 1)   # no need: a filament without a weight (parse_plate)
+    return [[r['slot'], r['status'], r['type'], r['colour'], short(r, 'reach'), short(r, 'total')] for r in res['rows']]
 
 def ignore_lasts(entry):
     """Whether an ignore kept in the state file ({'at', 'rows': shortfalls}) is still in its IGNORE_DAYS. 1.4 kept a bare
@@ -1422,11 +1431,12 @@ def ignore_lasts(entry):
     return isinstance(entry, dict) and isinstance(entry.get('at'), (int, float)) and 0 <= time.time() - entry['at'] <= IGNORE_DAYS * 86400
 
 def ignore_covers(entry, res):
-    """Whether a kept ignore covers an answer: it lasts, the rows and their results are the ones accepted, and no row is
-    more than IGNORE_GROWTH further short than it was then."""
+    """Whether a kept ignore covers an answer: it lasts, the rows, their filaments and their results are the ones
+    accepted, and no row is more than IGNORE_GROWTH further short than it was then, by either figure (shortfalls). One
+    kept without the filaments, as 1.5.0 did before its release, covers nothing."""
     if not ignore_lasts(entry): return False
     was, now = entry['rows'], shortfalls(res)
-    return [r[:2] for r in was] == [r[:2] for r in now] and all(new[2] - old[2] <= IGNORE_GROWTH for old, new in zip(was, now))
+    return [r[:4] for r in was] == [r[:4] for r in now] and all(new[k] - old[k] <= IGNORE_GROWTH for old, new in zip(was, now) for k in (4, 5))
 
 
 class Guard:
