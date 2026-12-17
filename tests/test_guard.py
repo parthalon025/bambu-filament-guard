@@ -1265,6 +1265,49 @@ def test_the_self_test_does_not_count_the_spools_of_a_status_without_them(state,
     lines = fg.selftest(CFG)
     assert (None, 'Bambu Lab H2D: it did not report its spools') in lines and fg.load_state()['spools']['SERIAL']['A1']['grams'] == 640
 
+RIGHT_ONLY = {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'info': '00000003', 'tray': [{'id': '0', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'remain_g': 900}]}]}}   # one AMS, on the right nozzle
+TWO_NOZZLES = {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}, {'id': 1, 'snow': 0xFFFF}]}}
+LEFT = dict(BLUE, filaments=[dict(BLUE['filaments'][0], nozzle='left')])                    # the same blue, printed by the left nozzle
+
+def test_a_plate_that_names_nozzles_is_not_judged_on_a_status_without_them(state, monkeypatch):
+    """The nozzles come in a piece of the report of their own. Without it every spool counted for either nozzle: 85 g for
+    the left nozzle read "enough" on a spool only the right one can reach, exit code 0. A plate that names a nozzle is
+    answered "did not report its nozzles" on such a status; with the nozzles there, the spool is the other nozzle's."""
+    running(monkeypatch, RIGHT_ONLY); res = fg.evaluate(LEFT, CFG, 'Benchy')
+    assert res['error'] == 'the Bambu Lab H2D did not report its nozzles' and res['rows'] == [] and fg.exit_code(res) == 3
+    for few in ({}, {'extruder': {}}, {'extruder': {'info': None}}, {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}]}}, 'no data', None):
+        running(monkeypatch, dict(RIGHT_ONLY, device=few)); assert fg.evaluate(LEFT, CFG, 'Benchy')['error'] == 'the Bambu Lab H2D did not report its nozzles', few
+    running(monkeypatch, dict(RIGHT_ONLY, device=TWO_NOZZLES)); res = fg.evaluate(LEFT, CFG, 'Benchy')
+    assert (res['error'], res['worst'], fg.exit_code(res)) == (None, 'MISSING', 2) and 'only for the other nozzle (A1)' in res['rows'][0]['note']
+    running(monkeypatch, RIGHT_ONLY); res = fg.evaluate(BLUE, CFG, 'Benchy')                 # a plate for one nozzle names none: judged as before
+    assert (res['error'], res['worst']) == (None, 'OK')
+
+def test_a_status_that_cannot_be_judged_is_not_kept_for_the_next_check(state, monkeypatch):
+    """Several plates are checked against one reading of the printer, and at "Send print job" a check that fails is tried
+    once more. A report still in pieces was kept as that reading: the second try, and every other plate, got it again
+    without the printer being asked. Only a status that was judged is kept."""
+    piece, asked = {'gcode_state': 'IDLE', 'ams': {'tray_now': '255', 'version': 4}}, []
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (asked.append(1), reads.pop(0))[1])
+    reads, seen = [piece, RIGHT_ONLY, dict(RIGHT_ONLY, device=TWO_NOZZLES)], {}
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['error'] == 'the Bambu Lab H2D did not report its spools' and seen == {}
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['worst'] == 'OK' and list(seen) == ['SERIAL'] and len(asked) == 2
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['worst'] == 'OK' and len(asked) == 2                          # the reading that was judged serves the next plate
+    assert fg.evaluate(LEFT, CFG, 'Benchy', seen=seen)['error'] == 'the Bambu Lab H2D did not report its nozzles' and seen == {} and len(asked) == 2   # but not one that names nozzles
+    assert fg.evaluate(LEFT, CFG, 'Benchy', seen=seen)['worst'] == 'MISSING' and len(asked) == 3 and list(seen) == ['SERIAL']
+
+@pytest.mark.windows
+def test_at_send_print_job_a_report_still_in_pieces_is_asked_for_again(state, tmp_path, monkeypatch):
+    """The second try at "Send print job" re-used the report in pieces of the first: the printer was asked once, and every
+    plate "did not report its spools". It is asked again; one that stays in pieces is asked twice, not for every plate."""
+    import guard_ui
+    monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True); running(monkeypatch, None); project_of(tmp_path, monkeypatch, [FINE, FINE, TOO_MUCH])
+    piece, whole, asked = {'gcode_state': 'IDLE', 'ams': {'tray_now': '255', 'version': 4}}, spools((BLUE_PLA, 500), (RED_PLA, 500)), []
+    monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (asked.append(1), piece if len(asked) in pieces else whole)[1])
+    pieces = {1}; guard = guard_with(); at_send(guard)
+    assert guard.card.shown == [('show', 0)] and (guard.card.res['plate_no'], guard.card.res['worst'], guard.card.res['error']) == (3, 'SHORT', None) and len(asked) == 2
+    del asked[:]; pieces = set(range(1, 99)); guard = guard_with(); at_send(guard)
+    assert guard.card.res['error'] == 'the Bambu Lab H2D did not report its spools' and len(asked) == 2
+
 def three_printers(monkeypatch, selected, status=ENOUGH):
     """Bambu Studio knows two P1S and an H2D, in this order, and has `selected` selected. Returns the serials asked."""
     asked = []

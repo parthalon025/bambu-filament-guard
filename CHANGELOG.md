@@ -133,6 +133,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `learned --forget c3` answered "nothing is learned of a tray c3": a tray's name was matched letter for letter. `--forget`, `--forget-weigh` and `--forget-dry` now take a tray's name in any case of letters.
 - With two printers of one model, `learned` headed both with the model alone, and `learned --forget C3` asked for `--printer` with the choices "(Bambu Lab H2D, Bambu Lab H2D)"; only a serial was taken, which no output of the guard shows. Each is now named with the last four characters of its serial, as on the card ("Bambu Lab H2D (…0002)"), and `--printer` takes those four characters (or more of the serial's end) beside the model and the whole serial.
 - With the measured reserve turned on and not yet earned, the card called a reserve that past prints had raised "the fixed one": 44 g on a row whose note said "past prints put the figure up to 44 g out". It now names the filaments whose reserve is larger than the fixed one, as it does with the setting off, before it says what the measured reserve still lacks.
+- A plate sliced for two nozzles read "enough" on a spool only the other nozzle can reach when the printer's report came without its list of nozzles (a report still in pieces): every spool then counted for either nozzle. Such a plate is now answered "did not report its nozzles", a report is read until no piece has come for half a second, and at "Send print job" a report still in pieces is asked for again, not used a second time.
 
 ## [1.4.0] - 2026-11-20
 

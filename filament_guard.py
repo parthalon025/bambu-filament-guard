@@ -779,25 +779,35 @@ def code_refused(why):
     return str(why).strip().lower() in ('4', '5', 'bad user name or password', 'not authorized')
 
 def read_status(ip, serial, code, wait=10.0):
-    """The printer's full status, read once: waited for until it has its spools (has_spools), three seconds at most
-    after its first piece, and returned as it then is. The caller asks can_judge before it judges by it: a printer
-    without an AMS never has that list, and is told from a report in pieces only once the three seconds are over."""
-    state, lock, full, refused = {}, threading.Lock(), threading.Event(), []
+    """The printer's full status, read once. A printer sends its report in pieces (the H2D its nozzles and its external
+    holders in pieces of their own): it is read until it can be judged (can_judge) and no piece has come for half a
+    second, three seconds at most after its first piece, and returned as it then is. Returned a second after the first
+    piece once it had its AMS list, it left out a piece that followed a late list. The caller asks can_judge before it
+    judges by it, and evaluate asks for the nozzles where the plate names one."""
+    state, lock, full, refused, pieces = {}, threading.Lock(), threading.Event(), [], [0]
     def on_report(d):
-        with lock: merge(state, d)
+        with lock: merge(state, d); pieces[0] += 1
         if 'gcode_state' in state: full.set()
     # a name of its own for every link: a printer drops the older of two links with one name, and checks do overlap
     c = printer_link(ip, serial, code, f'bambu-filament-guard-{os.getpid()}-{next(LINK_NUMBER)}', on_report, lambda rc: (refused.append(rc), full.set()))
     try:
         if not full.wait(wait): raise PrinterError(f'{ip} did not report its status')
         if refused: raise PrinterError(f'{ip} refused the access code Bambu Studio holds for it' if code_refused(refused[0]) else f'{ip} refused the connection ({refused[0]})')
-        for tenth in range(30):                           # the H2D sends its report in pieces: a second at least, three at most, for the spools
+        with lock: had, silent = pieces[0], 0
+        for tenth in range(30):
             time.sleep(0.1)
             with lock:
-                if tenth >= 9 and has_spools(state): break
+                silent, had = (silent + 1 if pieces[0] == had else 0), pieces[0]
+                if silent >= 5 and can_judge(state): break
         with lock: return json.loads(json.dumps(state))
     finally:
         c.loop_stop(); c.disconnect()
+
+def nozzles_shown(status):
+    """How many nozzles the status lists (device.extruder.info, where trays_of reads which AMS feeds which); 0 when it
+    lists none: that piece of the report has not come, or this firmware says it elsewhere."""
+    try: return len(status['device']['extruder']['info'])
+    except (KeyError, TypeError): return 0
 
 def grams_left(t):
     """Grams on a spool, or None when the printer does not know. Newer firmware reports grams (remain_g); older reports
@@ -1154,9 +1164,16 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
                 new_ip = printer_ip(printer['serial'], cfg, refresh=True)       # the printer may have a new address
                 if not new_ip or new_ip == ip: raise
                 status = read_status(new_ip, printer['serial'], code)
-            if seen is not None: seen[printer['serial']] = status
         if cfg.get('learn'): mark_looked(printer['serial'])
-        if not can_judge(status): raise PrinterError(f"the {printer['name']} did not report its spools")
+        # A plate that names a nozzle is for a printer with two, and which of them a spool feeds is read from the list of
+        # nozzles in the status. Without that list (its piece of the report not there yet, or a firmware that says it
+        # elsewhere) every spool counted for either nozzle: "enough" on a spool the filament's nozzle cannot reach.
+        lacks = 'spools' if not can_judge(status) else 'nozzles' if any(f.get('nozzle') for f in plate['filaments']) and nozzles_shown(status) < 2 else None
+        # Only a status that was judged is kept for the next plate: kept in pieces, the second try at "Send print job"
+        # got the same pieces again without the printer being asked.
+        if lacks and seen: seen.pop(printer['serial'], None)
+        elif seen is not None and not lacks: seen[printer['serial']] = status
+        if lacks: raise PrinterError(f"the {printer['name']} did not report its {lacks}")
     except Exception as e:                   # whatever goes wrong before the printer has answered is an answer too: a card with the reason, not a line in the log
         res['error'] = str(e) if isinstance(e, PrinterError) else f'{e.__class__.__name__}: {e}'
         return res
