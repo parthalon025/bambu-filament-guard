@@ -306,6 +306,7 @@ def colorref(colour):
 # ---------------------------------------------------------------- tabs and buttons: what the card is made from (see the top of this file)
 
 TABS, BUTTONS, EXTENSIONS, _loaded = {}, {}, [], set()
+EXTENSIONS.append('guard_nozzle')                 # the Nozzles tab: print time and filament of each nozzle size (issue 17)
 
 def register_tab(key, label, build, badge=None, order=50):
     """A tab of the full card: build(parent, res, card) fills its frame, badge(res) -> (text, tone) or None marks it."""

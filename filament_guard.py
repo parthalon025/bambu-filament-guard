@@ -15,6 +15,10 @@ short. The card comes back beside the "Send print job" dialog while a warning st
                                        A file with several plates: each plate, then all its plates together.
                                        Exit code 0 enough, 1 tight / unknown, 2 short, 3 not checked (also a file
                                        or a command line that cannot be read: one line says why).
+  filament_guard.py compare-nozzles [FILE]  the saved project (.3mf) sliced again by Bambu Studio's command line for
+                                       each nozzle size of its printer: print time and grams of each, against the
+                                       current nozzle (guard_nozzle.py). No FILE = the project of the newest slice.
+                                       Options: --plate N, --json. Exit code 0 compared, 3 nothing could be.
   filament_guard.py trays              the spools every known printer reports
   filament_guard.py learned [--forget [TRAY]] what was learned from previous prints, per tray (--forget: start again,
                                        for one tray only when named; --forget-weigh TRAY, --forget-dry TRAY: take back
@@ -2653,6 +2657,13 @@ def check_all(path, cfg, times=1, seen=None, found=None):
     if cut: return unread(title, f"the G-code of {', '.join(cut)} is not complete in the file: what all plates need together cannot be told", times)
     return evaluate(plates_together([plate for _, plate in found]), cfg, title, times, seen)
 
+def number_of_plate(text):
+    """--plate of compare-nozzles: a plate of the project, counted from 1 as Bambu Studio shows them."""
+    try: n = int(text)
+    except ValueError: n = 0
+    if n < 1: raise argparse.ArgumentTypeError(f'{text!r} is not a plate number (1 or more)')
+    return n
+
 def check(a, cfg):
     """The `check` command: the answer for each plate of a file (and for all its plates together), or for the newest
     slice, as text or as JSON. Returns the exit code: 2 when an answer is not enough or not loaded, else 3 when one could
@@ -2704,6 +2715,7 @@ def main(argv=None):
     c = sub.add_parser('check'); c.add_argument('file', nargs='?'); c.add_argument('--times', type=number_of_prints, default=1)
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')
     c.add_argument('--all', action='store_true', help='only all plates of the file together, as one ("Print all plates")')
+    n = sub.add_parser('compare-nozzles'); n.add_argument('file', nargs='?'); n.add_argument('--plate', type=number_of_plate); n.add_argument('--json', action='store_true')
     sub.add_parser('watch').add_argument('--no-start-line', action='store_true')
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
@@ -2769,6 +2781,12 @@ def main(argv=None):
         try: return check(a, cfg)
         except Exception as e:
             why = ' '.join(f'the check failed ({e.__class__.__name__}: {e})'.split())
+            print(json.dumps({'error': why}) if a.json else why); return 3
+    if a.cmd == 'compare-nozzles':                           # as for check: one line and exit code 3 whatever goes wrong (plain_output: and printed whatever it holds)
+        import guard_nozzle
+        try: return guard_nozzle.command(a, cfg)
+        except Exception as e:
+            why = ' '.join(f'the comparison failed ({e.__class__.__name__}: {e})'.split())
             print(json.dumps({'error': why}) if a.json else why); return 3
     ap.print_help(); return 0
 
