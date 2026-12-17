@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- Insights. Each answer carries an `insights` part, for the card's Insights tab and `--json`: how much of the plate is purge and which filament changes make most of it; for each loaded spool, the grams a week its prints drew in the last 30 days and the days until it is empty (from 2 prints; with learning on); the filament changes that go through each inlet of a Filament Track Switch; and what the printer reports about itself (a nozzle's wear, a firmware update waiting).
+- `check FILE --all` checks all plates of a file together, as one, and gives only that answer. `filament_guard.check_all(path, cfg)` is the same for the card.
+- A slice's profile keeps its filament changes (which filament replaced which, at which layer, and what it purged).
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
