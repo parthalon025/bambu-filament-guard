@@ -3,6 +3,8 @@ nozzle size Bambu Studio has a profile for on the project's printer, for the pri
 
 It is a module of its own because driving the slicer is a job apart from judging spools (as guard_ledger and
 guard_learn are). The `compare-nozzles` command and the card's "Compare nozzles" button use it; it never runs by itself.
+On the card it is an extension (guard_ui.EXTENSIONS names it): imported, it registers the Nozzles tab, its button and the
+action the button names, through guard_ui.register_tab, guard_ui.register_button and filament_guard.register_action.
 
 Each size is sliced fairly. The slicer is given that size's printer profile, the print profile the printer profile names
 as its standard (default_print_profile) and, for each filament, the profile of the same filament made for that printer
@@ -17,7 +19,7 @@ only the keys it sets itself, and the project's own values stand for the rest. T
 0.42 mm lines and 0.24 mm layers under the 0.6 profile's speeds, and read 8 h 51 m against 5 h 56 m for the 0.4. A
 complete file is taken whole. What a slice's G-code says it was sliced with (nozzle, layer height, line width) is checked
 against what was given, and a slice that did not take its settings is not shown."""
-import os, re, json, glob, time, shutil, zipfile, tempfile, subprocess
+import os, re, sys, json, glob, time, shutil, zipfile, tempfile, subprocess
 import filament_guard as fg
 
 SIZES = ('0.2', '0.4', '0.6', '0.8')        # the nozzle sizes Bambu Lab makes for its printers: one Bambu Studio has no profile for is named
@@ -177,22 +179,25 @@ def run_slicer(exe, project, plate, files):
     """One plate sliced by Bambu Studio's command line: {'seconds', 'grams': {filament: g}, 'error', 'took': what its
     G-code says it was sliced with, 'plate': the plate as the guard reads it}. files: {'printer', 'process',
     'filaments': [...]}, settings files to slice with, or None for the project as it is."""
-    out = tempfile.mkdtemp(prefix='bfg-slice-')
+    out, started, run = tempfile.mkdtemp(prefix='bfg-slice-'), time.time(), None
     def failed(why): return {'seconds': None, 'grams': {}, 'error': why}
     try:
         command = [exe, '--slice', str(plate), '--outputdir', out]
         if files: command += ['--load-settings', f"{files['printer']};{files['process']}", '--load-filaments', ';'.join(files['filaments'])]
-        try: done = subprocess.run(command + [project], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TIMEOUT,
-                                   creationflags=0x08000000 if os.name == 'nt' else 0)        # CREATE_NO_WINDOW: no console flashes up from the guard
-        except subprocess.TimeoutExpired: return failed(f'Bambu Studio took more than {TIMEOUT // 60} minutes')
+        try: run = subprocess.Popen(command + [project], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=0x08000000 if os.name == 'nt' else 0)       # CREATE_NO_WINDOW: no console flashes up from the guard
         except OSError as e: return failed(f'Bambu Studio could not be started ({e.__class__.__name__}: {e})')
+        try: code = run.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            run.kill(); run.wait()
+            return failed(f'Bambu Studio took more than {TIMEOUT // 60} minutes')
         try:
             with open(os.path.join(out, 'result.json'), encoding='utf-8') as f: result = json.load(f)
         except (OSError, ValueError): result = {}
         sliced = (result.get('sliced_plates') or [None])[0] if isinstance(result, dict) else None
-        if done.returncode or result.get('return_code') or not sliced:
+        if code or result.get('return_code') or not sliced:
             why = str(result.get('error_string') or '').rstrip('.') if isinstance(result, dict) else ''
-            return failed(f'Bambu Studio ended with code {done.returncode}' + (f': {why}' if why else ''))
+            return failed(f'Bambu Studio ended with code {code}' + (f': {why}' if why else ''))
         took, read = {}, None
         gcode = os.path.join(out, f'plate_{plate}.gcode')
         try:
@@ -202,7 +207,21 @@ def run_slicer(exe, project, plate, files):
         except (OSError, ValueError): pass
         return {'seconds': float(sliced['total_predication']), 'grams': {int(f['id']): float(f['total_used_g']) for f in sliced.get('filaments') or []},
                 'error': None, 'took': took, 'plate': read}
-    finally: shutil.rmtree(out, ignore_errors=True)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+        if run is not None: tidy(run.pid, started)
+
+def tidy(pid, since):
+    """Takes away the session folder Bambu Studio's command line leaves behind, <temp>/bamboo_model/<day>/<time>#<pid>#<n>:
+    the project unpacked, 1.4 MB for the shoe rack (2026-12-16), five of them a comparison, and never cleared. Only the
+    slicer's own goes: its process id is in the folder's name and in its lock.txt, and the folder was made after `since`,
+    when the slicer started. The session of a Bambu Studio window is never touched."""
+    for root in fg.temp_roots():
+        for folder in glob.glob(os.path.join(glob.escape(root), 'bamboo_model', '*', f'*#{pid}#*')):
+            try:
+                with open(os.path.join(folder, 'lock.txt'), encoding='utf-8', errors='replace') as f: own = f.read().strip() == str(pid)
+                if own and os.path.getctime(folder) >= since - 2: shutil.rmtree(folder, ignore_errors=True)
+            except OSError: pass
 
 def make_slicer(pid=None):
     """The slicer compare() runs: Bambu Studio's command line (of the running copy with this process id, when given), as
@@ -340,6 +359,17 @@ def compare_text(out):
                       + (f"  {fg.STATUS_WORD[r['spools']]}" if r['spools'] else '')).rstrip())
     return '\n'.join(lines + ['  ' + line for line in notes(out)])
 
+def comparison(project, plate, cfg, pid=None):
+    """compare() with the slicer and the profiles of the Bambu Studio installed (of the running copy with this process id,
+    when given), each row checked against the spools loaded now; {'error': why} alone when nothing could be compared."""
+    slicer, root = make_slicer(pid), profiles_root()
+    if not slicer: return {'error': "Bambu Studio's command-line slicer (bambu-studio.exe) was not found: is Bambu Studio installed?"}
+    if not root: return {'error': "Bambu Studio's printer profiles were not found"}
+    try: out = compare(project, plate, slicer, root)
+    except ValueError as e: return {'error': f'{project}: {e}'}
+    against_spools(out, cfg)
+    return out
+
 def command(a, cfg):
     """The `compare-nozzles` command: the table as text, or (--json) the whole comparison. Returns the exit code: 0 when
     a size was compared, 3 with one line of why (with --json, {"error": ...}) when none could be."""
@@ -350,11 +380,91 @@ def command(a, cfg):
         if not newest: return not_compared('no sliced plate found: slice in Bambu Studio first, or name a saved project (.3mf)')
         project, plate = project_file(newest), a.plate or fg.plate_number(newest) or 1
         if not project: return not_compared('the project of the newest slice was never saved: save the project first, the comparison slices the saved file')
-    slicer, root = make_slicer(), profiles_root()
-    if not slicer: return not_compared("Bambu Studio's command-line slicer (bambu-studio.exe) was not found: is Bambu Studio installed?")
-    if not root: return not_compared("Bambu Studio's printer profiles were not found")
-    try: out = compare(project, plate, slicer, root)
-    except ValueError as e: return not_compared(f'{project}: {e}')
-    against_spools(out, cfg)
+    out = comparison(project, plate, cfg)
+    if 'rows' not in out: return not_compared(out['error'])
     print(json.dumps(out, indent=1) if a.json else compare_text(out))
     return 3 if out['error'] else 0
+
+
+# ---------------------------------------------------------------- on the card: the Nozzles tab, its button, and what the button does
+
+UNSAVED = 'The project of this plate is not saved, or not where Bambu Studio opened it: save it, and Compare nozzles slices the saved file.'
+NO_SLICE = 'Nozzle sizes are compared from the saved project of a plate Bambu Studio sliced; this answer is of no such plate.'
+
+def project_of(res):
+    """(project, plate, why) for the answer a card shows: the saved project of its slice (origin.txt of the session
+    folder) and the slice's plate; (None, None, why) when there is no saved file to slice again."""
+    gcode = res.get('gcode')
+    project = project_file(gcode)
+    if project: return project, res.get('plate_no') or fg.plate_number(gcode) or 1, None
+    return None, None, UNSAVED if gcode and fg.plate_number(gcode) else NO_SLICE
+
+def can_compare(res):
+    """Whether the card offers "Compare nozzles": an answer of a saved project's plate, with no comparison of it running."""
+    return not res['error'] and not (res.get('nozzles') or {}).get('running') and project_of(res)[0] is not None
+
+def badge(res):
+    """The mark of the Nozzles tab: none before a comparison, '…' while one runs, the sizes compared, '!' when none could be."""
+    n = res.get('nozzles')
+    if not n: return None
+    if n.get('running'): return '…', 'muted'
+    if n.get('error'): return '!', 'danger'
+    return str(sum(1 for r in n['rows'] if r['seconds'] is not None and not r['as_saved'])), 'muted'
+
+def build_tab(parent, res, card):
+    """The Nozzles tab: what Compare nozzles does, before it is pressed; a line while it runs; then the table, laid out
+    like the Spools tab's, and the notes under it."""
+    import tkinter as tk
+    import guard_ui as ui
+    n, small, row = res.get('nozzles'), ui.FONT['small'], [0]
+    def line(text, colour='muted', **how):
+        card._label(parent, text, colour, small, wrap=ui.WRAP, row=row[0], column=0, **how); row[0] += 1
+    if not n:
+        why = project_of(res)[2]
+        return line(why or 'Compare nozzles slices the saved project again with Bambu Studio, once for each nozzle size, and shows the print time '
+                           'and filament of each against the nozzle it has now. It takes seconds for a small plate and minutes for a large one.')
+    if n.get('running'): return line('Comparing the nozzle sizes… Bambu Studio slices the saved project once for each size; the table shows here when it is done.')
+    if 'rows' not in n: return line(n['error'][:1].upper() + n['error'][1:] + '.', 'danger')
+    t, gap = card.t, (0, 3 * ui.SPACE)
+    spools = any(r['spools'] for r in n['rows'])
+    table = tk.Frame(parent, bg=t['surface']); table.grid(row=0, column=0, sticky='w'); row[0] = 1
+    for col, head in enumerate(('Nozzle', 'Layer', 'Time', 'Filament', 'Change') + (('Spools',) if spools else ())):
+        card._label(table, head, 'muted', small, row=0, column=col, padx=gap, pady=(0, ui.SPACE))
+    for i, r in enumerate(n['rows'], start=1):
+        card._label(table, label(r), 'text', ui.FONT['body'], r['now'] and not r['as_saved'], row=i, column=0, padx=gap)
+        if r['seconds'] is None:
+            card._label(table, f"Not sliced: {r['error']}", 'danger', small, wrap=ui.WRAP // 2, row=i, column=1, columnspan=5, padx=gap); continue
+        cells = [(f"{r['layer_height']:.2f} mm" if r['layer_height'] else '?', 'text'), (duration(r['seconds']), 'text'), (grams_text(r), 'text'), (change_text(r) or '-', 'text')]
+        if spools: cells.append(ui.STATUS_LOOK[r['spools']] if r['spools'] in ui.STATUS_LOOK else ('-', 'muted'))
+        for col, (text, colour) in enumerate(cells, start=1): card._label(table, text, colour, ui.FONT['body'], row=i, column=col, padx=gap)
+    if n['error']: line(n['error'][:1].upper() + n['error'][1:] + '.', 'danger', pady=(ui.SPACE, 0))
+    for k, text in enumerate(notes(n)): line(text, pady=(2 * ui.SPACE if k == 0 else 0, 0))
+
+def redraw(guard, res):
+    """The card drawn again when it still shows this answer in full: its tab, and the Nozzles tab's mark. A card that shows
+    another answer by now is left as it is; the comparison stays with its answer, and shows with it."""
+    card = guard.card
+    if card.is_open() and card.res is res and not card.one_line: card.select(card.tab)
+
+def compare_on_card(guard, res, arg=None):
+    """What "Compare nozzles" does: the comparison of the plate the card shows, on a thread of its own (guard.later), so
+    that no check waits for it. res['nozzles'] holds {'running': True} until it is done, then the comparison, or
+    {'error': why}; the Nozzles tab shows it. Pressed again while it runs, it does nothing."""
+    if (res.get('nozzles') or {}).get('running'): return
+    project, plate, why = project_of(res)
+    if not project: res['nozzles'] = {'error': why}; return redraw(guard, res)
+    res['nozzles'] = {'running': True}; redraw(guard, res)
+    def done(out):
+        res['nozzles'] = out
+        fg.log(f"{out.get('title') or res['title']}, plate {plate}: nozzle sizes " + (
+            'compared: ' + ', '.join(f"{label(r)} {duration(r['seconds'])} {r['total']:.0f} g" for r in out['rows'] if r['seconds'] is not None)
+            if not out.get('error') else f"not compared: {out['error']}"))
+        redraw(guard, res)
+    guard.later(lambda: comparison(project, plate, guard.cfg, res.get('pid')), done, lambda: done({'error': 'the comparison failed: the log has why'}))
+
+
+if sys.platform == 'win32':                     # the card is Windows' own: guard_ui calls the Windows API as it is imported
+    import guard_ui
+    guard_ui.register_tab('nozzles', 'Nozzles', build_tab, badge, order=50)
+    guard_ui.register_button('nozzles', 'Compare nozzles', 'nozzles', can_compare, tab='nozzles')
+fg.register_action('nozzles', compare_on_card)

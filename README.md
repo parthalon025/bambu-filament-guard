@@ -25,7 +25,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Learns each tray's accuracy.** Follows the prints and learns, per tray, how far its reading can be trusted: what it reads when a spool runs dry, and how far it falls per gram printed. As it comes, this only makes a check stricter. An experimental setting, off unless you turn it on, measures the reserve from the guard's own forecasts instead of fixing it. See [Learning from previous prints](docs/learning.md).
 - **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
-- **Compares nozzle sizes.** `compare-nozzles` slices the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and shows the print time and grams against your current nozzle.
+- **Compares nozzle sizes.** The card's Nozzles tab ("Compare nozzles") and `compare-nozzles` slice the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and show the print time and grams against your current nozzle.
 - **Read-only and local.** Sends the printer no command that changes it. See [Privacy and security](#privacy-and-security).
 
 ## Contents

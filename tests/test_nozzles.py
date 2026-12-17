@@ -1,13 +1,18 @@
 """Comparing nozzle sizes (guard_nozzle): the saved project sliced again for each nozzle size, through `compare-nozzles`
 with a stand-in for Bambu Studio's command line (seam A), and once with the real one when it is installed (seam B)."""
+import os
+import copy
+import glob
 import json
+import time
 import zipfile
+import subprocess
 
 import pytest
 
 import filament_guard as fg
 import guard_nozzle as gn
-from helpers import gcode, running, blue_reads
+from helpers import CFG, BLUE, gcode, running, blue_reads
 
 MODEL = 'Bambu Lab X1 Carbon'
 WIDTHS = {'0.2': '0.22', '0.4': '0.42', '0.6': '0.62', '0.8': '0.82'}
@@ -71,7 +76,7 @@ ANSWERS = {'0.4': {'seconds': 3600, 'grams': {1: 100.0}}, '0.6': {'seconds': 270
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
     """The stand-in for Bambu Studio's command line, with the profiles above; no printer is asked."""
-    root, slicer = profiles(tmp_path), Slicer(dict(ANSWERS))
+    root, slicer = profiles(tmp_path), Slicer(copy.deepcopy(ANSWERS))
     monkeypatch.setattr(gn, 'profiles_root', lambda: root); monkeypatch.setattr(gn, 'make_slicer', lambda pid=None: slicer)
     monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(FileNotFoundError('no Bambu Studio configuration here')))
     return slicer
@@ -111,7 +116,7 @@ def test_each_size_starts_from_its_own_profile_and_keeps_what_was_changed_in_the
     assert studio.got['saved'] is None                                                                  # and the project as it is, with nothing loaded
 
 def test_a_size_without_a_profile_is_left_out_and_named(state, tmp_path, monkeypatch, capsys):
-    root, slicer = profiles(tmp_path, filaments=('0.4', '0.6')), Slicer(dict(ANSWERS))
+    root, slicer = profiles(tmp_path, filaments=('0.4', '0.6')), Slicer(copy.deepcopy(ANSWERS))
     monkeypatch.setattr(gn, 'profiles_root', lambda: root); monkeypatch.setattr(gn, 'make_slicer', lambda pid=None: slicer)
     monkeypatch.setattr(fg, 'bs_conf', lambda: {})
     assert fg.main(['compare-nozzles', project(tmp_path)]) == 0
@@ -196,6 +201,176 @@ def test_no_colour_is_written_out_in_the_module():
     with open(gn.__file__, encoding='utf-8') as f: assert not re.search(r'#[0-9A-Fa-f]{6}\b', f.read())
 
 
+# ---------------------------------------------------------------- the slicer's own leftovers
+
+def test_the_slicer_takes_away_the_session_folder_its_run_leaves(tmp_path, monkeypatch):
+    """Bambu Studio's command line leaves the project unpacked in <temp>/bamboo_model/<day>/<time>#<pid>#<n> (1.4 MB for
+    the shoe rack, five of them a comparison): its own folder goes, also after a slice that took too long; the session
+    of a Bambu Studio window stays."""
+    day = tmp_path / 'temp' / 'bamboo_model' / 'Wed_Dec_16'
+    window = day / '09_00_00#23784#3'; window.mkdir(parents=True); (window / 'lock.txt').write_text('23784')
+    class Run:
+        """bambu-studio.exe --slice, stood in for: its session folder, and a result.json in --outputdir."""
+        pid, killed = 40440, False
+        def __init__(self, command, **how):
+            self.returncode = 0
+            folder = day / f'18_46_37#{self.pid}#3'; (folder / 'Metadata').mkdir(parents=True); (folder / 'lock.txt').write_text(str(self.pid))
+            with open(os.path.join(command[command.index('--outputdir') + 1], 'result.json'), 'w', encoding='utf-8') as f:
+                json.dump({'sliced_plates': [{'total_predication': 61.5, 'filaments': [{'id': 1, 'total_used_g': 2.25}]}]}, f)
+        def wait(self, timeout=None): return 0
+        def kill(self): self.killed = True
+    monkeypatch.setattr(fg, 'temp_roots', lambda: [str(tmp_path / 'temp')]); monkeypatch.setattr(gn.subprocess, 'Popen', Run)
+    got = gn.run_slicer('bambu-studio.exe', 'Rack.3mf', 1, None)
+    assert (got['seconds'], got['grams'], got['error']) == (61.5, {1: 2.25}, None)
+    assert [p.name for p in day.iterdir()] == ['09_00_00#23784#3']
+    class Slow(Run):
+        def wait(self, timeout=None):
+            if timeout: raise subprocess.TimeoutExpired('bambu-studio.exe', timeout)
+            return 1
+    monkeypatch.setattr(gn.subprocess, 'Popen', Slow)
+    assert gn.run_slicer('bambu-studio.exe', 'Rack.3mf', 1, None)['error'] == 'Bambu Studio took more than 10 minutes'
+    assert [p.name for p in day.iterdir()] == ['09_00_00#23784#3']
+
+
+# ---------------------------------------------------------------- on the card: the Nozzles tab, its button, and what the button does
+
+def session(tmp_path, saved, plate=2):
+    """A plate Bambu Studio sliced, of the project `saved` ('' for one never saved): its G-code in the session folder,
+    beside origin.txt."""
+    meta = tmp_path / 'bamboo_model' / 'Thu_Nov_19' / '01_02_03#1#9' / 'Metadata'; meta.mkdir(parents=True, exist_ok=True)
+    (meta.parent / 'origin.txt').write_text(saved); (meta / f'.1.{plate - 1}.gcode').write_text(gcode())
+    return str(meta / f'.1.{plate - 1}.gcode')
+
+def answer(monkeypatch, path):
+    """The guard's answer for that plate, as a card shows it."""
+    running(monkeypatch, blue_reads(500))
+    res = fg.evaluate(BLUE, CFG, 'Rack'); res.update(pid=1, plate_no=fg.plate_number(path) if path else None, gcode=path, at=time.time())
+    return res
+
+@pytest.fixture(scope='module')
+def tk_root():
+    import tkinter as tk
+    try: r = tk.Tk()
+    except tk.TclError: pytest.skip('no screen for Tk')
+    r.withdraw(); yield r; r.destroy()
+
+@pytest.fixture
+def card(tk_root, monkeypatch):
+    """A card on the Nozzles tab, with no Bambu Studio window around it."""
+    import guard_ui
+    monkeypatch.setattr(guard_ui, 'studio_window', lambda pid=None: None); monkeypatch.setattr(guard_ui, 'theme', lambda: guard_ui.THEMES['dark'])
+    c = guard_ui.Card(tk_root); c.tab = 'nozzles'
+    yield c
+    for w in tk_root.winfo_children(): w.destroy()
+
+def widgets(parent):
+    yield parent
+    for child in parent.winfo_children(): yield from widgets(child)
+
+def texts(card, kind):
+    return [w.cget('text') for w in widgets(card.win) if w.winfo_class() == kind]
+
+def coloured(card, text):
+    return next(w.cget('fg') for w in widgets(card.win) if w.winfo_class() == 'Label' and w.cget('text') == text)
+
+def badge(res):
+    import guard_ui
+    return guard_ui.badge_of(guard_ui.TABS['nozzles'], res)
+
+
+@pytest.mark.windows
+def test_the_tab_the_button_and_the_action_are_registered_as_an_extension_of_the_card():
+    import guard_ui
+    assert 'guard_nozzle' in guard_ui.EXTENSIONS
+    tab = guard_ui.TABS['nozzles']
+    assert (tab['label'], tab['build'], tab['badge']) == ('Nozzles', gn.build_tab, gn.badge) and tab['order'] >= 50     # after the card's own four
+    assert guard_ui.BUTTONS['nozzles'] == {'label': 'Compare nozzles', 'action': 'nozzles', 'show_when': gn.can_compare, 'tab': 'nozzles'}
+    assert fg.ACTIONS['nozzles'] is gn.compare_on_card
+
+@pytest.mark.windows
+def test_the_nozzles_tab_shows_the_table_laid_out_like_the_spools_tab(card, state, tmp_path, studio, monkeypatch):
+    saved = project(tmp_path); res = answer(monkeypatch, session(tmp_path, saved))
+    res['nozzles'] = gn.compare(saved, 2, studio, gn.profiles_root())
+    for r, word in zip(res['nozzles']['rows'], ('OK', 'TIGHT', 'SHORT', 'OK')): r['spools'] = word
+    card.show(res)
+    labels = texts(card, 'Label')
+    assert labels[labels.index('Nozzle'):labels.index('Nozzle') + 6] == ['Nozzle', 'Layer', 'Time', 'Filament', 'Change', 'Spools']
+    assert ['0.4 now', '0.20 mm', '1h 0m', '100.0 g', '-', 'Enough'] == labels[labels.index('0.4 now'):labels.index('0.4 now') + 6]
+    assert ['0.6', '0.30 mm', '45m', '110.0 g', '-15m (-25 %), +10.0 g (+10 %)', 'Tight'] == labels[labels.index('0.6'):labels.index('0.6') + 6]
+    assert 'as saved' in labels and '0.24 mm' in labels and coloured(card, 'Not enough') == card.t['danger'] and coloured(card, 'Enough') == card.t['ok']
+    assert f'Not compared: 0.2 (Bambu Studio has no profile for the {MODEL} with a 0.2 nozzle).' in labels
+    assert any(x.startswith('From Rack.3mf as saved at ') for x in labels)                           # the file, and when it was saved
+    assert 'Compare nozzles' in texts(card, 'Button') and badge(res) == ('3', 'muted')                # three sizes compared; again, when asked
+
+@pytest.mark.windows
+def test_the_nozzles_tab_before_while_and_after_a_comparison_that_failed(card, state, tmp_path, monkeypatch):
+    saved = project(tmp_path); res = answer(monkeypatch, session(tmp_path, saved))
+    card.show(res)
+    assert any(x.startswith('Compare nozzles slices the saved project again') for x in texts(card, 'Label')) and 'Compare nozzles' in texts(card, 'Button')
+    assert badge(res) is None
+    res['nozzles'] = {'running': True}; card.show(res)
+    assert any(x.startswith('Comparing the nozzle sizes') for x in texts(card, 'Label')) and 'Compare nozzles' not in texts(card, 'Button')
+    assert badge(res) == ('…', 'muted')
+    res['nozzles'] = {'error': 'Bambu Studio has no Bambu Lab profiles for the Creality K1: its nozzle sizes cannot be compared'}; card.show(res)
+    assert coloured(card, 'Bambu Studio has no Bambu Lab profiles for the Creality K1: its nozzle sizes cannot be compared.') == card.t['danger']
+    assert badge(res) == ('!', 'danger') and 'Compare nozzles' in texts(card, 'Button')               # it may be tried again
+    del res['nozzles']; session(tmp_path, '')                                                          # the project was never saved
+    card.show(res)
+    assert any(x.startswith('The project of this plate is not saved') for x in texts(card, 'Label')) and 'Compare nozzles' not in texts(card, 'Button')
+    res = answer(monkeypatch, None); card.show(res)                                                   # an answer of no plate Bambu Studio sliced (check FILE)
+    assert any(x.startswith('Nozzle sizes are compared from the saved project of a plate') for x in texts(card, 'Label'))
+    assert 'Compare nozzles' not in texts(card, 'Button')
+
+
+class Root:
+    def clipboard_clear(self): pass
+    def clipboard_append(self, text): pass
+    def quit(self): pass
+
+class Shown:
+    """The card as the guard sees it, showing one answer in full: the tabs it was drawn again on."""
+    def __init__(self, res): self.res, self.win, self.one_line, self.beside, self.tab, self.drawn, self.told = res, object(), False, None, 'nozzles', [], []
+    def is_open(self): return self.win is not None
+    def select(self, key): self.drawn.append(key)
+    def tell(self, text, tone='muted'): self.told.append((text, tone))
+
+def guard_for(res):
+    guard = fg.Guard(dict(CFG), Root(), standing=False); guard.card = Shown(res); return guard
+
+
+@pytest.mark.windows
+def test_compare_nozzles_on_the_card_runs_in_the_background_and_shows_its_table(state, tmp_path, studio, monkeypatch):
+    saved = project(tmp_path); res = answer(monkeypatch, session(tmp_path, saved, plate=2)); guard = guard_for(res)
+    assert gn.can_compare(res)
+    guard.act('nozzles', res, 'nozzles')
+    assert res['nozzles'] == {'running': True} and guard.card.drawn == ['nozzles'] and not gn.can_compare(res)   # the "comparing" line, and no button
+    guard.act('nozzles', res, 'nozzles')                                                               # pressed again while it runs: nothing more
+    guard.todo.get(timeout=5)()                                                                        # what is done, on the card's thread
+    assert [r['nozzle'] for r in res['nozzles']['rows']] == ['0.4', '0.6', '0.8', '0.4'] and studio.order == [('0.4', 2), ('0.6', 2), ('0.8', 2), ('saved', 2)]
+    assert guard.card.drawn == ['nozzles', 'nozzles'] and gn.can_compare(res) and guard.todo.empty()
+    assert 'Rack, plate 2: nozzle sizes compared: 0.4 now 1h 0m 100 g, 0.6 45m 110 g, 0.8 50m 130 g, as saved 54m 95 g' in (state / 'guard.log').read_text()
+
+@pytest.mark.windows
+def test_a_comparison_done_after_the_card_moved_on_waits_with_its_answer(state, tmp_path, studio, monkeypatch):
+    saved = project(tmp_path); res = answer(monkeypatch, session(tmp_path, saved)); guard = guard_for(res)
+    guard.act('nozzles', res, 'nozzles'); guard.card.res = dict(res, title='Another plate')             # a newer answer took the card meanwhile
+    guard.todo.get(timeout=5)()
+    assert guard.card.drawn == ['nozzles'] and len(res['nozzles']['rows']) == 4                        # not drawn over it: kept for this answer's Details
+
+@pytest.mark.windows
+def test_compare_nozzles_on_the_card_says_why_it_cannot(state, tmp_path, studio, monkeypatch):
+    res = answer(monkeypatch, session(tmp_path, '')); guard = guard_for(res)                           # never saved: there is no file to slice
+    guard.act('nozzles', res, 'nozzles')
+    assert res['nozzles']['error'].startswith('The project of this plate is not saved') and studio.order == [] and guard.card.drawn == ['nozzles']
+    saved = project(tmp_path); session(tmp_path, saved); del res['nozzles']
+    studio.answers['0.6'] = None                                                                       # a slicer that breaks: the work fails
+    guard.act('nozzles', res, 'nozzles'); guard.todo.get(timeout=5)()
+    assert res['nozzles'] == {'error': 'the comparison failed: the log has why'} and guard.card.drawn[-1] == 'nozzles'
+    monkeypatch.setattr(gn, 'make_slicer', lambda pid=None: None); del res['nozzles']
+    guard.act('nozzles', res, 'nozzles'); guard.todo.get(timeout=5)()
+    assert res['nozzles'] == {'error': "Bambu Studio's command-line slicer (bambu-studio.exe) was not found: is Bambu Studio installed?"}
+
+
 # ---------------------------------------------------------------- the real Bambu Studio (seam B)
 
 @pytest.mark.skipif(not gn.studio_exe(), reason="Bambu Studio's command line (bambu-studio.exe) is not installed")
@@ -215,8 +390,11 @@ def test_the_real_slicer_compares_every_size_of_a_small_project(state, tmp_path,
         files[kind] = str(tmp_path / f'{kind}.json')
         with open(files[kind], 'w', encoding='utf-8') as f: json.dump(gn.complete(prof.resolve(kind, name)), f)
     made = str(tmp_path / 'made.3mf')
-    import subprocess
-    subprocess.run([exe, '--load-settings', f"{files['machine']};{files['process']}", '--load-filaments', files['filament'], '--export-3mf', made, str(cube)], timeout=300, check=True, cwd=tmp_path)   # it writes a result.json where it runs
+    started = time.time()
+    export = subprocess.Popen([exe, '--load-settings', f"{files['machine']};{files['process']}", '--load-filaments', files['filament'], '--export-3mf', made, str(cube)],
+                              cwd=tmp_path)                                                            # it writes a result.json where it runs
+    assert export.wait(timeout=300) == 0
+    gn.tidy(export.pid, started)
     with zipfile.ZipFile(made) as z: parts = {n: z.read(n) for n in z.namelist()}
     config = json.loads(parts['Metadata/project_settings.config'])
     config.update(sparse_infill_density='5%', layer_height='0.28', different_settings_to_system=['layer_height;sparse_infill_density', '', ''])
@@ -224,7 +402,10 @@ def test_the_real_slicer_compares_every_size_of_a_small_project(state, tmp_path,
     saved = str(tmp_path / 'Cube.3mf')
     with zipfile.ZipFile(saved, 'w', zipfile.ZIP_DEFLATED) as z:
         for n, data in parts.items(): z.writestr(n, data)
+    def sessions(): return {p for root in fg.temp_roots() for p in glob.glob(os.path.join(glob.escape(root), 'bamboo_model', '*', '*'))}
+    before = sessions()
     assert fg.main(['compare-nozzles', saved, '--json']) == 0
+    assert sessions() - before == set()                                                                # each slice's session folder taken away
     rows = {(r['nozzle'], r['as_saved']): r for r in json.loads(capsys.readouterr().out)['rows']}
     for size, layer, width in (('0.2', '0.1', '0.22'), ('0.4', '0.2', '0.42'), ('0.6', '0.3', '0.62'), ('0.8', '0.4', '0.82')):
         row = rows[size, False]

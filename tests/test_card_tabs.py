@@ -29,10 +29,15 @@ def root(tk_root):
     for w in tk_root.winfo_children(): w.destroy()
 
 
+OWN_TABS, OWN_BUTTONS = ('check', 'preflight', 'spools', 'insights'), ('apply', 'copy', 'all_plates')
+
 @pytest.fixture(autouse=True)
 def registries(monkeypatch):
-    """The registries as they are, and a card with no Bambu Studio window around it; what a test adds goes with it."""
-    monkeypatch.setattr(guard_ui, 'TABS', dict(guard_ui.TABS)); monkeypatch.setattr(guard_ui, 'BUTTONS', dict(guard_ui.BUTTONS))
+    """The card's own registries, and a card with no Bambu Studio window around it; what a test adds goes with it. An
+    extension imported elsewhere in the run (guard_nozzle, by its tests) has registered its tab and button by then: they
+    are left out, as EXTENSIONS is emptied."""
+    monkeypatch.setattr(guard_ui, 'TABS', {k: v for k, v in guard_ui.TABS.items() if k in OWN_TABS})
+    monkeypatch.setattr(guard_ui, 'BUTTONS', {k: v for k, v in guard_ui.BUTTONS.items() if k in OWN_BUTTONS})
     monkeypatch.setattr(guard_ui, 'EXTENSIONS', []); monkeypatch.setattr(guard_ui, '_loaded', set())
     monkeypatch.setattr(guard_ui, 'studio_window', lambda pid=None: None); monkeypatch.setattr(guard_ui, 'theme', lambda: guard_ui.THEMES['dark'])
 

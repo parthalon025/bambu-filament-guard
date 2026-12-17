@@ -36,7 +36,7 @@ For a new slice the line does not cover a full card that is still open; asked fo
 
 When the guard starts, the first time Bambu Studio runs it shows one line, "Bambu Filament Guard 1.5.0 is watching for sliced plates", which goes away by itself; after `Install.cmd` the install card says it instead. A one-line card that comes while Bambu Studio is minimised waits for its window, and its seconds count from when it shows. With "One line when there is enough" turned off, quiet was asked for: a new slice shows no "Checking…" line, and the guard no start line.
 
-The full card has four tabs. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
+The full card has five tabs. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
 
 | Tab | Shows |
 |---|---|
@@ -44,12 +44,14 @@ The full card has four tabs. The last one you used is the one the next card open
 | Before you print | The pre-flight findings, worst first (danger, warning, information), each with its wiki link where there is one. The mark is the worst level. |
 | Spools | Every tray: amount, humidity (and how to dry it), nozzle (or "either (track switch)"), the printer's backup group, days left. |
 | Insights | The plate's purge share and the pairs behind it, the restock list, printer facts, and the nozzle swaps through a track switch. |
+| Nozzles | The print time and filament of each nozzle size, once "Compare nozzles" has run: see [Comparing nozzle sizes](#comparing-nozzle-sizes). The mark is the number of sizes compared, "…" while the comparison runs. |
 
 | Button | Does |
 |---|---|
 | Apply recommended | Shown when there is a recommended plan. It checks the plate again, and takes the advice: with "Send print job" open it puts the recommended trays into that dialog and says what went in and what did not; otherwise it shows the trays to pick. It never presses Send, sends the printer nothing, and notes in the state file that the advice was taken. |
 | Copy | The plain-text answer on the clipboard; on the Insights tab, the restock list. |
 | Check all plates | Checks the plates of the project together (where this version has that). |
+| Compare nozzles | On the Nozzles tab, for a plate of a saved project. Slices the saved project again for each nozzle size, in the background, and shows the table on the tab. |
 | Check again | Asks the printer again, for the same slice: after swapping a spool, no re-slice is needed. |
 | Ignore for this project | This finding, on this plate of the project, shows as one line from now on, and not beside "Send print job". It ends, and the full card shows again, when a filament's result changes or the plate uses other filaments; when a filament falls more than 5 g further short than it was when you ignored it; after 7 days; and with "Stop ignoring" on the full card (Details). Another plate of the project is not covered. A project that was never saved has no name of its own: there the ignore holds for the folder Bambu Studio keeps that project's slices in, and reaches no other unsaved project. |
 | Amount in A3… | For a spool the printer cannot measure: enter the grams left. See [Spools without a reading](manual-amounts.md). |
@@ -85,7 +87,9 @@ The address as plain text, `{"printers": {"<serial>": "192.168.1.50"}}`, is read
 
 ## Comparing nozzle sizes
 
-`compare-nozzles [FILE]` answers whether another nozzle size would make a print faster or slower, and use more or less filament, and by how much. It slices the saved project again with Bambu Studio's own command-line slicer (`bambu-studio.exe`, of the installed Bambu Studio), once for each nozzle size Bambu Studio has a profile for on the project's printer: 0.2, 0.4, 0.6 and 0.8 on the X1 Carbon and the H2D. On a two-nozzle printer both nozzles are changed to the compared size. It never runs by itself, and it changes nothing in the project.
+The card's Nozzles tab and `compare-nozzles [FILE]` answer whether another nozzle size would make a print faster or slower, and use more or less filament, and by how much. It slices the saved project again with Bambu Studio's own command-line slicer (`bambu-studio.exe`, of the installed Bambu Studio), once for each nozzle size Bambu Studio has a profile for on the project's printer: 0.2, 0.4, 0.6 and 0.8 on the X1 Carbon and the H2D. On a two-nozzle printer both nozzles are changed to the compared size. It never runs by itself, and it changes nothing in the project.
+
+On the card, "Compare nozzles" (on the Nozzles tab) compares the plate the card shows, from the project Bambu Studio has open, as last saved. It runs in the background: the tab says "Comparing the nozzle sizes…", a check of a new slice does not wait for it, and the table shows on the tab when it is done; on another tab meanwhile, the Nozzles tab's mark turns from "…" into the number of sizes compared. A project that was never saved cannot be compared, and the tab says so. On the command line, without FILE, the project of the newest slice is compared, and that slice's plate.
 
 Each size is sliced from that size's own profiles: the printer profile, the print profile that printer profile names as its standard (`0.30mm Standard @BBL X1C 0.6 nozzle` for the X1 Carbon's 0.6), and for each filament the profile of the same filament made for that nozzle. The settings you changed in the project's print profile (infill, supports, walls, and so on: Bambu Studio lists them in the project) are put back, except the ones that go with the nozzle: layer height, first layer height and every line width come from the size's profile, so that a bigger nozzle is not judged with a smaller nozzle's lines. The current nozzle is sliced the same way. The project as it is, with nothing changed, is sliced once more and shows as "as saved": that is the print you would send now.
 
@@ -100,7 +104,7 @@ Each size is sliced from that size's own profiles: the printer profile, the prin
 
 A size Bambu Studio has no profile for, for the printer or for one of the project's filaments (TPU has none for a 0.2 nozzle), is left out, and the line under the table names it and why. A size whose slice fails shows why on its own row; the others still show. What each slice's G-code says it was sliced with (nozzle, layer height, line width) is checked against what was given, and a slice that did not take its settings shows as not sliced: given only the 0.6 profile's name, Bambu Studio keeps the project's 0.4 mm lines and layers under the 0.6 profile's speeds, and such a slice read 8 h 51 m where the right one reads 6 h 40 m.
 
-A slice takes seconds for a small plate and minutes for a large one, longer on a 0.2 nozzle. A bigger nozzle is not always faster: Bambu's standard profiles for a 0.6 nozzle on a standard hotend keep the 0.4's flow limit (21 mm³/s for PLA Basic on the X1 Carbon) and lower the speeds, so on a shoe rack printed with 5 % infill the 0.6 took 2 % longer and 26 % more filament than the 0.4. The hotend type is the project's own: with a high-flow hotend set in the project the same 0.6 slice took 21 % less time. `--json` prints every row, with the lines of each slice's G-code that show what it was sliced with.
+A slice takes seconds for a small plate and minutes for a large one, longer on a 0.2 nozzle. Bambu Studio's command line leaves each slice's project unpacked in a folder of its own under `%TEMP%\bamboo_model` (1.4 MB for a shoe rack); the comparison takes its own folders away, and never one of a Bambu Studio window. A bigger nozzle is not always faster: Bambu's standard profiles for a 0.6 nozzle on a standard hotend keep the 0.4's flow limit (21 mm³/s for PLA Basic on the X1 Carbon) and lower the speeds, so on a shoe rack printed with 5 % infill the 0.6 took 2 % longer and 26 % more filament than the 0.4. The hotend type is the project's own: with a high-flow hotend set in the project the same 0.6 slice took 21 % less time. `--json` prints every row, with the lines of each slice's G-code that show what it was sliced with.
 
 ## What the results mean
 
