@@ -308,6 +308,8 @@ class Card:
             spools += ''.join(f" The print running {runs} {needs} {g:.0f} g more of {label}'s filament than the loaded spools {hold}." for label, g in (p.get('beyond') or {}).items())
             for key in ('reserve', 'unlearned'):
                 if p.get(key): spools += f" {p[key][:1].upper()}{p[key][1:]}."
+            switch = fg.switch_text(res)
+            if switch: spools += f" {switch[:1].upper()}{switch[1:]}."
             if res.get('weigh'):
                 spools += f" Weighing the spool in {res['weigh']['label']} would settle it: the guard then counts that spool by what it held."
             ignored = (f' Ignored for this plate of the project: it shows as one line for {fg.IGNORE_DAYS} days from then, unless a result changes or a filament '

@@ -60,7 +60,7 @@ The amount on a spool is read automatically for Bambu spools with an RFID tag, i
 
 **Sliced files:** for every model above, the grams per layer the guard counts from Bambu Studio 02.09.01.70 slices add up to Bambu Studio's own totals, each filament to within 0.005 g.
 
-**On the printer:** reading the spools has been tried on the H2D only. Which nozzle an AMS feeds is decoded for the H2D. Where that cannot be read, a spool counts for either nozzle.
+**On the printer:** reading the spools has been tried on the H2D only. Which nozzle an AMS feeds is decoded for the H2D, X2D and H2C. Behind a Filament Track Switch, an AMS feeds either nozzle, and its spools count for both. Where that cannot be read, a spool counts for either nozzle.
 
 A report from any other model, whether it works or not, is welcome: [Printer report](https://github.com/parthalon025/bambu-filament-guard/issues/new?template=printer_report.yml).
 

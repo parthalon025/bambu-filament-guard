@@ -108,3 +108,10 @@ def part(grams=300.0, title='Part', layers=100, **filament):
 def needing(grams, typ='PLA', colour='#101010'):
     """A plate for the H2D that needs this much of one filament."""
     return {'printer_model': 'Bambu Lab H2D', 'time': '', 'layers': 50, 'filaments': [{'slot': 1, 'type': typ, 'fid': '', 'colour': colour, 'name': typ, 'grams': float(grams), 'nozzle': None}]}
+
+# The owner's H2D (firmware 01.04.20.00) behind a Filament Track Switch, 2026-12-16: 0xE in bits 8-11 of both AMS words,
+# and bits 24-27 the switch inlet (1 for B, 0 for C), which the guard up to 1.5.0 read as the nozzle.
+H2D_SWITCH = {'device': {'extruder': {'info': [{'id': 0, 'snow': 65535, 'spre': 515}, {'id': 1, 'snow': 65279, 'spre': 256}]},
+                         'fila_switch': {'in': [-1, -1], 'info': 0, 'out': [0, 1], 'stat': 0}},
+              'ams': {'ams': [{'id': '1', 'info': '51001E03', 'tray': [{'id': '1', 'tray_type': 'PETG', 'tray_color': '000000FF', 'tray_info_idx': 'GFG00', 'remain_g': 1000, 'tray_weight': '1000'}]},
+                              {'id': '2', 'info': '50001E03', 'tray': [{'id': '1', 'tray_type': 'PLA', 'tray_color': 'FFFFFFFF', 'tray_info_idx': 'GFA00', 'remain_g': 388, 'tray_weight': '1000'}]}]}}
