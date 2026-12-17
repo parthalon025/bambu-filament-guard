@@ -135,6 +135,22 @@ def test_a_print_of_a_plate_kept_in_two_slices_that_differ_is_not_learned_from(s
     rec = gn.Recorder('SERIAL'); run_job(rec)
     assert gn.load()['SERIAL']['C3']['jobs'][0]['sound']
 
+def test_a_record_keeps_ten_reasons_at_most_and_counts_the_rest(state):
+    """A reading that ticks 1 g up and down between looks while it falls 2 g a layer: every tick was one more reason
+    in the print's record, "C3 read 948 g, then 949 g" and so on, 401 of them (12.7 kB in learned.json, and a line
+    of 10.9 kB in the log) for a print of 400 layers. Each reason is kept once, the first ten, and the rest are counted."""
+    fg.remember_slice('Benchy', 1, {'layers': 40, 'filaments': [{'slot': 1, 'grams': 81.0}]}, kept({1: [1.0] + [2.0] * 40}))
+    rec, t, g = gn.Recorder('SERIAL'), 0.0, 950.0
+    look = lambda state_, layer, r: rec.look(dict(h2d(state_, layer, r), total_layer_num=40), t)
+    look('PREPARE', 0, g)
+    for n in range(0, 41):
+        for tick in (0, 1, 0, 1): t += 3; look('RUNNING', n, g + tick)
+        g -= 2.0
+    for _ in range(3): t += 30; look('FINISH', 40, g)
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and len(job['why']) == 11 and job['why'][0] == 'C3 read 950 g, then 951 g' and job['why'][-1] == 'and 31 more' and len(set(job['why'])) == 11
+    assert '(not used: C3 read 950 g, then 951 g; ' in (state / 'guard.log').read_text() and '; and 31 more)' in (state / 'guard.log').read_text()
+
 def test_a_spool_that_runs_dry_is_recorded_and_one_taken_out_half_full_is_not(state):
     benchy(); rec = gn.Recorder('SERIAL')
     gone_at_7 = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], None if s['layer_num'] >= 7 else 20.0), t))

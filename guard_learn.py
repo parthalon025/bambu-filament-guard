@@ -78,6 +78,7 @@ SETTLE = 60                   # seconds after FINISH the end reading is taken: t
 KEEP_JOBS, TRACE_JOBS = 100, 20   # records per (printer, tray), of which the newest 20 keep their readings layer by layer:
                               # DISCOUNT leaves a record of 100 prints ago 0.6 % of the weight; the trace is for judging later
 KEEP_DRY, KEEP_WEIGHS, KEEP_SEEN, KEEP_CHANGES = 20, 20, 50, 5   # each an observation of a, or a reset: rare, kept long
+WHY_MOST = 10                 # reasons kept with a record that is not sound; a reading that ticks up and down gives one a layer
 DRY_MOST = 50.0               # grams: a spool that leaves reading more was taken out, not run dry. Flat: 10 % of a 1 kg spool
                               # would be 100 g, far beyond a gauge's error (the one measured run-dry read 20 g)
 
@@ -747,7 +748,15 @@ class Recorder:
                               'last': None, 'fed': None} for l in drawn if l in by_label and by_label[l]['grams'] is not None}}
 
     def unsound(self, why):
-        if why not in self.job['why']: self.job['sound'] = False; self.job['why'].append(why)
+        """Notes why the job's record is not sound: each reason once, the first WHY_MOST of them; the rest are counted."""
+        job = self.job; job['sound'] = False
+        if why in job['why']: return
+        if len(job['why']) < WHY_MOST: job['why'].append(why)
+        else: job.setdefault('more', set()).add(why)
+
+    @staticmethod
+    def reasons(job):
+        return job['why'] + ([f"and {len(job['more'])} more"] if job.get('more') else [])
 
     @staticmethod
     def given(job, label, first, last=None):
@@ -797,7 +806,9 @@ class Recorder:
             kept = [d for d in dries if (d.get('at'), d.get('reading'), d.get('job')) != (event['at'], event['reading'], event['job'])]
             if len(kept) < len(dries): dries[:] = kept; save(history)
         tr.update(dry=None, back=None, gone=False)
-        self.job['why'] = [f'{label}: its spool was lifted out and put back' if w == f'{label} ran dry' else w for w in self.job['why']]
+        job, was, now_ = self.job, f'{label} ran dry', f'{label}: its spool was lifted out and put back'
+        job['why'] = [now_ if w == was else w for w in job['why']]
+        if was in job.get('more', ()): job['more'].remove(was); job['more'].add(now_)
         fg.log(f'{label}: the spool that read {event["reading"]:.0f} g when the tray emptied is in it again and feeding: not a run-dry, taken back')
 
     @staticmethod
@@ -819,7 +830,7 @@ class Recorder:
         except OSError: raise
         except Exception: self.job = None; raise
         self.job = None
-        if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(job["why"])})'))
+        if notes: fg.log(f'recorded "{job["name"]}" for learning: {", ".join(notes)}' + ('' if job['sound'] else f' (not used: {"; ".join(self.reasons(job))})'))
 
     def write(self, job, now):
         """close's write of a job's records; returns the trays it wrote a record for."""
@@ -838,7 +849,7 @@ class Recorder:
                 record = {'at': job['opened'], 'job': job['name'], 'spool': tr['spool'], 'before': tr['before'], 'start': tr['start'], 'samples': tr['samples'],
                           'end_first': tr['end_first'], 'end': tr['end'], 'layer0': layer0, 'whole': whole, 'fed': fed,
                           'sliced': {'from': first, 'to': to, 'printed': printed, 'purge': purge}, 'remapped': job.get('remapped'),
-                          'sound': job['sound'], 'why': list(job['why'])}
+                          'sound': job['sound'], 'why': self.reasons(job)}
                 n = printed + purge + layer0
                 if job['sound'] and whole and tr['before'] is not None and n >= RATE_JOB_GRAMS:
                     learned, applied = forecast(est['trays'].get(label) or est['blank'], n)
