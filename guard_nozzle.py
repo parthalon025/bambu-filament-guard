@@ -412,33 +412,47 @@ def badge(res):
     return str(sum(1 for r in n['rows'] if r['seconds'] is not None and not r['as_saved'])), 'muted'
 
 def build_tab(parent, res, card):
-    """The Nozzles tab: what Compare nozzles does, before it is pressed; a line while it runs; then the table, laid out
-    like the Spools tab's, and the notes under it."""
+    """The Nozzles tab: what Compare nozzles does, before it is pressed; the turning ring while it runs; then the table,
+    drawn like the Check tab's (a hairline under the heads, the figures right, a bar of each size's print time against
+    the longest, the spools' result in a pill), and the notes under it."""
     import tkinter as tk
     import guard_ui as ui
-    n, small, row = res.get('nozzles'), ui.FONT['small'], [0]
+    n, px, small, row = res.get('nozzles'), card.px, ui.FONT['small'], [0]
     def line(text, colour='muted', **how):
         card._label(parent, text, colour, small, wrap=ui.WRAP, row=row[0], column=0, **how); row[0] += 1
+    def marked(tone, text, colour):                                     # a mark beside its words: the state is never colour alone
+        box = tk.Frame(parent, bg=card.t['surface']); box.grid(row=row[0], column=0, sticky='w'); row[0] += 1
+        (card.spinner(box, row=0, column=0) if tone == 'spin' else card.mark(box, tone, row=0, column=0)).grid(padx=(0, px(ui.PAD['sm'])))
+        card._label(box, text, colour, small, wrap=ui.WRAP - ui.SIZE['mark'] - ui.PAD['sm'], row=0, column=1)
     if not n:
         why = project_of(res)[2]
         return line(why or 'Compare nozzles slices the saved project again with Bambu Studio, once for each nozzle size, and shows the print time '
                            'and filament of each against the nozzle it has now. It takes seconds for a small plate and minutes for a large one.')
-    if n.get('running'): return line('Comparing the nozzle sizes… Bambu Studio slices the saved project once for each size; the table shows here when it is done.')
-    if 'rows' not in n: return line(n['error'][:1].upper() + n['error'][1:] + '.', 'danger')
-    t, gap = card.t, (0, 3 * ui.SPACE)
+    if n.get('running'): return marked('spin', 'Comparing the nozzle sizes… Bambu Studio slices the saved project once for each size; the table shows here when it is done.', 'muted')
+    if 'rows' not in n: return marked('danger', n['error'][:1].upper() + n['error'][1:] + '.', 'danger')
+    t, gap, top = card.t, px(ui.PAD['lg']), px(ui.PAD['sm'])
     spools = any(r['spools'] for r in n['rows'])
+    longest = max([r['seconds'] for r in n['rows'] if r['seconds']] or [1])
+    heads = ('Nozzle', 'Layer', 'Time', '', 'Filament', 'Change') + (('Spools',) if spools else ())
+    right = (1, 2, 4)                                                   # the columns of figures stand right
     table = tk.Frame(parent, bg=t['surface']); table.grid(row=0, column=0, sticky='w'); row[0] = 1
-    for col, head in enumerate(('Nozzle', 'Layer', 'Time', 'Filament', 'Change') + (('Spools',) if spools else ())):
-        card._label(table, head, 'muted', small, row=0, column=col, padx=gap, pady=(0, ui.SPACE))
-    for i, r in enumerate(n['rows'], start=1):
-        card._label(table, label(r), 'text', ui.FONT['body'], r['now'] and not r['as_saved'], row=i, column=0, padx=gap)
+    for col, head in enumerate(heads):
+        card._label(table, head, 'muted', small, row=0, column=col, sticky='e' if col in right else 'w', padx=(0, gap))
+    tk.Frame(table, bg=t['divider'], height=px(ui.SIZE['hairline'])).grid(row=1, column=0, columnspan=len(heads), sticky='ew', pady=(px(ui.PAD['xs']), 0))
+    for i, r in enumerate(n['rows'], start=2):
+        card._label(table, label(r), 'text', ui.FONT['body'], r['now'] and not r['as_saved'], row=i, column=0, padx=(0, gap), pady=(top, 0))
         if r['seconds'] is None:
-            card._label(table, f"Not sliced: {r['error']}", 'danger', small, wrap=ui.WRAP // 2, row=i, column=1, columnspan=5, padx=gap); continue
-        cells = [(f"{r['layer_height']:.2f} mm" if r['layer_height'] else '?', 'text'), (duration(r['seconds']), 'text'), (grams_text(r), 'text'), (change_text(r) or '-', 'text')]
-        if spools: cells.append(ui.STATUS_LOOK[r['spools']] if r['spools'] in ui.STATUS_LOOK else ('-', 'muted'))
-        for col, (text, colour) in enumerate(cells, start=1): card._label(table, text, colour, ui.FONT['body'], row=i, column=col, padx=gap)
-    if n['error']: line(n['error'][:1].upper() + n['error'][1:] + '.', 'danger', pady=(ui.SPACE, 0))
-    for k, text in enumerate(notes(n)): line(text, pady=(2 * ui.SPACE if k == 0 else 0, 0))
+            card._label(table, f"Not sliced: {r['error']}", 'danger', small, wrap=ui.WRAP // 2, row=i, column=1, columnspan=len(heads) - 1, pady=(top, 0)); continue
+        change = r['time_change']
+        cells = ((1, f"{r['layer_height']:.2f} mm" if r['layer_height'] else '?'), (2, duration(r['seconds'])), (4, grams_text(r)), (5, change_text(r) or '-'))
+        for col, text in cells:
+            card._label(table, text, 'text', ui.FONT['body'], row=i, column=col, sticky='e' if col in right else 'w', padx=(0, gap), pady=(top, 0))
+        card.bar(table, r['seconds'] / longest, 'muted' if change is None or r['as_saved'] else 'ok' if change < 0 else 'warn', row=i, column=3, padx=(0, gap), pady=(top, 0))
+        if spools:
+            word, tone = ui.STATUS_LOOK.get(r['spools'], ('-', 'muted'))
+            card.pill(table, word, tone, row=i, column=6, sticky='w', pady=(top, 0))
+    if n['error']: line(n['error'][:1].upper() + n['error'][1:] + '.', 'danger', pady=(px(ui.PAD['md']), 0))
+    for k, text in enumerate(notes(n)): line(text, pady=(px(ui.PAD['md']) if k == 0 else px(ui.PAD['xxs']), 0))
 
 def redraw(guard, res):
     """The card drawn again when it still shows this answer in full: its tab, and the Nozzles tab's mark. A card that shows

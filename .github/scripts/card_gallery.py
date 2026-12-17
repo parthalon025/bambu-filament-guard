@@ -98,6 +98,19 @@ def failed():
 
 u32, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
 
+def nozzles():
+    """A nozzle comparison (guard_nozzle) of a one-filament plate on an X1 Carbon, as the shoe rack of issue 17 came out."""
+    def row(nozzle, layer, seconds, grams, now=False, as_saved=False, spools='OK'):
+        base_s, base_g = 23533, 366.5
+        change = None if now else seconds - base_s
+        return {'nozzle': nozzle, 'now': now, 'as_saved': as_saved, 'layer_height': layer, 'seconds': seconds, 'grams': {'1': grams}, 'total': grams,
+                'time_change': change, 'time_pct': None if now else round(100 * change / base_s, 1), 'grams_change': None if now else round(grams - base_g, 1),
+                'grams_pct': None if now else round(100 * (grams - base_g) / base_g, 1), 'spools': spools, 'error': None}
+    return {'project': 'Shoe rack.3mf', 'title': 'Shoe rack', 'plate': 1, 'printer': 'Bambu Lab X1 Carbon', 'current': '0.4', 'saved_at': time.time() - 600,
+            'changed': ['enable_support', 'sparse_infill_density', 'sparse_infill_pattern'], 'left_out': [], 'error': None, 'spools': None,
+            'rows': [row('0.2', 0.1, 150073, 340.4), row('0.4', 0.2, 23533, 366.5, now=True), row('0.6', 0.3, 23977, 461.2, spools='TIGHT'),
+                     row('0.8', 0.4, 24487, 559.0, spools='SHORT'), row('0.4', 0.24, 21377, 365.6, as_saved=True)]}
+
 def frame_of(w):
     """The window's visible rectangle on the screen, its frame included (the amount window has a title bar)."""
     r = wt.RECT()
@@ -150,6 +163,9 @@ def main():
             card.show(answers['warning']); shot('warning')
             for key in ('preflight', 'spools', 'insights'): card.select(key); shot(f'warning-{key}')
             card.select('check'); card.tell('Copied: the table is on the clipboard.'); shot('warning-told')
+            answers['warning']['nozzles'] = {'running': True}; card.select('nozzles'); shot('warning-nozzles-running')   # the Nozzles tab (guard_nozzle)
+            answers['warning']['nozzles'] = nozzles(); card.select('nozzles'); shot('warning-nozzles')
+            del answers['warning']['nozzles']
             card.show(answers['enough']); shot('enough')
             card.show(answers['enough5'], brief=8); shot('enough-line')
             card.show(answers['tight']); shot('tight')

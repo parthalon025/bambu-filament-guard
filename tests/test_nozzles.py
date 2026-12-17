@@ -288,16 +288,18 @@ def test_the_tab_the_button_and_the_action_are_registered_as_an_extension_of_the
     assert fg.ACTIONS['nozzles'] is gn.compare_on_card
 
 @pytest.mark.windows
-def test_the_nozzles_tab_shows_the_table_laid_out_like_the_spools_tab(card, state, tmp_path, studio, monkeypatch):
+def test_the_nozzles_tab_shows_the_table_drawn_like_the_check_tab(card, state, tmp_path, studio, monkeypatch):
     saved = project(tmp_path); res = answer(monkeypatch, session(tmp_path, saved))
     res['nozzles'] = gn.compare(saved, 2, studio, gn.profiles_root())
     for r, word in zip(res['nozzles']['rows'], ('OK', 'TIGHT', 'SHORT', 'OK')): r['spools'] = word
     card.show(res)
     labels = texts(card, 'Label')
-    assert labels[labels.index('Nozzle'):labels.index('Nozzle') + 6] == ['Nozzle', 'Layer', 'Time', 'Filament', 'Change', 'Spools']
-    assert ['0.4 now', '0.20 mm', '1h 0m', '100.0 g', '-', 'Enough'] == labels[labels.index('0.4 now'):labels.index('0.4 now') + 6]
-    assert ['0.6', '0.30 mm', '45m', '110.0 g', '-15m (-25 %), +10.0 g (+10 %)', 'Tight'] == labels[labels.index('0.6'):labels.index('0.6') + 6]
-    assert 'as saved' in labels and '0.24 mm' in labels and coloured(card, 'Not enough') == card.t['danger'] and coloured(card, 'Enough') == card.t['ok']
+    assert labels[labels.index('Nozzle'):labels.index('Nozzle') + 7] == ['Nozzle', 'Layer', 'Time', '', 'Filament', 'Change', 'Spools']
+    assert ['0.4 now', '0.20 mm', '1h 0m', '100.0 g', '-', 'Enough'] == [x for x in labels[labels.index('0.4 now'):labels.index('0.4 now') + 7] if x]
+    assert ['0.6', '0.30 mm', '45m', '110.0 g', '-15m (-25 %), +10.0 g (+10 %)', 'Tight'] == [x for x in labels[labels.index('0.6'):labels.index('0.6') + 7] if x]
+    assert 'as saved' in labels and '0.24 mm' in labels and [d for d in drawn(card, 'pill') if d[1] in ('Enough', 'Tight', 'Not enough')] == [('pill', 'Enough', 'ok'), ('pill', 'Tight', 'warn'), ('pill', 'Not enough', 'danger'), ('pill', 'Enough', 'ok')]
+    bars = [d for d in drawn(card, 'bar')]                                                          # each size's time against the longest: faster green, the current and as saved grey
+    assert [b[2] for b in bars] == ['muted', 'ok', 'ok', 'muted'] and max(b[1] for b in bars) == 1.0
     assert f'Not compared: 0.2 (Bambu Studio has no profile for the {MODEL} with a 0.2 nozzle).' in labels
     assert any(x.startswith('From Rack.3mf as saved at ') for x in labels)                           # the file, and when it was saved
     assert 'Compare nozzles' in texts(card, 'Button') and badge(res) == ('3', 'muted')                # three sizes compared; again, when asked
@@ -320,6 +322,11 @@ def test_the_nozzles_tab_before_while_and_after_a_comparison_that_failed(card, s
     res = answer(monkeypatch, None); card.show(res)                                                   # an answer of no plate Bambu Studio sliced (check FILE)
     assert any(x.startswith('Nozzle sizes are compared from the saved project of a plate') for x in texts(card, 'Label'))
     assert 'Compare nozzles' not in texts(card, 'Button')
+
+
+def drawn(card, kind):
+    """What the card's drawing helpers drew, of one kind ('pill', 'bar', 'mark'), in the order made."""
+    return [w.drawn for w in widgets(card.win) if getattr(w, 'drawn', ('',))[0] == kind]
 
 
 class Root:
