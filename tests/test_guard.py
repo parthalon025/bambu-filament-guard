@@ -1321,18 +1321,19 @@ def set_up(monkeypatch, mutex=7, shown=None):
     assert fg.setup() == 0
     return shown
 
-def no_powershell():
-    raise fg.subprocess.CalledProcessError(1, ['powershell', '-NoProfile'], stderr='Cannot create type. Only core types are supported in this language mode.\n')
+def no_shortcut():
+    raise PermissionError(13, 'Access is denied')
 
 @pytest.mark.windows
 def test_install_starts_the_guard_and_says_so_when_the_startup_shortcut_cannot_be_made(state, monkeypatch):
-    """PowerShell in Constrained Language Mode, blocked by a policy or not found: the shortcut cannot be made. Install.cmd
-    then did nothing at all: no card, no line in the log, and no guard for this session either."""
-    done = install_on(monkeypatch); monkeypatch.setattr(fg, 'make_shortcut', no_powershell)
+    """Windows refuses the shortcut (a Startup folder that cannot be written; up to 1.5.0 also PowerShell, which made it,
+    blocked by a policy or not found). Install.cmd then did nothing at all: no card, no line in the log, and no guard
+    for this session either."""
+    done = install_on(monkeypatch); monkeypatch.setattr(fg, 'make_shortcut', no_shortcut)
     headline, lines, tone = set_up(monkeypatch)[-1]
     assert done == ['shortcut read', 'stop', 'start'] and (headline, tone) == ('Bambu Filament Guard runs, but is not fully installed', 'warn')
-    assert (False, 'It runs now but will not start with Windows: the Startup shortcut could not be made (PowerShell ended with code 1).') in lines
-    assert 'the Startup shortcut could not be made (PowerShell ended with code 1): Cannot create type. Only core types are supported in this language mode.' in (state / 'guard.log').read_text()
+    assert (False, 'It runs now but will not start with Windows: the Startup shortcut could not be made (PermissionError: [Errno 13] Access is denied).') in lines
+    assert 'the Startup shortcut could not be made (PermissionError: [Errno 13] Access is denied)' in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
 def test_setup_says_on_its_card_whatever_else_kept_it_from_installing(state, monkeypatch):
@@ -2610,7 +2611,7 @@ def test_the_self_test_says_whether_it_is_this_copy_that_starts_with_windows(sta
     assert fg.main(['status']) == 0 and f'| starts automatically: another copy, in {points[0]} |' in capsys.readouterr().out
     points[0] = fg.HERE
     assert fg.selftest(CFG)[-1] == (True, 'It starts automatically') and fg.main(['status']) == 0 and '| starts automatically: yes |' in capsys.readouterr().out
-    points[0] = ''                                                                           # PowerShell could not read the shortcut
+    points[0] = ''                                                                           # the shortcut could not be read
     assert fg.selftest(CFG)[-1] == (None, 'A Startup shortcut is there, but where it points cannot be read')
 
 @pytest.mark.windows
@@ -2623,7 +2624,7 @@ def test_the_menus_start_automatically_leaves_the_shortcut_of_another_copy_alone
     guard = guard_with(); lnk.write_text(''); guard.toggle_autostart()
     assert lnk.exists() and guard.card.shown == [('note', 'The Startup shortcut was left alone')]
     assert guard.card.said == [f'It starts another copy of the guard, in {points[0]}: that copy\'s own menu, or its Uninstall.cmd, removes it.', 'To have this copy start with Windows in its place, install it: Install.cmd in its folder, or "install".']
-    points[0] = ''; guard = guard_with(); guard.toggle_autostart()                           # PowerShell cannot read it: whose it is cannot be told
+    points[0] = ''; guard = guard_with(); guard.toggle_autostart()                           # it cannot be read: whose it is cannot be told
     assert lnk.exists() and guard.card.said == ['Where it points could not be read, so it was not removed.']
     points[0] = fg.HERE; guard = guard_with(); guard.toggle_autostart()
     assert not lnk.exists() and guard.card.shown == [] and made == []                         # this copy's own: removed, as before

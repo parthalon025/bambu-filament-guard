@@ -2253,7 +2253,7 @@ def install(start_line=True):
     started run?, what there is to say besides, as lines of setup's card: [(mark, text)]). The settings of a copy
     installed before, up to 1.4.0 beside its script, are brought over when there are none yet: the shortcut still
     points into that copy's folder, so it is read before it is made to point here. A shortcut that cannot be made
-    (PowerShell not found, blocked by a policy or in Constrained Language Mode) is said and logged, and the guard is
+    (Windows refuses it: a Startup folder that cannot be written, a policy) is said and logged, and the guard is
     started all the same: it then runs until Windows is next started. A guard that already runs (it may be an older
     version) is asked to stop and waited for, a minute at most: started while that one still ran, the new one would
     end at once, and the old one go when its check ended, with no guard left. One that does not go is left running,
@@ -2263,9 +2263,9 @@ def install(start_line=True):
         if before and bring_settings(os.path.join(before, 'config.json')): said.append((True, f'Your settings are kept: config.json was brought over from {before}.'))
     except OSError as e: said.append((False, f'Your settings in {before} could not be brought over ({e.__class__.__name__}): the defaults are in use.'))
     try: make_shortcut(); print('starts automatically:', STARTUP_LNK)
-    except (OSError, subprocess.SubprocessError) as e:
-        shortcut = 'the Startup shortcut could not be made (' + (f'PowerShell ended with code {e.returncode}' if isinstance(e, subprocess.CalledProcessError) else f'{e.__class__.__name__}: {e}') + ')'
-        log(shortcut + (': ' + ' '.join(str(e.stderr).split())[:300] if getattr(e, 'stderr', None) else '')); print(shortcut)
+    except OSError as e:
+        shortcut = f'the Startup shortcut could not be made ({e.__class__.__name__}: {e})'
+        log(shortcut); print(shortcut)
     lacking = no_printer_yet()
     if lacking: print('  ' + lacking)
     else:                                    # a printer is known, or that cannot be told: what goes wrong from here is not a missing Bambu Studio (a state file held elsewhere once read so)
