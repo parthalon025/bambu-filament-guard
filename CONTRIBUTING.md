@@ -21,7 +21,7 @@ python -m pytest -m "not simulation"      # without the simulated printer: a sec
 python -m pytest tests/test_learning.py   # one area
 ```
 
-They need no printer and no Bambu Studio. The full run is on every push and pull request, on Windows.
+They need no printer and no Bambu Studio. The full run is on every pull request and on every push to `main`, on Windows.
 
 Tests marked `windows` drive the card, the icon or the state file's named mutex, which call the Windows API. On another system they are skipped, with the reason, and the rest run.
 
@@ -71,7 +71,7 @@ A useful report holds:
 - the guard's version (`VERSION` in `filament_guard.py`, or the number in the zip's name)
 - the Bambu Studio version
 - the printer model and its firmware version
-- the output of `python filament_guard.py selftest`
+- the output of `python filament_guard.py selftest` (with the packaged guard: `.\python.exe app\filament_guard.py selftest`, in a terminal opened in its folder)
 - the lines of `%LOCALAPPDATA%\BambuFilamentGuard\guard.log` around the event
 
 **Remove printer serial numbers and IP addresses** from everything you paste, and never post a LAN access code. The log and the output of `selftest`, `trays`, `learned` and `check --json` can hold serials and IP addresses. The log also holds project titles, print job names and file paths under the Windows user's folder, with the user name in them.

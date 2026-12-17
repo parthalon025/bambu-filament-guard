@@ -45,7 +45,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 
 - Windows 10 or 11
 - Bambu Studio (not OrcaSlicer)
-- The printer reachable on the local network, with its LAN access code entered in Bambu Studio
+- The printer reachable on the local network, with its LAN access code in Bambu Studio: open the printer once on its **Device** tab there, and Bambu Studio keeps the code
 - Python 3.13 or later, only when running from source
 
 The amount on a spool is read automatically for Bambu spools with an RFID tag, in an AMS. For any other spool, you enter the amount by hand.
@@ -55,7 +55,7 @@ The amount on a spool is read automatically for Bambu spools with an RFID tag, i
 | Printer | Sliced files | On the printer |
 |---|---|---|
 | H2D | Tried | Tried, with an AMS (firmware 01.04.20.00): prints run with the guard |
-| A1 mini | Tried | Answered a status request; it had no AMS, so no spool amounts were seen |
+| A1 mini | Tried | Answered a status request in November 2026, without an AMS: it named its external spool, with no amount. No check of this version has been run against it (see [Limits](docs/limits.md)) |
 | A1, P1P, P1S, X1, X1 Carbon, X1E, P2S, H2S, H2D Pro, H2C, A2L, X2D, H3C | Tried | Not tried |
 
 **Sliced files:** for every model above, the grams per layer the guard counts from Bambu Studio 02.09.01.70 slices add up to Bambu Studio's own totals, each filament to within 0.005 g.
@@ -71,8 +71,9 @@ A report from any other model, whether it works or not, is welcome: [Printer rep
 1. Download `BambuFilamentGuard-<version>.zip` from the [latest release](https://github.com/parthalon025/bambu-filament-guard/releases/latest).
 2. Unzip it into a folder of your own where it can stay, inside your user folder (`C:\Users\<you>\…`): the guard runs from that folder and is started from it each time you log on, so it should be one that no other account of the computer can change.
 3. Open `Install.cmd`. A line says at once that it is installing, which can take a minute; a card then says what was done.
+4. Slice any plate: a card should answer. If none comes, choose Self-test in the icon's menu: each of its lines says what works or what is missing.
 
-`Uninstall.cmd` removes it. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
+`Uninstall.cmd` removes the Startup shortcut and stops the guard; delete the folder afterwards. `README.txt` in the folder says what Windows may ask at the first start. `python build.py` makes such a zip in `dist\`, on the Python and from the wheels the script and `requirements-bundle.txt` name.
 
 ### From source
 
@@ -85,17 +86,21 @@ python filament_guard.py install      # start automatically, and now
 
 `python filament_guard.py uninstall` removes the shortcut and stops it.
 
-Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs.
+Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
+
+Uninstalling leaves your settings, the amounts you entered, what was learned and the log in `%LOCALAPPDATA%\BambuFilamentGuard`: delete that folder as well to remove them.
 
 ### Updating
 
-1. Stop the old copy first: Quit in its icon's menu. (`Uninstall.cmd` in its folder stops it too.)
-2. Unzip the new version: into a new folder, or over the old one once the old copy has stopped.
-3. Open the new `Install.cmd`.
+1. Quit the old guard from its icon's menu, or leave it running: the new `Install.cmd` stops it. Do not run the old `Uninstall.cmd`.
+2. Unzip the new version into a new folder inside your user folder and open its `Install.cmd`.
+3. Delete the old folder.
+
+If the old `Uninstall.cmd` was run first and the old copy is 1.4.0 or earlier, copy `config.json` from the old folder's `app\` into `%LOCALAPPDATA%\BambuFilamentGuard` before you open `Install.cmd`.
 
 From source: `python filament_guard.py stop`, update the files, then `python filament_guard.py install`.
 
-Your settings, the amounts you entered and what was learned are kept. From 1.5.0 they are all in `%LOCALAPPDATA%\BambuFilamentGuard\`, not in the guard's folder. Up to 1.4.0 the settings were in the guard's own folder (`app\config.json`; from source, beside the script). `Install.cmd` brings that file over, and says so on its card, when it can tell where the old copy is: you quit it rather than uninstalled it, so its Startup shortcut still points there, or you unzipped over its folder. Otherwise copy `config.json` from the old folder to `%LOCALAPPDATA%\BambuFilamentGuard\` before you delete the old folder.
+Your settings, the amounts you entered and what was learned are kept. From 1.5.0 they are all in `%LOCALAPPDATA%\BambuFilamentGuard\`, not in the guard's folder. Up to 1.4.0 the settings were in the guard's own folder (`app\config.json`; from source, beside the script). `Install.cmd` brings that file over, when there are no settings in the new place yet, and says so on its card. It finds the old folder through the old copy's Startup shortcut, which the old `Uninstall.cmd` removes: that is why it must not be run first.
 
 Do not run the `Uninstall.cmd` of a copy of 1.4.0 or earlier once the new one is installed: it removes the new copy's shortcut and stops the new guard. Delete the old folder instead. From 1.5.0, `Uninstall.cmd` removes the shortcut and stops the guard only where they are its own folder's, and names what it left alone.
 
@@ -112,9 +117,9 @@ When a filament falls short it is the full table, as in the picture at the top, 
 | Result | Meaning |
 |---|---|
 | Enough | One matching spool holds the need plus the reserve. |
-| Tight | One spool holds the need, without the reserve. |
-| Needs two spools | No single spool holds it; spools that AMS auto refill goes on between do together: the same product and colour, both in an AMS. AMS auto refill must be on. |
-| Not enough | The matching spools together hold less than the need, or hold it only with a spool AMS auto refill does not go on to (another product or shade, the external spool): the note names those and their amounts. |
+| Tight | One spool holds the need, without the reserve. Or no single spool holds it, and two spools AMS auto refill goes on between hold the need together, without the reserve: "tight across two spools". |
+| Needs two spools | No single spool holds it; two spools AMS auto refill goes on between hold it and the reserve together. Those are spools the printer pairs (its backup groups); a printer that does not report its groups gets the guard's guess, the same product and colour both in an AMS, and the note says so. AMS auto refill must be on. |
+| Not enough | The matching spools together hold less than the need, or hold it only with a spool AMS auto refill does not go on to (another product or shade, the external spool, a spool the printer does not pair with them): the note names those and their amounts. Also two spools that hold it together while AMS auto refill is off: the note says to turn it on, or to load a fuller spool. |
 | Not loaded | No spool of that material is loaded where the print's nozzle can reach it. |
 | Colour not loaded | The material is loaded, this colour of it is not. The nearest spool is named and counts for nothing. |
 | Unknown | The matching spool reports no remaining amount, or a print the guard could not count is drawing on it, or Bambu Studio gives no weight to the filament, or to one that can print from the same spool (a profile with density 0). Shown as one line, like "enough", unless "Warn when a spool's amount is unknown" is ticked in the icon's settings. |
@@ -135,7 +140,11 @@ python filament_guard.py selftest     # can the guard read this Bambu Studio and
 python filament_guard.py uninstall    # remove the shortcut and stop
 ```
 
-`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. `--all` gives only the last of them. With `--json`, each answer has an `insights` part: the plate's purge, when each spool runs out, the swaps through a track switch, and what the printer reports about itself. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+With the packaged guard there is no `python` command and the scripts are in `app\`: open a terminal in the guard's folder and write `.\python.exe app\filament_guard.py` where this page and the documentation write `python filament_guard.py`, as in `.\python.exe app\filament_guard.py selftest`.
+
+`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is 2 when any of those answers is "not enough" or "not loaded", otherwise 3 when any could not be checked, otherwise the worst of them. `--all` gives only the last of them. With `--json`, each answer has an `insights` part: the plate's purge, when each spool runs out, the swaps through a track switch, and what the printer reports about itself. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+
+With `--json`, read each answer's `error` first: it is `null` for an answer that was checked, and the reason for one that could not be. `worst` is the worst result among the answer's filaments: `OK`, `UNKNOWN`, `TIGHT`, `SPLIT`, `SHORT`, `MISSING` or `COLOUR`. An answer with an error never carries `OK` there: its `worst` is `UNKNOWN`.
 
 | Exit code | Meaning |
 |---|---|
@@ -143,6 +152,8 @@ python filament_guard.py uninstall    # remove the shortcut and stop
 | 1 | Tight, two spools needed, or amount unknown |
 | 2 | Not enough, or the material or colour is not loaded |
 | 3 | Could not be checked: no slice, a file or a printer that cannot be read, or a command line that was not understood (a mistyped option, `--times` below 1) |
+
+Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate that is not enough, whatever else in the file could not be checked.
 
 > [!TIP]
 > **After a Bambu Studio update**, run `selftest` (or Self-test in the icon's menu). When Bambu Studio writes a slice the guard cannot read, a card says so once for that version, the icon goes grey until a slice reads again, and every such file is in the log.

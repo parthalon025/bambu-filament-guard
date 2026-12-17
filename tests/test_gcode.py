@@ -10,7 +10,7 @@ import pytest
 
 import filament_guard as fg
 import guard_ledger as gl
-from helpers import CFG, gcode, sliced, e, running, blue_reads
+from helpers import CFG, gcode, sliced, e, running, blue_reads, spool
 
 
 def profile_of(body, weights, layers=3, why=None, **more):
@@ -150,6 +150,23 @@ def test_check_judges_the_plates_of_a_file_together_as_well(state, tmp_path, mon
     assert fg.main(['check', exported(tmp_path, [480, 480])]) == 1 and 'Filament is tight for this print: Brackets.gcode.3mf all plates together' in capsys.readouterr().out
     assert fg.main(['check', exported(tmp_path, [400])]) == 0 and 'together' not in capsys.readouterr().out   # one plate: one answer
 
+def test_all_plates_together_adds_the_loss_before_the_first_layer_for_each_plate(state, tmp_path, monkeypatch, capsys):
+    """What a tray loses before the first layer (learned: guard_learn's pre) is lost at the start of every print, and "all
+    plates together" is a print of each plate. It was added once: three plates of 60 g on a tray that loses 4 g needed
+    184 g together, 8 g less than the three answers above it add up to."""
+    import guard_learn
+    monkeypatch.setattr(guard_learn, 'corrections', lambda *a, **k: {'C3': {'pre': 4.0, 'pre_note': 'loses about 4 g before the first layer'}})
+    running(monkeypatch, blue_reads(1000))
+    def needs(plates, *more, of='need'):
+        assert fg.main(['check', exported(tmp_path, plates), '--json', *more]) == 0
+        return [r['rows'][0].get(of) for r in json.loads(capsys.readouterr().out)]
+    assert needs([60, 60, 60]) == [64.0, 64.0, 64.0, 192.0]
+    assert needs([60, 60, 60], '--times', '2') == [128.0, 128.0, 128.0, 384.0]            # each copy of each plate is a start
+    other = gcode(weights='50.00', used='1', ids='GFA01;GFG02;GFA00')                     # the blue of another product: another filament, from the same spool
+    assert needs([60, other], of='together') == [None, None, 118.0]                       # judged together: 110 g and the two starts
+    both = fg.plates_together([fg.parse_plate(gcode()), fg.parse_plate(gcode(weights='60.00', used='1')), fg.parse_plate(gcode(weights='5.00,7.00', colours='#0A2989;#FFFFFF;#0A2989'))])
+    assert [(f['colour'], f['grams'], f['plates']) for f in both['filaments']] == [('#0A2989', 81.99, [1, 2, 3]), ('#C12E1F', 10.87, [1])]   # the plates it is printed on, each once
+
 def no_weight(weights='0.00,10.87', density='0,1.27,1.26', lengths=None, **more):
     """A G-code whose blue (slot 1) Bambu Studio gives 0.00 g: its profile has density 0, as a profile made by hand does
     until one is entered. lengths: the header's "total filament length [mm]", one for each filament in use."""
@@ -164,8 +181,21 @@ def test_a_filament_in_use_that_bambu_studio_gives_no_weight_is_kept_without_one
     assert kept(no_weight(density='1.24,1.27,1.26', lengths='310.52,3600.10')) == [(1, '#0A2989', None, 1.24), (3, '#C12E1F', 10.87, 1.26)]   # by its length alone
     assert kept(no_weight(density='1.24,1.27,1.26', lengths='0.00,3600.10')) == [(3, '#C12E1F', 10.87, 1.26)]    # named, and not used: as before
     assert kept(no_weight(density='1.24,1.27,1.26')) == [(3, '#C12E1F', 10.87, 1.26)]                             # nothing says it is used
-    assert [f['slot'] for f in fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None))['filaments']] == [2, 3]   # no "; filament:" line: a slot at 0 is not in use
+    assert [f['slot'] for f in fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None))['filaments']] == [2, 3]   # no "; filament:" line and no length: a slot at 0 is taken as not in use
     assert kept(gcode()) == [(1, '#0A2989', 9.99, 1.26), (3, '#C12E1F', 10.87, 1.26)]
+
+def test_a_length_tells_a_filament_without_a_weight_where_no_filament_line_names_the_slots(state, monkeypatch):
+    """A header without "; filament:" gives every slot a total. A slot at 0.00 g whose length is above 0 is printed (its
+    profile has density 0): it was dropped without a word and the plate judged on the other filaments alone. With no
+    length to tell by, a slot at 0 is taken as not in use, as before (docs/limits.md)."""
+    kept = lambda **header: [(f['slot'], f['grams']) for f in fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None, **header))['filaments']]
+    assert kept(lengths='310.52,1650.00,3600.10') == kept(lengths='310.52,1650.00,3600.10', density='1.24,1.27,1.26') == [(1, None), (2, 5.0), (3, 10.87)]
+    assert kept(lengths='0.00,1650.00,3600.10') == [(2, 5.0), (3, 10.87)]                 # a length of 0: not in use
+    assert kept() == kept(lengths='310.52,1650.00') == [(2, 5.0), (3, 10.87)]             # no length, or lengths that are not one for each total: nothing to tell by
+    running(monkeypatch, {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'tray': [spool(0, 1000, 'PLA', '0A2989'), spool(1, 1000, 'PETG', 'FFFFFF'), spool(2, 1000, 'PLA', 'C12E1F')]}]}})
+    res = fg.evaluate(fg.parse_plate(no_weight(weights='0.00,5.00,10.87', used=None, lengths='310.52,1650.00,3600.10')), CFG, 'Vase')
+    assert [(r['slot'], r['status'], r['need']) for r in res['rows']] == [(1, 'UNKNOWN', None), (2, 'OK', 5.0), (3, 'OK', 10.87)]
+    assert res['worst'] == 'UNKNOWN' and fg.exit_code(res) == 1 and res['rows'][0]['note'].startswith('Bambu Studio gives no weight for this filament')
 
 def test_a_plate_with_no_filament_the_guard_can_weigh_is_not_checked(state, tmp_path, monkeypatch, capsys):
     """Every filament in use at 0.00 g: no row to judge, and the worst of no rows read "Enough filament for this print",
@@ -322,13 +352,46 @@ def test_check_says_when_a_plate_of_the_file_is_not_complete(state, tmp_path, mo
     assert [(label, plate and plate['filaments'][0]['grams']) for label, plate in fg.plates_of_file(path)] == [('plate 1', 400.0), ('plate 2', None), ('plate 3', 400.0)]
     code, out = checked(capsys, path)
     assert code == 3 and [line for line in out.splitlines() if not line.startswith('   ')] == [
-        'Enough filament for this print: Brackets.gcode.3mf plate 1', '  Bambu Lab H2D, IDLE',
+        'Enough filament for this print: Brackets.gcode.3mf plate 1', '  Bambu Lab H2D, IDLE', '  trays to pick: filament 1 C3',
         'Filament could not be checked: Brackets.gcode.3mf plate 2', '  the G-code of this plate is not complete in the file',
-        'Enough filament for this print: Brackets.gcode.3mf plate 3', '  Bambu Lab H2D, IDLE',
+        'Enough filament for this print: Brackets.gcode.3mf plate 3', '  Bambu Lab H2D, IDLE', '  trays to pick: filament 1 C3',
         'Filament could not be checked: Brackets.gcode.3mf all plates together', '  the G-code of plate 2 is not complete in the file: what all plates need together cannot be told']
     code, out = checked(capsys, path, '--json')
     assert code == 3 and [bool(r['error']) for r in json.loads(out)] == [False, True, False, True]
     assert checked(capsys, exported(tmp_path, [gcode(complete=False)])) == (3, 'Filament could not be checked: Brackets.gcode.3mf plate 1\n  the G-code of this plate is not complete in the file')
+
+def test_a_file_with_a_plate_that_is_not_enough_ends_in_2_whatever_else_could_not_be_checked(state, tmp_path, monkeypatch, capsys):
+    """The exit code of a file was the largest of its answers' codes: one plate "not enough" (2) beside one that could
+    not be checked (3) ended in 3, and a script that stops on 2 went on. Not enough comes first, then could not be
+    checked, then tight; `--popup` shows the answer the exit code is of."""
+    cut, shown = gcode(weights='10.00', used='1', complete=False), []
+    running(monkeypatch, blue_reads(1000))
+    assert checked(capsys, exported(tmp_path, [cut, 1200]))[0] == 2 and checked(capsys, exported(tmp_path, [1200, cut]), '--json')[0] == 2
+    assert checked(capsys, exported(tmp_path, [cut, 980]))[0] == 3 and checked(capsys, exported(tmp_path, [cut, 400]))[0] == 3      # tight, or enough, beside it: not checked
+    assert checked(capsys, exported(tmp_path, [980, 10]))[0] == 1 and checked(capsys, exported(tmp_path, [400, 10]))[0] == 0
+    class Popup:
+        def __init__(self, cfg, root, standing): pass
+        def deliver(self, res, full=False): shown.append(res['title'])
+        def loop(self): pass
+    monkeypatch.setitem(sys.modules, 'guard_ui', type(sys)('guard_ui')); sys.modules['guard_ui'].make_root = lambda: None; monkeypatch.setattr(fg, 'Guard', Popup)
+    assert fg.main(['check', exported(tmp_path, [cut, 1200, 1300]), '--popup']) == 2 and shown == ['Brackets.gcode.3mf plate 2']
+
+def test_an_answer_that_could_not_be_checked_never_carries_enough_as_its_worst_result(state, tmp_path, monkeypatch, capsys):
+    """An answer with an error carried "worst": "OK" in `check --json`: a plate whose G-code is not complete, all plates
+    together beside it, a printer that does not answer, a report that cannot be worked out, a slice that cannot be
+    read. A script that reads worst == "OK" was told "enough" by a check that never happened. Such an answer's worst
+    is "UNKNOWN"; its exit code, 3, and its headline are what they were."""
+    path = exported(tmp_path, [gcode(weights='400.00', used='1'), gcode(weights='400.00', used='1', complete=False)]); running(monkeypatch, blue_reads(1000))
+    code, out = checked(capsys, path, '--json')
+    assert code == 3 and [(bool(r['error']), r['worst']) for r in json.loads(out)] == [(False, 'OK'), (True, 'UNKNOWN'), (True, 'UNKNOWN')]
+    def silent(*a, **k): raise fg.PrinterError('the printer did not answer')
+    def odd(status): raise KeyError('tray')
+    unchecked = [fg.evaluate(fg.parse_plate(no_weight(weights='0.00', used='1')), CFG, 'Vase'), fg.Guard.not_read(str(tmp_path / '.1.0.gcode'), 'cut short')]
+    with monkeypatch.context() as m: m.setattr(fg, 'trays_of', odd); unchecked.append(fg.evaluate(fg.parse_plate(gcode()), CFG, 'Vase'))
+    monkeypatch.setattr(fg, 'read_status', silent); unchecked.append(fg.evaluate(fg.parse_plate(gcode()), CFG, 'Vase'))
+    assert [r['error'] for r in unchecked] == ['this plate uses no filament the guard can weigh', 'cut short', "the Bambu Lab H2D's report could not be worked out (KeyError: 'tray')",
+                                               'the printer did not answer']
+    assert [(r['worst'], fg.exit_code(r), fg.headline(r)) for r in unchecked] == [('UNKNOWN', 3, 'Filament could not be checked')] * 4
 
 def test_a_long_line_costs_the_profile_no_more_than_its_length():
     """The custom G-code of a shared project goes into the slice as it is. One move line of 60,000 characters with no
