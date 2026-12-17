@@ -378,8 +378,9 @@ def command(a, cfg):
     else:
         newest = fg.newest_gcode()
         if not newest: return not_compared('no sliced plate found: slice in Bambu Studio first, or name a saved project (.3mf)')
-        project, plate = project_file(newest), a.plate or fg.plate_number(newest) or 1
+        project, plate = project_file(newest), a.plate or fg.plate_project(newest).get('plate_index')
         if not project: return not_compared('the project of the newest slice was never saved: save the project first, the comparison slices the saved file')
+        if not plate: return not_compared(NO_PLATE)
     out = comparison(project, plate, cfg)
     if 'rows' not in out: return not_compared(out['error'])
     print(json.dumps(out, indent=1) if a.json else compare_text(out))
@@ -389,6 +390,7 @@ def command(a, cfg):
 # ---------------------------------------------------------------- on the card: the Nozzles tab, its button, and what the button does
 
 UNSAVED = 'The project of this plate is not saved, or not where Bambu Studio opened it: save it, and Compare nozzles slices the saved file.'
+NO_PLATE = "Which plate of the saved project this is could not be read from what Bambu Studio wrote, and the comparison will not guess: name it with --plate (compare-nozzles), or slice the project's plate on its own."
 NO_SLICE = 'Nozzle sizes are compared from the saved project of a plate Bambu Studio sliced; this answer is of no such plate.'
 
 def project_of(res):
@@ -396,7 +398,9 @@ def project_of(res):
     folder) and the slice's plate; (None, None, why) when there is no saved file to slice again."""
     gcode = res.get('gcode')
     project = project_file(gcode)
-    if project: return project, res.get('plate_no') or fg.plate_number(gcode) or 1, None
+    if project:
+        plate = res.get('plate_index')                       # the plate's place in its project: the file's own number (fg.plate_number) is not it
+        return (project, plate, None) if plate else (None, None, NO_PLATE)
     return None, None, UNSAVED if gcode and fg.plate_number(gcode) else NO_SLICE
 
 def can_compare(res):

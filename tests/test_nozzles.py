@@ -12,7 +12,7 @@ import pytest
 
 import filament_guard as fg
 import guard_nozzle as gn
-from helpers import CFG, BLUE, gcode, running, blue_reads
+from helpers import CFG, BLUE, gcode, running, blue_reads, project_3mf
 
 MODEL = 'Bambu Lab X1 Carbon'
 WIDTHS = {'0.2': '0.22', '0.4': '0.42', '0.6': '0.62', '0.8': '0.82'}
@@ -175,8 +175,10 @@ def test_without_a_file_the_project_of_the_newest_slice_is_compared(state, tmp_p
     meta = tmp_path / 'bamboo_model' / 'Thu_Nov_19' / '01_02_03#1#9' / 'Metadata'; meta.mkdir(parents=True)
     (meta.parent / 'origin.txt').write_text(saved); (meta / '.1.2.gcode').write_text(gcode())
     monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: str(meta / '.1.2.gcode'))
+    assert fg.main(['compare-nozzles']) == 3 and 'will not guess' in capsys.readouterr().out    # the file's number (3) is not the plate's: with no project plate, no plate is sliced
+    project_3mf(meta / '.1.2.3mf', 5)
     assert fg.main(['compare-nozzles']) == 0
-    assert studio.order[0] == ('0.4', 3) and 'plate 3' in capsys.readouterr().out
+    assert studio.order[0] == ('0.4', 5) and 'plate 5' in capsys.readouterr().out
     (meta.parent / 'origin.txt').write_text('')                                                         # a project never saved
     assert fg.main(['compare-nozzles']) == 3 and 'save the project first' in capsys.readouterr().out
 
@@ -234,17 +236,19 @@ def test_the_slicer_takes_away_the_session_folder_its_run_leaves(tmp_path, monke
 
 # ---------------------------------------------------------------- on the card: the Nozzles tab, its button, and what the button does
 
-def session(tmp_path, saved, plate=2):
+def session(tmp_path, saved, plate=2, index=4):
     """A plate Bambu Studio sliced, of the project `saved` ('' for one never saved): its G-code in the session folder,
-    beside origin.txt."""
+    beside origin.txt and the project file of the plate (it is plate `index` of its project; the file's own number, plate,
+    is the temporary file's count)."""
     meta = tmp_path / 'bamboo_model' / 'Thu_Nov_19' / '01_02_03#1#9' / 'Metadata'; meta.mkdir(parents=True, exist_ok=True)
     (meta.parent / 'origin.txt').write_text(saved); (meta / f'.1.{plate - 1}.gcode').write_text(gcode())
+    project_3mf(meta / f'.1.{plate - 1}.3mf', index)
     return str(meta / f'.1.{plate - 1}.gcode')
 
 def answer(monkeypatch, path):
     """The guard's answer for that plate, as a card shows it."""
     running(monkeypatch, blue_reads(500))
-    res = fg.evaluate(BLUE, CFG, 'Rack'); res.update(pid=1, plate_no=fg.plate_number(path) if path else None, gcode=path, at=time.time())
+    res = fg.evaluate(BLUE, CFG, 'Rack'); fg.name_plate(res, path) if path else res.update(pid=1)
     return res
 
 @pytest.fixture(scope='module')
@@ -353,9 +357,9 @@ def test_compare_nozzles_on_the_card_runs_in_the_background_and_shows_its_table(
     assert res['nozzles'] == {'running': True} and guard.card.drawn == ['nozzles'] and not gn.can_compare(res)   # the "comparing" line, and no button
     guard.act('nozzles', res, 'nozzles')                                                               # pressed again while it runs: nothing more
     guard.todo.get(timeout=5)()                                                                        # what is done, on the card's thread
-    assert [r['nozzle'] for r in res['nozzles']['rows']] == ['0.4', '0.6', '0.8', '0.4'] and studio.order == [('0.4', 2), ('0.6', 2), ('0.8', 2), ('saved', 2)]
+    assert [r['nozzle'] for r in res['nozzles']['rows']] == ['0.4', '0.6', '0.8', '0.4'] and studio.order == [('0.4', 4), ('0.6', 4), ('0.8', 4), ('saved', 4)]
     assert guard.card.drawn == ['nozzles', 'nozzles'] and gn.can_compare(res) and guard.todo.empty()
-    assert 'Rack, plate 2: nozzle sizes compared: 0.4 now 1h 0m 100 g, 0.6 45m 110 g, 0.8 50m 130 g, as saved 54m 95 g' in (state / 'guard.log').read_text()
+    assert 'Rack, plate 4: nozzle sizes compared: 0.4 now 1h 0m 100 g, 0.6 45m 110 g, 0.8 50m 130 g, as saved 54m 95 g' in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
 def test_a_comparison_done_after_the_card_moved_on_waits_with_its_answer(state, tmp_path, studio, monkeypatch):

@@ -270,7 +270,7 @@ def unmatched(status, slices):
     """Why the job the printer shows is matched to no slice (match_slice), in one line for the log; '' when it is."""
     name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
     if match_slice(name, layers, slices, labels): return ''
-    told = lambda some: '; '.join(f"plate {s.get('plate')}, {s.get('layers')} layers, " + ' + '.join('?' if f['grams'] is None else f"{f['grams']:.0f} g" for f in s.get('filaments') or [])
+    told = lambda some: '; '.join(f"{fg.plate_words(dict(s, plate=s)) or 'a plate'}, {s.get('layers')} layers, " + ' + '.join('?' if f['grams'] is None else f"{f['grams']:.0f} g" for f in s.get('filaments') or [])
                                   for s in some[:6]) + ('; ...' if len(some) > 6 else '')
     plate, used = job_plate(status), None if labels is None else sum(1 for label in labels if label != '')
     job = f'job "{name}" (' + ', '.join(x for x in (f'plate {plate}' if plate else '', f'{layers} layers' if layers else '',

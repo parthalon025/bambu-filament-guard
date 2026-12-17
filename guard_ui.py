@@ -725,7 +725,7 @@ class Card:
             self._label(w, res['error'][:1].upper() + res['error'][1:] + '.', wrap=WRAP, row=2, column=0, pady=(self.px(PAD['md']), 0))
             if more: self._label(w, ((f'Checked {then}.' if then else '') + more).strip(), 'muted', FONT['small'], wrap=WRAP, row=4, column=0, pady=(self.px(PAD['sm']), 0))
         else:
-            sub = ' · '.join(x for x in (res['title'] + (f" × {res['times']}" if res['times'] != 1 else ''), f"plate {res['plate_no']}" if res.get('plate_no') else '',
+            sub = ' · '.join(x for x in (res['title'] + (f" × {res['times']}" if res['times'] != 1 else ''), fg.plate_words(res),
                                          res['model'], f"prints in {res['time']}" if res['time'] and res['times'] == 1 else '') if x)
             self._banner(tone, fg.headline(res), sub)                       # the line under the headline wraps: the title is as long as its file's name
             load_extensions()

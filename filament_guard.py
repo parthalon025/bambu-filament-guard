@@ -1561,6 +1561,66 @@ def plate_number(gcode_path):
     m = temp_name(gcode_path)
     return int(m.group(2)) + 1 if m else None
 
+def plates_of_project(path):
+    """[(index, name)] of the plates a Bambu Studio project file lists in Metadata/model_settings.config (<plate> with
+    plater_id and plater_name), and the indexes slice_info.config says are sliced in it ([] when it has none); None for
+    a file that cannot be read as one. Read only."""
+    import xml.etree.ElementTree as ET, zlib
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            read = lambda n: ET.fromstring(z.read(n)) if n in names else None
+            settings, info = read('Metadata/model_settings.config'), read('Metadata/slice_info.config')
+            sliced = [int(m.get('value')) for p in (info.iter('plate') if info is not None else []) for m in p.iter('metadata')
+                      if m.get('key') == 'index' and (m.get('value') or '').isdigit()]
+            sliced += [int(n.split('_')[1].split('.')[0]) for n in names if re.fullmatch(r'Metadata/plate_\d+\.gcode', n)] if not sliced else []
+            listed = []
+            for p in (settings.iter('plate') if settings is not None else []):
+                meta = {m.get('key'): m.get('value') or '' for m in p.findall('metadata')}
+                if (meta.get('plater_id') or '').isdigit(): listed.append((int(meta['plater_id']), meta.get('plater_name', '').strip()))
+            return listed, sorted(set(sliced))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, ET.ParseError, RuntimeError, EOFError, zlib.error): return None
+
+def plate_project(gcode_path):
+    """{'plate_index': the plate's number in its project, 'plate_name': its name} of a temporary G-code, each only when it can be
+    read: {} when neither can. The G-code names neither. Bambu Studio writes the plate's own project file beside it
+    (.<pid>.<n>.3mf): the one plate it lists as sliced is the plate. Failing that, a project that was saved with one
+    plate has that one (origin.txt of the session folder names it). Nothing of Bambu Studio's is written."""
+    m = temp_name(gcode_path)
+    if not m: return {}
+    def of(path, only_sliced):
+        got = plates_of_project(path) if os.path.isfile(path) else None
+        if not got: return {}
+        listed, sliced = got
+        pick = sliced if only_sliced else [i for i, _ in listed]
+        if len(pick) != 1: return {}
+        name = next((n for i, n in listed if i == pick[0]), '')
+        return dict({'plate_index': pick[0]}, **({'plate_name': name} if name else {}))
+    found = of(os.path.join(os.path.dirname(gcode_path), f'.{m.group(1)}.{m.group(2)}.3mf'), True)
+    if found: return found
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(gcode_path)), 'origin.txt'), encoding='utf-8', errors='replace') as f: origin = f.read().strip()
+    except OSError: return {}
+    return of(origin, False) if origin.lower().endswith('.3mf') else {}
+
+def plate_words(res):
+    """How an answer (or a slice: 'plate_index', 'plate_name', 'plate') names its plate to the owner: "plate 5 (140mm)"
+    by its number in its project and its name; with no number, its name; with neither, what it holds ("PLA + PETG
+    plate"); '' when it holds nothing to say. Never the number of Bambu Studio's temporary file (plate_number)."""
+    index, name = res.get('plate_index'), res.get('plate_name')
+    if index: return f'plate {index}' + (f' ({name})' if name else '')
+    if name: return f'plate "{name}"'
+    held = ' + '.join(dict.fromkeys(f['type'] for f in (res.get('plate') or {}).get('filaments') or [] if f.get('type')))
+    return f'{held} plate' if held else ''
+
+def name_plate(res, path):
+    """Puts on an answer what tells its plate: Bambu Studio's process, the temporary file, when it was sliced, and the
+    plate's place and name in its project. plate_no is the counter of the temporary file: a key (plate_key,
+    ignore_key), never said to the owner."""
+    named = plate_project(path)
+    res.update(pid=studio_pid(path), plate_no=plate_number(path), gcode=path, at=time.time(), plate_index=named.get('plate_index'), plate_name=named.get('plate_name'))
+    return res
+
 def newest_gcode(pid=None):
     """The temporary G-code written last (by the Bambu Studio copy with this process id, when one is given), or None."""
     files = [p for p in temp_gcodes() if pid is None or studio_pid(p) == pid]
@@ -1602,7 +1662,7 @@ def load_profile(entry, part='layers'):
         return kept if isinstance(kept, list) else {int(k): v for k, v in kept.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError): return None
 
-def remember_slice(title, plate_no, plate, profile=None):
+def remember_slice(title, plate_no, plate, profile=None, named=None):
     """Notes a slice that was read: which Bambu Studio version wrote it (the self-test reports that), what it needs
     of which filament (guard_ledger counts a print down from it when the printer starts a job of that name, and tells
     by the filament which spools a print has gone on from when its own tray is empty) and, when given, its per-layer
@@ -1613,8 +1673,11 @@ def remember_slice(title, plate_no, plate, profile=None):
     guard_ledger counts it by the one that needs most (versions). And no slice is let go, for either limit, that a job
     a printer was last seen with may be printed from (the state's 'on', guard_ledger.note_job): the nine-up that
     prints for a day is still there after thirty other plates. A slice that a "Send print job" offered before it was
-    remembered is marked as offered then (guard_ledger.note_send)."""
+    remembered is marked as offered then (guard_ledger.note_send). named: the plate's place and name in its project
+    (plate_project), kept with the slice for what is said of it; the slice's 'plate' stays the temporary file's number,
+    the key of the slice."""
     import guard_ledger
+    words = plate_words(dict(named or {}, plate=plate))
     version, folder = studio_version(), os.path.join(STATE_DIR, 'profiles')
     name = profile_name(title, plate_no, plate) if profile else None
     with state_lock():
@@ -1624,12 +1687,13 @@ def remember_slice(title, plate_no, plate, profile=None):
                         for part, by_slot in profile.items()}
                 write_json(os.path.join(folder, name), kept, separators=(',', ':'))
             except OSError as e:                                     # another program holding the old file: the slice counts, without a profile
-                log(f'{title}, plate {plate_no}: its per-layer profile could not be kept ({e.__class__.__name__}): a print of it is not counted while it runs'); name = None
+                log(f'{title}, {words or "a plate"}: its per-layer profile could not be kept ({e.__class__.__name__}): a print of it is not counted while it runs'); name = None
         def change(st):
             st['verified'] = {'version': version, 'at': time.time()}
             mine = {'title': title, 'plate': plate_no, 'layers': plate.get('layers'), 'at': time.time(),
                     'filaments': [{k: f[k] for k in ('slot', 'grams', 'type', 'colour', 'fid', 'nozzle') if k in f} for f in plate['filaments']]}
             if name: mine['profile'] = name
+            mine.update({k: v for k, v in (named or {}).items() if v})
             sent = guard_ledger.offered(mine, st.get('sent'))
             if sent: mine['sent'] = sent
             same = lambda s: (s['title'], s.get('plate')) == (title, plate_no)
@@ -1812,7 +1876,7 @@ class Guard:
         res = self.on_icon()
         if self.paused or self.blind: return 'Checks are paused' if self.paused else self.blind
         if not res: return 'No slice checked yet'
-        return f"{headline(res)} · {res['title']}" + (f", plate {res['plate_no']}" if res.get('plate_no') else '')
+        return f"{headline(res)} · {res['title']}" + (f", {plate_words(res)}" if plate_words(res) else '')
 
     def show_icon(self):
         """The icon's colour and tooltip: those of the answer it stands for (on_icon); grey, and saying so, while checks
@@ -1910,7 +1974,7 @@ class Guard:
                 else: kept.get(key[0], {}).pop(key[1], None)
                 st['ignored'] = {p: plates for p, plates in kept.items() if plates}
             update_state(change)
-            log(f"{res['title']}" + (f", plate {res['plate_no']}" if res.get('plate_no') else '') + ': this finding is '
+            log(f"{res['title']}" + (f", {plate_words(res)}" if plate_words(res) else '') + ': this finding is '
                 + (f'ignored for {IGNORE_DAYS} days, unless it changes or grows by more than {IGNORE_GROWTH:g} g' if on else 'no longer ignored'))
             if on: self.card.close()
             else: self.deliver(res, full=True, beside=self.card.beside)
@@ -2031,14 +2095,13 @@ class Guard:
         while it still cannot be."""
         plate = res['plate'] or (plate_at(res['gcode']) if res.get('gcode') else None)
         new = evaluate(plate, self.cfg, res['title'], res['times']) if plate else dict(res)
-        new.update(pid=res.get('pid'), plate_no=res.get('plate_no'), gcode=res.get('gcode'), at=time.time()); return new
+        new.update(pid=res.get('pid'), plate_no=res.get('plate_no'), plate_index=res.get('plate_index'), plate_name=res.get('plate_name'), gcode=res.get('gcode'), at=time.time()); return new
 
     @staticmethod
     def not_read(path, why):
         """The answer for a sliced plate whose G-code could not be read: one that could not be checked, which is not a
         fine one (rank), with nothing of the plate in it but where it is."""
-        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why,
-                'pid': studio_pid(path), 'plate_no': plate_number(path), 'gcode': path, 'at': time.time()}
+        return name_plate({'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why}, path)
 
     def recheck(self, res, beside=None):
         import guard_ui
@@ -2072,11 +2135,11 @@ class Guard:
                     with open(path, 'rb') as f: plate = parse_plate(read_head(f))
                 except (OSError, ValueError) as e:                       # one plate that cannot be read does not cost the others their check
                     log(f'cannot read the slice {path}: {e.__class__.__name__}: {e}'); unread.append(f'it cannot be read ({e})')
-                    if beside: out.append(self.not_read(path, f'the G-code of plate {plate_number(path)} cannot be read ({e})'))   # at the dialog it is a plate that was not checked,
+                    if beside: out.append(self.not_read(path, f"the G-code of {plate_words(plate_project(path)) or 'a plate'} cannot be read ({e})"))   # at the dialog it is a plate that was not checked,
                     continue                                                                                                      # and shows as one: silence there means every plate is fine
                 if plate is None:
                     unread.append('Bambu Studio is still writing it')
-                    if beside: out.append(self.not_read(path, f'Bambu Studio is still writing the G-code of plate {plate_number(path)}'))
+                    if beside: out.append(self.not_read(path, f"Bambu Studio is still writing the G-code of {plate_words(plate_project(path)) or 'a plate'}"))
                     continue
                 if not plate['filaments']: continue
                 title, model = project_title(path), plate['printer_model']
@@ -2088,7 +2151,7 @@ class Guard:
                 if res['error'] and not res.get('quiet') and model not in failed:
                     res = evaluate(plate, self.cfg, title, seen=seen)
                     if res['error'] and not seen: failed[model] = res
-                res['pid'], res['plate_no'], res['gcode'], res['at'] = studio_pid(path), plate_number(path), path, time.time()
+                name_plate(res, path)
                 if not res['error']: res['ignored'] = self.ignored(res)
                 out.append(res)
             if beside and offer and not unread and not older:                    # every plate that can go was read: kept, to tell apart the slices a job fits alike
@@ -2233,13 +2296,14 @@ class Guard:
         from the same file. The check comes first: the card does not wait for the profile, and a re-slice of the plate
         that is printing would otherwise replace the slice, and the profile, that the running print is counted from."""
         title, plate_no, profile, waiting = project_title(path), plate_number(path), None, False
+        named = plate_project(path); words = plate_words(dict(named, plate=plate))
         if self.blind: self.blind = None; self.todo.put(self.show_icon)          # a slice that reads: slices are being checked again
         try:
             if not self.paused and plate['filaments']:
                 printer = printer_for(plate)
                 if printer and self.cfg['ok_seconds']:                          # no line for a check that ends in silence (a printer not on this LAN), nor for a quiet guard
                     waiting = True; self.todo.put(lambda: self.checking('slice', checking_text(printer), studio_pid(path), asked=False))
-                res = evaluate(plate, self.cfg, title); res['pid'], res['plate_no'], res['gcode'], res['at'] = studio_pid(path), plate_no, path, time.time()
+                res = name_plate(evaluate(plate, self.cfg, title), path)
                 self.todo.put(lambda: self.deliver(res))
                 log(report_text(res).replace('\n', ' | '))
         finally:                                                                 # the slice is remembered whatever became of the check: guard_ledger counts from it
@@ -2248,10 +2312,10 @@ class Guard:
                 try:
                     why = []
                     with open(path, 'rb') as f: profile = layer_profile(f, plate, why)
-                    if profile is None: log(f"{title}, plate {plate_no}: no per-layer profile ({'; '.join(why)}): a print of it is not counted while it runs")
+                    if profile is None: log(f"{title}, {words or 'a plate'}: no per-layer profile ({'; '.join(why)}): a print of it is not counted while it runs")
                 except Exception as e:                                           # the profile is extra: whatever happens to the file, the slice is remembered
-                    log(f'{title}, plate {plate_no}: no per-layer profile ({e.__class__.__name__}: {e}): a print of it is not counted while it runs')
-            remember_slice(title, plate_no, plate, profile)
+                    log(f'{title}, {words or "a plate"}: no per-layer profile ({e.__class__.__name__}: {e}): a print of it is not counted while it runs')
+            remember_slice(title, plate_no, plate, profile, named)
 
     def poll_seconds(self):
         """The watcher's pause between two looks: poll_seconds, or the default when that is no positive number ("2" ended
@@ -2690,7 +2754,7 @@ def check(a, cfg):
     # for such a file once sent a script on. The same reading of the printer serves every answer (seen). A plate
     # that could not be read has no part in the sum, so there is none.
     if len(plates) > 1 or a.all: results.append(check_all(a.file, cfg, a.times, seen, found))
-    if not a.file: results[0]['pid'], results[0]['plate_no'] = studio_pid(newest), plate_number(newest)
+    if not a.file: name_plate(results[0], newest)
     print(json.dumps(results, indent=1) if a.json else '\n'.join(report_text(r) for r in results))
     # "Not enough" (2) comes before "could not be checked" (3): by the larger number a file with one plate short and one
     # plate not complete ended in 3, and a script that stops on 2 went on.
