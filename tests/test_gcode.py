@@ -330,6 +330,22 @@ def test_check_says_when_a_plate_of_the_file_is_not_complete(state, tmp_path, mo
     assert code == 3 and [bool(r['error']) for r in json.loads(out)] == [False, True, False, True]
     assert checked(capsys, exported(tmp_path, [gcode(complete=False)])) == (3, 'Filament could not be checked: Brackets.gcode.3mf plate 1\n  the G-code of this plate is not complete in the file')
 
+def test_a_file_with_a_plate_that_is_not_enough_ends_in_2_whatever_else_could_not_be_checked(state, tmp_path, monkeypatch, capsys):
+    """The exit code of a file was the largest of its answers' codes: one plate "not enough" (2) beside one that could
+    not be checked (3) ended in 3, and a script that stops on 2 went on. Not enough comes first, then could not be
+    checked, then tight; `--popup` shows the answer the exit code is of."""
+    cut, shown = gcode(weights='10.00', used='1', complete=False), []
+    running(monkeypatch, blue_reads(1000))
+    assert checked(capsys, exported(tmp_path, [cut, 1200]))[0] == 2 and checked(capsys, exported(tmp_path, [1200, cut]), '--json')[0] == 2
+    assert checked(capsys, exported(tmp_path, [cut, 980]))[0] == 3 and checked(capsys, exported(tmp_path, [cut, 400]))[0] == 3      # tight, or enough, beside it: not checked
+    assert checked(capsys, exported(tmp_path, [980, 10]))[0] == 1 and checked(capsys, exported(tmp_path, [400, 10]))[0] == 0
+    class Popup:
+        def __init__(self, cfg, root, standing): pass
+        def deliver(self, res, full=False): shown.append(res['title'])
+        def loop(self): pass
+    monkeypatch.setitem(sys.modules, 'guard_ui', type(sys)('guard_ui')); sys.modules['guard_ui'].make_root = lambda: None; monkeypatch.setattr(fg, 'Guard', Popup)
+    assert fg.main(['check', exported(tmp_path, [cut, 1200, 1300]), '--popup']) == 2 and shown == ['Brackets.gcode.3mf plate 2']
+
 def test_an_answer_that_could_not_be_checked_never_carries_enough_as_its_worst_result(state, tmp_path, monkeypatch, capsys):
     """An answer with an error carried "worst": "OK" in `check --json`: a plate whose G-code is not complete, all plates
     together beside it, a printer that does not answer, a report that cannot be worked out, a slice that cannot be

@@ -2232,8 +2232,8 @@ def number_of_prints(text):
 
 def check(a, cfg):
     """The `check` command: the answer for each plate of a file (and for all its plates together), or for the newest
-    slice, as text or as JSON. Returns the exit code: the worst of the answers, 3 with one line of why (with --json,
-    {"error": ...}) when there is nothing to check."""
+    slice, as text or as JSON. Returns the exit code: 2 when an answer is not enough or not loaded, else 3 when one could
+    not be checked, else 1, else 0; 3 with one line of why (with --json, {"error": ...}) when there is nothing to check."""
     def not_checked(why): print(json.dumps({'error': why}) if a.json else why); return 3
     def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why}
     cut = []                                                 # the plates of the file whose G-code is not complete
@@ -2260,11 +2260,14 @@ def check(a, cfg):
                        else evaluate(plates_together([plate for _, plate in plates]), cfg, together, a.times, seen))
     if not a.file: results[0]['pid'], results[0]['plate_no'] = studio_pid(newest), plate_number(newest)
     print(json.dumps(results, indent=1) if a.json else '\n'.join(report_text(r) for r in results))
+    # "Not enough" (2) comes before "could not be checked" (3): by the larger number a file with one plate short and one
+    # plate not complete ended in 3, and a script that stops on 2 went on.
+    worst = max(results, key=lambda r: {2: 3, 3: 2}.get(exit_code(r), exit_code(r)))
     if a.popup:
         import guard_ui
         guard = Guard(cfg, guard_ui.make_root(), standing=False)
-        guard.deliver(max(results, key=exit_code), full=True); guard.loop()
-    return max(exit_code(r) for r in results)
+        guard.deliver(worst, full=True); guard.loop()
+    return exit_code(worst)
 
 def plain_output():
     """Makes printing unable to fail on what is printed. Without a console (pythonw) there is nowhere to print: the
