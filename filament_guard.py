@@ -2594,9 +2594,8 @@ def main(argv=None):
         except Exception as e:
             why = ' '.join(f'the check failed ({e.__class__.__name__}: {e})'.split())
             print(json.dumps({'error': why}) if a.json else why); return 3
-    if a.cmd == 'compare-nozzles':                           # as for check: one line and exit code 3 whatever goes wrong
+    if a.cmd == 'compare-nozzles':                           # as for check: one line and exit code 3 whatever goes wrong (plain_output: and printed whatever it holds)
         import guard_nozzle
-        if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(errors='replace')
         try: return guard_nozzle.command(a, cfg)
         except Exception as e:
             why = ' '.join(f'the comparison failed ({e.__class__.__name__}: {e})'.split())
