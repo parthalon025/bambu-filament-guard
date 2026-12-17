@@ -1313,6 +1313,16 @@ def old_guard(monkeypatch, state, stops_after):
     monkeypatch.setattr(fg, 'shortcut_folder', lambda: ''); monkeypatch.setattr(fg, 'make_shortcut', lambda: None); monkeypatch.setattr(fg, 'bs_conf', no_studio)
     return clock, started
 
+@pytest.mark.windows
+def test_setup_does_not_say_that_no_guard_started_when_the_one_that_ran_before_still_runs(state, monkeypatch):
+    """The old guard's watcher hangs and it does not go within the minute: a guard runs, the old one. The card's headline
+    was "Bambu Filament Guard did not start", in red, over the line that says which one runs."""
+    (state / 'guard.pid').write_text('4242\nC:\\old\\app\n'); old_guard(monkeypatch, state, None)
+    headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('The guard that ran before is still the one that runs', 'warn')
+    assert lines[0] == (False, "The guard that was already running (from C:\\old\\app) has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again.")
+    assert not any(mark is True for mark, text in lines)                                      # nothing is ticked of a copy that does not run
+
 def test_stopping_the_guard_tells_stopped_from_still_running_and_not_running(state, monkeypatch, capsys):
     """A guard in the middle of a check reads the stop flag when that check ends. After 10 s, "stop" and "uninstall" took
     one that was still running for one that was not, and said "was not running"."""
@@ -1695,7 +1705,16 @@ def test_install_starts_the_guard_whatever_becomes_of_its_list_of_printers(state
     was started."""
     done = install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: ['not', 'a', 'configuration'])
     assert fg.install() == (True, []) and done[-1] == 'start'
-    assert 'the printers could not be listed (AttributeError)' in capsys.readouterr().out
+    assert "the printers could not be listed (AttributeError: 'list' object has no attribute 'get')" in capsys.readouterr().out
+
+def test_install_does_not_take_a_state_file_held_elsewhere_for_a_missing_bambu_studio(state, monkeypatch, capsys):
+    """A printer is known, and the state file, where its address is kept, is held by another program while install
+    lists the printers: it printed "Bambu Studio's configuration was not found: the guard waits for it", since both
+    are errors of the same family."""
+    done = install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001')
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: (_ for _ in ()).throw(fg.StateBusy('the state folder was held elsewhere for more than 10 s')))
+    assert fg.install() == (True, []) and done[-1] == 'start'; out = capsys.readouterr().out
+    assert 'the printers could not be listed (StateBusy: the state folder was held elsewhere for more than 10 s)' in out and 'was not found' not in out
 
 def icon_menu(monkeypatch, guard):
     """The icon's menu as guard_ui builds it for a guard, on a stand-in for pystray: each item keeps its text, its

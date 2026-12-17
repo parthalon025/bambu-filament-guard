@@ -141,6 +141,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - The README's steps for an update offered the old `Uninstall.cmd` as a way to stop the old copy, the one path on which the settings of 1.4.0 stay behind, while the release notes forbade it. The README, `README.txt` in the zip and the release notes now give one procedure in the same words, and say what to do if the old `Uninstall.cmd` was run first.
 - Every command in the README, the documentation and the issue forms was written `python filament_guard.py …`, which the unzipped folder of the packaged guard has not. The README, `README.txt` and both issue forms now say what to write there: `.\python.exe app\filament_guard.py …`, in a terminal opened in the guard's folder.
 - With a `BambuStudio.conf` that is JSON of another shape, a slice went unchecked with only a line in the log: the look that names the printer on the "Checking…" line raised an error it did not list. It now ends as "Filament could not be checked", with the reason.
+- When the guard that already ran did not stop within the minute, the install card was headed "Bambu Filament Guard did not start", though one runs, and `install` took a state file held by another program for a missing Bambu Studio. The card now says that the guard that ran before is still the one that runs, and `install` names the error that kept it from listing the printers.
 
 ## [1.4.0] - 2026-11-20
 

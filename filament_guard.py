@@ -2183,15 +2183,15 @@ def install(start_line=True):
     except (OSError, subprocess.SubprocessError) as e:
         shortcut = 'the Startup shortcut could not be made (' + (f'PowerShell ended with code {e.returncode}' if isinstance(e, subprocess.CalledProcessError) else f'{e.__class__.__name__}: {e}') + ')'
         log(shortcut + (': ' + ' '.join(str(e.stderr).split())[:300] if getattr(e, 'stderr', None) else '')); print(shortcut)
-    try:
-        conf, cfg = bs_conf(), load_config()
-        for p in known_printers(conf):
-            ip = printer_ip(p['serial'], cfg, refresh=True)
-            print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
-        lacking = no_printer_yet()
-        if lacking: print('  ' + lacking)
-    except (OSError, ValueError): print("  Bambu Studio's configuration was not found: the guard waits for it")
-    except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
+    lacking = no_printer_yet()
+    if lacking: print('  ' + lacking)
+    else:                                    # a printer is known, or that cannot be told: what goes wrong from here is not a missing Bambu Studio (a state file held elsewhere once read so)
+        try:
+            cfg = load_config()
+            for p in known_printers(bs_conf()):
+                ip = printer_ip(p['serial'], cfg, refresh=True)
+                print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
+        except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}: {e}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
     was, ours, logfile = guard_folder(), False, os.path.join(STATE_DIR, 'guard.log')
     if stop(60) == 'still running':
         with contextlib.suppress(OSError): os.remove(os.path.join(STATE_DIR, 'stop'))    # it is not replaced, so it is not left to stop later either
@@ -2254,14 +2254,16 @@ def setup():
         card.follow()
         if not done.empty():
             (running, said), lacking = done.get(); failed = any(mark is False for mark, _ in said)
+            other = not running and is_running()                                 # a guard runs, and it is not the one this install started: the one that ran before did not go
             let_go(mutex); card.on_close = root.quit                             # the next double click installs again; closing this card ends setup
             # With no printer known the tick at "It checks every plate" was untrue: no slice then showed anything at all.
-            card.note('Bambu Filament Guard did not start' if not running else 'Bambu Filament Guard runs, but is not fully installed' if failed
+            card.note('The guard that ran before is still the one that runs' if other else 'Bambu Filament Guard did not start' if not running
+                      else 'Bambu Filament Guard runs, but is not fully installed' if failed
                       else 'Bambu Filament Guard is installed, but knows no printer yet' if lacking else 'Bambu Filament Guard is installed', [
                 *([(False, lacking) if lacking else (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
                    (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')] if running else []), *said,
                 (None, f'It runs from this folder, so the folder has to stay: {os.path.dirname(HERE) if os.path.basename(HERE) == "app" else HERE}'),
-                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'danger' if not running else 'warn' if failed or lacking else 'ok')
+                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'warn' if other or running and (failed or lacking) else 'danger' if not running else 'ok')
         root.after(400, tick)
     tick(); root.mainloop()
     return 0
