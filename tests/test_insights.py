@@ -45,15 +45,43 @@ def jobs(*grams, days=1):
 
 def test_restock_says_when_a_spool_runs_out_and_when_it_cannot():
     trays = [tray('A1', 300, name='Basic'), tray('A2', 80, colour='#FFFFFF'), tray('A3', 500, colour='#000000'), tray('A4', None)]
-    history = {'A1': jobs(60, 60, 60), 'A2': jobs(10, 10, 10, days=0.1), 'A3': jobs(200)}
+    history = {'A1': jobs(60, 60, 60), 'A2': jobs(10, 10, 10, days=10), 'A3': jobs(200)}
     history['A3']['jobs'].append({'at': NOW - 40 * 86400, 'sliced': {'from': 1, 'printed': 90.0, 'purge': 0.0}})    # older than 30 days: not counted
     rows = {r['label']: r for r in gi.restock(history, trays, NOW)}
     assert 'A4' not in rows                                                               # no amount, nothing to forecast
-    assert rows['A1']['per_week'] == pytest.approx(42.0) and rows['A1']['days_left'] == pytest.approx(50.0) and rows['A1']['note'] == 'about 50 days left at 42 g a week'
-    assert rows['A2']['days_left'] == pytest.approx(80.0) and rows['A2']['grams'] == 80
+    assert rows['A1']['per_week'] == pytest.approx(420.0) and rows['A1']['days_left'] == pytest.approx(5.0)   # 180 g over the 3 days seen, not over 30
+    assert rows['A1']['note'] == 'about 5 days left at 420 g a week, from its jobs over 3 days'
+    assert rows['A2']['days_left'] == pytest.approx(80.0) and rows['A2']['grams'] == 80     # 30 g over the 30 days (the oldest job is 30 days back)
     assert (rows['A3']['per_week'], rows['A3']['days_left']) == (None, None) and rows['A3']['note'] == 'not enough history (1 print in 30 days)'
     assert [r['label'] for r in gi.restock(history, trays, NOW)] == ['A1', 'A2', 'A3']        # the soonest empty first, unknown last
     assert gi.restock(None, trays[:1], NOW)[0]['note'] == 'not enough history (0 prints in 30 days)'
+
+def test_the_days_observed_are_the_denominator_between_1_and_30():
+    fresh = {'jobs': [{'at': NOW - 3600, 'sliced': {'from': 1, 'printed': 20.0, 'purge': 0.0}}, {'at': NOW - 7200, 'sliced': {'from': 1, 'printed': 20.0, 'purge': 0.0}}]}
+    assert gi.drawn(fresh, NOW)['days'] == 1.0                                            # never less than a day
+    old = jobs(10, 10, days=14.9)
+    assert gi.drawn(old, NOW)['days'] == pytest.approx(29.8) and gi.drawn(jobs(10, 10, days=40), NOW)['source'] is None   # older than the window: none
+
+def seen(*readings, spool=None, days=1.0):
+    """A tray's 'seen' readings, one a day ending now, the first `days` days ago, as the learned history keeps them."""
+    return {'seen': [{'at': NOW - 86400 * (days - n * days / (len(readings) - 1)), 'reading': r, 'spool': spool, 'job': 'Modu_Pot'} for n, r in enumerate(readings)]}
+
+def test_restock_falls_back_to_the_readings_when_there_are_no_jobs():
+    """The owner's learned.json held only 'seen' readings: C3 read 559 g after Modu_Pot, and every spool said "no history"."""
+    tag = {'id': 'A1B2', 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000}
+    row = gi.restock({'C3': seen(700, 640, 559, spool=tag, days=3)}, [tray('C3', 500)], NOW)[0]
+    assert row['per_week'] == pytest.approx(141 / 3 * 7) and row['days_left'] == pytest.approx(500 / (141 / 3))     # 141 g fell over the 3 days seen
+    assert row['note'] == 'about 11 days left at 329 g a week, from its readings over 3 days'
+    assert gi.restock({'C3': seen(700, 640, spool=tag, days=3)}, [tray('C3', 500)], NOW)[0]['note'] == 'not enough history (1 print in 30 days)'   # one fall
+
+def test_a_reading_that_rises_or_changes_spool_is_not_use():
+    one, two = {'id': 'ONE'}, {'id': 'TWO'}
+    h = {'seen': [{'at': NOW - 86400 * (6 - n), 'reading': r, 'spool': s} for n, (r, s) in enumerate(
+        [(900, one), (800, one), (700, one), (950, two), (900, two), (800, two)])]}      # the 700 -> 950 step is a new spool
+    d = gi.drawn(h, NOW)
+    assert (d['grams'], d['prints'], d['source']) == (350.0, 4, 'readings')               # 100 + 100 + 50 + 100, not 250 more
+    refilled = {'seen': [{'at': NOW - 86400 * (4 - n), 'reading': r, 'spool': one} for n, r in enumerate([300, 250, 900, 850])]}
+    assert gi.drawn(refilled, NOW)['grams'] == 100.0                                      # the rise to 900 is a refill: 50 + 50
 
 def test_swaps_through_each_inlet_of_the_track_switch():
     plate = {'printer_model': 'Bambu Lab H2D', 'time': '', 'layers': 9, 'filaments': [

@@ -15,9 +15,11 @@ res['insights'] = {'purge': ..., 'restock': [...], 'facts': [...], 'swaps': ...}
            here, and a plate checked in the same moment it was sliced).
   restock  [{'label', 'name', 'type', 'colour', 'grams', 'per_week': g or None, 'days_left': days or None, 'note'}]
            one per loaded spool the printer measures (or has an amount entered for), the soonest empty first. per_week
-           is what the guard saw the tray's prints draw in the last 30 days, a week's worth (grams x 7 / 30);
-           days_left is grams / (grams per day over those 30 days). Both None, and the note says so, below 2 prints in
-           the 30 days. Learning records the prints (guard_learn); with it off there is no history.
+           is what the tray drew in the last 30 days, per week; days_left is grams / grams per day. The days are those
+           observed (from the first record in the window to now, 1 to 30), not a flat 30. Drawn is read from the tray's
+           job records when there are 2 in the window, else from its readings (the sum of the falls between
+           consecutive readings of one spool; a rise is a new or refilled spool, not use; 2 falls needed); the note
+           says which. Both None, and the note says so, without either. Learning records both (guard_learn).
   facts    [{'title', 'detail', 'level': 'info' | 'warn'}]
            what the printer reports about itself: a nozzle's wear (as reported: its unit is not documented, so no
            level is put on it), a firmware update waiting (upgrade_state.new_version_state 1 = a new version, as
@@ -71,29 +73,45 @@ def purge(profile, plate):
             'pairs': [{'from': a, 'to': b, 'grams': g} for (a, b), g in sorted(pairs.items(), key=lambda kv: -kv[1])]}
 
 
-def drawn(h, now):
-    """(grams, prints) the history of one tray records within the window."""
-    grams, prints = 0.0, 0
+def readings(h, now):
+    """[(at, reading, spool)] of a tray in the window, oldest first: the lowest reading a spool was seen feeding at
+    ('seen') and the readings before and after each recorded job."""
+    out = [(x['at'], x['reading'], x.get('spool')) for x in h.get('seen', []) if x.get('reading') is not None]
     for j in h.get('jobs', []):
-        s = j.get('sliced') or {}
-        if now - j.get('at', 0) > WINDOW_DAYS * 86400 or not s: continue
-        grams += s.get('printed', 0.0) + s.get('purge', 0.0) + (j.get('layer0') or 0.0 if s.get('from') in (None, 1) else 0.0); prints += 1
-    return grams, prints
+        out += [(j.get('at', 0) + (i / 1000), j[k], j.get('spool')) for i, k in enumerate(('before', 'end')) if j.get(k) is not None]
+    return sorted(r for r in out if 0 <= now - r[0] <= WINDOW_DAYS * 86400)
+
+def drawn(h, now):
+    """What a tray's records say it drew in the window: {'grams', 'prints', 'days', 'source'}, 'days' the days observed
+    (from the first record in the window to now, 1 to 30). From the jobs (their sliced grams) when there are
+    FEWEST_PRINTS of them; else from the readings: the sum of the falls between consecutive readings of one spool (a
+    reading that rises is another or a refilled spool, not use), 'prints' being the falls. source: 'jobs', 'readings'
+    or None."""
+    def span(first): return min(float(WINDOW_DAYS), max(1.0, (now - first) / 86400))
+    jobs = [j for j in h.get('jobs', []) if j.get('sliced') and 0 <= now - j.get('at', 0) <= WINDOW_DAYS * 86400]
+    if len(jobs) >= FEWEST_PRINTS:
+        grams = sum((j['sliced'].get('printed') or 0.0) + (j['sliced'].get('purge') or 0.0) + ((j.get('layer0') or 0.0) if j['sliced'].get('from') in (None, 1) else 0.0) for j in jobs)
+        return {'grams': grams, 'prints': len(jobs), 'days': span(min(j['at'] for j in jobs)), 'source': 'jobs'}
+    seen = readings(h, now)
+    falls = [a[1] - b[1] for a, b in zip(seen, seen[1:]) if a[2] == b[2] and a[1] > b[1]]
+    if len(falls) >= FEWEST_PRINTS: return {'grams': sum(falls), 'prints': len(falls), 'days': span(seen[0][0]), 'source': 'readings'}
+    return {'grams': 0.0, 'prints': max(len(jobs), len(falls)), 'days': span(seen[0][0]) if seen else 1.0, 'source': None}
 
 
 def restock(history, trays, now):
-    """history: one printer's learned history, {tray label: {'jobs': [...]}} (guard_learn.load()[serial])."""
+    """history: one printer's learned history, {tray label: {'jobs': [...], 'seen': [...]}} (guard_learn.load()[serial])."""
     rows = []
     for t in trays:
         if t.get('grams') is None: continue
-        grams, prints = drawn((history or {}).get(t['label'], {}), now)
-        per_day = grams / WINDOW_DAYS
-        if prints < FEWEST_PRINTS or per_day <= 0:
+        d = drawn((history or {}).get(t['label'], {}), now)
+        per_day = d['grams'] / d['days']
+        if not d['source'] or per_day <= 0:
             per_week = days_left = None
-            note = 'not enough history' + (f' ({prints} print{"s" if prints != 1 else ""} in {WINDOW_DAYS} days)' if prints < FEWEST_PRINTS else '')
+            note = 'not enough history' + (f' ({d["prints"]} print{"s" if d["prints"] != 1 else ""} in {WINDOW_DAYS} days)' if not d['source'] else ': nothing used')
         else:
             per_week, days_left = per_day * 7, t['grams'] / per_day
-            note = f'about {days_left:.0f} day{"s" if round(days_left) != 1 else ""} left at {per_week:.0f} g a week'
+            note = (f'about {days_left:.0f} day{"s" if round(days_left) != 1 else ""} left at {per_week:.0f} g a week, from its {d["source"]}'
+                    f' over {d["days"]:.0f} day{"s" if round(d["days"]) != 1 else ""}')
         rows.append({'label': t['label'], 'name': t.get('name', ''), 'type': t['type'], 'colour': t['colour'], 'grams': t['grams'],
                      'per_week': per_week, 'days_left': days_left, 'note': note})
     return sorted(rows, key=lambda r: (r['days_left'] is None, r['days_left'] if r['days_left'] is not None else r['grams']))
