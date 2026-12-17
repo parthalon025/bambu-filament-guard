@@ -516,7 +516,7 @@ class Tray:
                 option('Measure the reserve from past prints (experimental)', 'measured_reserve', True, False),
                 Item('Reserve', Menu(*[Item(f'{p} % of the full spool', do(lambda p=p: g.set_option('spool_reserve_pct', p)),
                                             checked=lambda item, p=p: g.cfg['spool_reserve_pct'] == p, radio=True) for p in (2, 3, 5)])),
-                Item('Start automatically', do(g.toggle_autostart), checked=lambda item: os.path.exists(fg.STARTUP_LNK)),
+                Item('Start automatically', do(g.toggle_autostart), checked=lambda item: fg.starts_here()),   # this copy's own shortcut: one that starts another copy is no tick here
                 Item('Forget what was learned…', do(g.forget_learned)))),      # asks first, and here: beside Quit, one slip of the mouse emptied the history
             Item('Pause checks', do(g.toggle_pause), checked=lambda item: g.paused),
             Menu.SEPARATOR,

@@ -146,8 +146,9 @@ def load_config():
     """The settings: DEFAULTS, with what config.json holds in their place; with none in the state folder yet, a
     config.json beside the script is brought over first (bring_settings). Every value is checked (SETTINGS,
     fixed_addresses): one that is not what its setting takes leaves that setting alone at its default. cfg['_wrong'] has
-    a line for each, and for a file that cannot be read (and is not there when nothing is wrong): the guard shows them
-    on a card when it starts, the self-test as failures. They are logged here and never saved."""
+    a line for each, for a name that is no setting, for an address under a serial number that is no printer's in Bambu
+    Studio (in any case of letters), and for a file that cannot be read (and is not there when nothing is wrong): the
+    guard shows them on a card when it starts, the self-test as failures. They are logged here and never saved."""
     cfg, wrong = dict(DEFAULTS), []
     try: bring_settings(CONFIG_BEFORE); held, why = config_held()
     except OSError as e: held, why = {}, f'{e.__class__.__name__}: {e}'
@@ -155,7 +156,13 @@ def load_config():
     for key, (fits, what) in SETTINGS.items():
         if key in held and fits(held[key]): cfg[key] = held[key] if key != 'popup_on' else list(dict.fromkeys(s.upper() for s in held[key]))
         elif key in held: wrong.append(f'{key} in config.json is {shown(held[key])}, not {what}: the default is in use')
-    if 'printers' in held: cfg['printers'] = fixed_addresses(held['printers'], wrong)
+    wrong += [f'"{key}" in config.json is no setting of the guard: it is not used' for key in held if key not in SETTINGS and key != 'printers']   # "margin_pc": 25 left the margin at 10 without a word
+    if 'printers' in held:
+        cfg['printers'] = fixed_addresses(held['printers'], wrong)
+        try: known = {s.upper() for s in bs_conf().get('access_code', {})}
+        except Exception: known = None                       # which printers there are cannot be told now: the self-test says that
+        wrong += [f'printers in config.json: Bambu Studio holds no LAN access code for a printer …{serial[-4:]}: its address is not used'
+                  for serial in cfg['printers'] if known is not None and serial.upper() not in known]
     for line in wrong: log(line)
     if wrong: cfg['_wrong'] = wrong
     return cfg
@@ -191,20 +198,24 @@ def weigh_doubt(grams, reading):
     if apart <= guard_learn.DRY_MOST: return ''
     return f'{grams:.0f} g weighed, {reading:.0f} g read by the printer: {apart:.0f} g apart. Save again if the weight is right.'
 
+class SettingsUnreadable(OSError):
+    """config.json holds what cannot be read as settings (written by hand, with a comma too many): no setting is saved
+    over it. The message says where reading stopped."""
+
 def save_config(cfg, key=None):
     """Sets one setting (key) in config.json to what cfg has for it; without a key, every setting cfg has. The file is
     read again and that key alone changed in it: the guard's own copy is as old as its start, and writing that would
     undo what was edited by hand since. Only what differs from DEFAULTS is in the file (a full copy would pin today's
     defaults for good), so a setting back at its default leaves it. The new file is written beside the old one, flushed
     to the disk and put in place by a replace: a guard ended meanwhile leaves the settings as they were, not an empty
-    file. A file that cannot be read (written by hand, with a comma too many) is copied to config.json.unreadable
-    first: what was written in it can then be put right, where the saved setting alone would have taken its place."""
+    file. A file that cannot be read (written by hand, with a comma too many) is not written over: SettingsUnreadable.
+    Replaced by the one setting saved, with a copy kept beside it, it read well at the next start, and nothing then
+    said that what was written in it by hand (a margin of 25, a printer's address) was no longer in use."""
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     held, why = config_held()
-    if why:
-        with open(CONFIG, 'rb') as f, open(CONFIG + '.unreadable', 'wb') as copy: copy.write(f.read())
-        log('config.json could not be read: copied to config.json.unreadable before a setting was saved')
-    for k in ([key] if key else [k for k in DEFAULTS if k in cfg]):
+    if why: raise SettingsUnreadable(f'config.json cannot be read ({why}), and is not written over: what was written in it by hand would be lost')
+    saved = [key] if key else [k for k in DEFAULTS if k in cfg]
+    for k in saved:
         if cfg[k] == DEFAULTS[k]: held.pop(k, None)
         else: held[k] = cfg[k]
     temp = f'{CONFIG}.{os.getpid()}.new'
@@ -213,6 +224,9 @@ def save_config(cfg, key=None):
         os.replace(temp, CONFIG)
     finally:
         with contextlib.suppress(OSError): os.remove(temp)
+    left = [line for line in cfg.get('_wrong') or [] if not any(line.startswith(f'{k} in config.json is ') for k in saved)]   # what was wrong with a setting saved is no longer in the file
+    if left: cfg['_wrong'] = left
+    else: cfg.pop('_wrong', None)
 
 LOST = [0]                                                # the lines guard.log did not take since the last one it took
 CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')   # line breaks and the other control characters: none of them goes into the log
@@ -715,13 +729,14 @@ def printer_ip(serial, cfg, refresh=False):
     earlier version kept is not used and goes from the state file at this look, listened or not: an address that is no
     local one (it took whatever an announcement named), and whatever is kept under a key that is no serial Bambu
     Studio knows (it kept every USN it heard, for good: a burst of junk made the state file, read whole every 3
-    seconds, hundreds of MB)."""
-    fixed = cfg.get('printers', {}).get(serial, {}).get('ip')
+    seconds, hundreds of MB). While Bambu Studio's configuration cannot be read, no key is taken for such a one."""
+    fixed = next((entry.get('ip') for s, entry in cfg.get('printers', {}).items() if s.upper() == serial.upper()), None)   # written in small letters, it is this printer's all the same
     if fixed: return fixed
     try: known = set(bs_conf().get('access_code', {})) | {serial}
-    except Exception: known = {serial}
-    tidy = lambda kept: {s: a for s, a in (kept.items() if isinstance(kept, dict) else ()) if s in known and local_address(a)}
-    times = lambda kept: {s: t for s, t in (kept.items() if isinstance(kept, dict) else ()) if s in known and type(t) in (int, float)}
+    except Exception: known = None           # which serials are printers cannot be told now (Bambu Studio may be writing its configuration): what is kept for the others stays
+    ours = lambda s: known is None or s in known
+    tidy = lambda kept: {s: a for s, a in (kept.items() if isinstance(kept, dict) else ()) if ours(s) and local_address(a)}
+    times = lambda kept: {s: t for s, t in (kept.items() if isinstance(kept, dict) else ()) if ours(s) and type(t) in (int, float)}
     state = load_state(); ips = tidy(state.get('ips', {}))
     listen = (refresh or serial not in ips) and time.time() - times(state.get('listened')).get(serial, 0) > (0 if serial not in ips else 600)
     if not listen and ips == state.get('ips', {}): return ips.get(serial)
@@ -772,10 +787,15 @@ def has_spools(status):
     return isinstance(status.get('ams'), dict) and isinstance(status['ams'].get('ams'), list)
 
 def can_judge(status):
-    """Can the spools of this status be judged? With the list of its AMS units (has_spools); or with no "ams" at all and
-    an external spool named (vt_tray, vir_slot), which is a printer that has no AMS: judged on its external spool,
-    and no amount entered for an AMS tray ends on it. "ams" there without its list is the report still in pieces."""
-    return has_spools(status) or ('ams' not in status and bool(status.get('vir_slot') or isinstance(status.get('vt_tray'), dict)))
+    """Can the spools of this status be judged? With the list of its AMS units (has_spools). Or as a printer that has no
+    AMS, judged on its external spool, on which no amount entered for an AMS tray ends: an external spool is named
+    (vt_tray, vir_slot), and there is no "ams" at all, or the AMS data itself says that no unit exists (ams_exist_bits
+    "0", as text or as a number). No capture shows whether an A1 mini or a P1 without an AMS sends the empty list:
+    without this, one that does not was "the report still in pieces" at every check, for ever. "ams" without its list
+    and without that word is the report in pieces."""
+    if has_spools(status): return True
+    ams, external = status.get('ams'), bool(status.get('vir_slot') or isinstance(status.get('vt_tray'), dict))
+    return external and ('ams' not in status or (isinstance(ams, dict) and str(ams.get('ams_exist_bits')) == '0'))
 
 def code_refused(why):
     """Is this refusal of a connection about the access code? why: the reason as the link gives it, paho 2's name for it
@@ -784,25 +804,35 @@ def code_refused(why):
     return str(why).strip().lower() in ('4', '5', 'bad user name or password', 'not authorized')
 
 def read_status(ip, serial, code, wait=10.0):
-    """The printer's full status, read once: waited for until it has its spools (has_spools), three seconds at most
-    after its first piece, and returned as it then is. The caller asks can_judge before it judges by it: a printer
-    without an AMS never has that list, and is told from a report in pieces only once the three seconds are over."""
-    state, lock, full, refused = {}, threading.Lock(), threading.Event(), []
+    """The printer's full status, read once. A printer sends its report in pieces (the H2D its nozzles and its external
+    holders in pieces of their own): it is read until it can be judged (can_judge) and no piece has come for half a
+    second, three seconds at most after its first piece, and returned as it then is. Returned a second after the first
+    piece once it had its AMS list, it left out a piece that followed a late list. The caller asks can_judge before it
+    judges by it, and evaluate asks for the nozzles where the plate names one."""
+    state, lock, full, refused, pieces = {}, threading.Lock(), threading.Event(), [], [0]
     def on_report(d):
-        with lock: merge(state, d)
+        with lock: merge(state, d); pieces[0] += 1
         if 'gcode_state' in state: full.set()
     # a name of its own for every link: a printer drops the older of two links with one name, and checks do overlap
     c = printer_link(ip, serial, code, f'bambu-filament-guard-{os.getpid()}-{next(LINK_NUMBER)}', on_report, lambda rc: (refused.append(rc), full.set()))
     try:
         if not full.wait(wait): raise PrinterError(f'{ip} did not report its status')
         if refused: raise PrinterError(f'{ip} refused the access code Bambu Studio holds for it' if code_refused(refused[0]) else f'{ip} refused the connection ({refused[0]})')
-        for tenth in range(30):                           # the H2D sends its report in pieces: a second at least, three at most, for the spools
+        with lock: had, silent = pieces[0], 0
+        for tenth in range(30):
             time.sleep(0.1)
             with lock:
-                if tenth >= 9 and has_spools(state): break
+                silent, had = (silent + 1 if pieces[0] == had else 0), pieces[0]
+                if silent >= 5 and can_judge(state): break
         with lock: return json.loads(json.dumps(state))
     finally:
         c.loop_stop(); c.disconnect()
+
+def nozzles_shown(status):
+    """How many nozzles the status lists (device.extruder.info, where trays_of reads which AMS feeds which); 0 when it
+    lists none: that piece of the report has not come, or this firmware says it elsewhere."""
+    try: return len(status['device']['extruder']['info'])
+    except (KeyError, TypeError): return 0
 
 def grams_left(t):
     """Grams on a spool, or None when the printer does not know. Newer firmware reports grams (remain_g); older reports
@@ -1156,7 +1186,9 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
             res['quiet'] = True              # sliced for a printer that is not on this LAN (or not a Bambu printer): nothing to ask, so no card
             if len(printers) == 1:           # but one line where the only printer known is of another model: the wrong preset, most likely
                 res['line'] = f"Not checked: sliced for {sliced}, your printer is a {printers[0]['model']}"
-                raise PrinterError(res['line'][:1].lower() + res['line'][1:])
+            if not printers:                 # and where none is known at all, as after a first install: silence at every slice looked like a guard at work
+                res['line'] = 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab'
+            if 'line' in res: raise PrinterError(res['line'][:1].lower() + res['line'][1:])
             raise PrinterError(f"Bambu Studio holds no LAN access code for a {plate['printer_model'] or 'printer of this kind'}")
         status = (seen or {}).get(printer['serial'])
         if status is None:
@@ -1168,9 +1200,16 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
                 new_ip = printer_ip(printer['serial'], cfg, refresh=True)       # the printer may have a new address
                 if not new_ip or new_ip == ip: raise
                 status = read_status(new_ip, printer['serial'], code)
-            if seen is not None: seen[printer['serial']] = status
         if cfg.get('learn'): mark_looked(printer['serial'])
-        if not can_judge(status): raise PrinterError(f"the {printer['name']} did not report its spools")
+        # A plate that names a nozzle is for a printer with two, and which of them a spool feeds is read from the list of
+        # nozzles in the status. Without that list (its piece of the report not there yet, or a firmware that says it
+        # elsewhere) every spool counted for either nozzle: "enough" on a spool the filament's nozzle cannot reach.
+        lacks = 'spools' if not can_judge(status) else 'nozzles' if any(f.get('nozzle') for f in plate['filaments']) and nozzles_shown(status) < 2 else None
+        # Only a status that was judged is kept for the next plate: kept in pieces, the second try at "Send print job"
+        # got the same pieces again without the printer being asked.
+        if lacks and seen: seen.pop(printer['serial'], None)
+        elif seen is not None and not lacks: seen[printer['serial']] = status
+        if lacks: raise PrinterError(f"the {printer['name']} did not report its {lacks}")
     except Exception as e:                   # whatever goes wrong before the printer has answered is an answer too: a card with the reason, not a line in the log
         res['error'] = str(e) if isinstance(e, PrinterError) else f'{e.__class__.__name__}: {e}'
         return res
@@ -1319,16 +1358,19 @@ def plate_at(path):
     except (OSError, ValueError): return None
 
 def printer_for(plate):
-    """The printer a plate is checked against, as Bambu Studio's configuration knows it (the printer is not asked), or None."""
+    """The printer a plate is checked against, as Bambu Studio's configuration knows it (the printer is not asked), or
+    None; None as well whatever keeps it from being told. This look only names the printer on the "Checking…" line:
+    an error it let through (a configuration of another shape) ended the slice's check before evaluate, which says
+    the same error on a card, was reached."""
     try: return pick_printer(plate['printer_model'], known_printers(bs_conf())) if plate else None
-    except (OSError, ValueError, KeyError): return None
+    except Exception: return None
 
 def checking_text(printer):
     return f"Checking the spools on the {printer['name']}…" if printer else 'Checking the spools…'
 
 def studio_version():
     try: return str(bs_conf().get('app', {}).get('version', ''))
-    except (OSError, ValueError): return ''
+    except Exception: return ''              # whatever its shape: asked while a slice is remembered, on the watcher's thread
 
 def profile_name(title, plate_no, plate):
     """The file that holds a slice's per-layer profile, named from the slice: its title, plate, layers and grams."""
@@ -1866,6 +1908,9 @@ class Guard:
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
         try: self.keep(key, value)
+        except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
+            log(f'setting {key} = {value}: not kept, {e}: in force until the guard stops')
+            self.say('This setting was not kept', [(False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
         except OSError as e:
             log(f'setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): in force until the guard stops')
             self.say('This setting was not kept', [(False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
@@ -2048,6 +2093,18 @@ def autostart():
     points = shortcut_folder()
     return True if here(points) else points
 
+_STARTS = [None, False]                                   # the Startup shortcut's file as it was when last read, and whether it starts this copy
+
+def starts_here():
+    """Does the Startup shortcut start this copy? For the tick at "Start automatically" in the icon's menu, which stood
+    for any shortcut, another copy's too. The menu asks at every change of the icon, on the guard's own thread, so
+    the shortcut is read again only when its file has changed."""
+    try: st = os.stat(STARTUP_LNK)
+    except OSError: return False
+    mark = (STARTUP_LNK, st.st_mtime_ns, st.st_size)
+    if _STARTS[0] != mark: _STARTS[:] = [mark, autostart() is True]
+    return _STARTS[1]
+
 def is_running():
     import ctypes
     h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, MUTEX)                # SYNCHRONIZE
@@ -2182,6 +2239,14 @@ def make_shortcut():
     cmd = own_command('watch')
     shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))
 
+def no_printer_yet():
+    """What keeps every plate from being checked however well the guard is installed, as a line for setup's card and for
+    `install`: Bambu Studio holds no access code for a printer, or its configuration is not there. None when a printer
+    is known, and when that cannot be told (a configuration of another shape: every check then says so on a card)."""
+    try: return None if known_printers(bs_conf()) else 'Bambu Studio holds no LAN access code for a printer yet: open the printer once on its Device tab in Bambu Studio. No plate is checked until then.'
+    except (OSError, ValueError): return "Bambu Studio's configuration was not found: is Bambu Studio installed for this Windows user? No plate is checked until it holds a LAN access code for a printer."
+    except Exception: return None
+
 def install(start_line=True):
     """Makes the guard start automatically, from where it is, and starts it. start_line: the guard says so on a card of
     its own, once Bambu Studio is open; setup, which says it on its card, turns that off. Returns (does the guard it
@@ -2201,13 +2266,15 @@ def install(start_line=True):
     except (OSError, subprocess.SubprocessError) as e:
         shortcut = 'the Startup shortcut could not be made (' + (f'PowerShell ended with code {e.returncode}' if isinstance(e, subprocess.CalledProcessError) else f'{e.__class__.__name__}: {e}') + ')'
         log(shortcut + (': ' + ' '.join(str(e.stderr).split())[:300] if getattr(e, 'stderr', None) else '')); print(shortcut)
-    try:
-        conf, cfg = bs_conf(), load_config()
-        for p in known_printers(conf):
-            ip = printer_ip(p['serial'], cfg, refresh=True)
-            print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
-    except (OSError, ValueError): print("  Bambu Studio's configuration was not found: the guard waits for it")
-    except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
+    lacking = no_printer_yet()
+    if lacking: print('  ' + lacking)
+    else:                                    # a printer is known, or that cannot be told: what goes wrong from here is not a missing Bambu Studio (a state file held elsewhere once read so)
+        try:
+            cfg = load_config()
+            for p in known_printers(bs_conf()):
+                ip = printer_ip(p['serial'], cfg, refresh=True)
+                print(f"  {p['name']}: " + (ip or 'not announcing itself on this network now (it is looked for again when a plate is sliced)'))
+        except Exception as e: print(f'  the printers could not be listed ({e.__class__.__name__}: {e}): the guard looks for them when a plate is sliced')   # the list is for the eye: the guard is started all the same
     was, ours, logfile = guard_folder(), False, os.path.join(STATE_DIR, 'guard.log')
     if stop(60) == 'still running':
         with contextlib.suppress(OSError): os.remove(os.path.join(STATE_DIR, 'stop'))    # it is not replaced, so it is not left to stop later either
@@ -2265,17 +2332,21 @@ def setup():
         installed(start_line=True); let_go(mutex)
         return 0
     done = queue.Queue()
-    threading.Thread(target=lambda: done.put(installed()), daemon=True).start()
+    threading.Thread(target=lambda: done.put((installed(), no_printer_yet())), daemon=True).start()
     def tick():
         card.follow()
         if not done.empty():
-            running, said = done.get(); failed = any(mark is False for mark, _ in said)
+            (running, said), lacking = done.get(); failed = any(mark is False for mark, _ in said)
+            other = not running and is_running()                                 # a guard runs, and it is not the one this install started: the one that ran before did not go
             let_go(mutex); card.on_close = root.quit                             # the next double click installs again; closing this card ends setup
-            card.note('Bambu Filament Guard did not start' if not running else 'Bambu Filament Guard runs, but is not fully installed' if failed else 'Bambu Filament Guard is installed', [
-                *([(True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
+            # With no printer known the tick at "It checks every plate" was untrue: no slice then showed anything at all.
+            card.note('The guard that ran before is still the one that runs' if other else 'Bambu Filament Guard did not start' if not running
+                      else 'Bambu Filament Guard runs, but is not fully installed' if failed
+                      else 'Bambu Filament Guard is installed, but knows no printer yet' if lacking else 'Bambu Filament Guard is installed', [
+                *([(False, lacking) if lacking else (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window."),
                    (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')] if running else []), *said,
                 (None, f'It runs from this folder, so the folder has to stay: {os.path.dirname(HERE) if os.path.basename(HERE) == "app" else HERE}'),
-                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'danger' if not running else 'warn' if failed else 'ok')
+                (None, 'To remove it: Uninstall.cmd in that folder, then delete the folder.')], 'warn' if other or running and (failed or lacking) else 'danger' if not running else 'ok')
         root.after(400, tick)
     tick(); root.mainloop()
     return 0

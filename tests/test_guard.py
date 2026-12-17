@@ -1119,6 +1119,24 @@ def test_a_failure_before_the_printer_answers_is_an_answer_with_its_reason(state
     assert res['error'] == "AttributeError: 'dict' object has no attribute 'missing'" and not res.get('quiet')
     assert fg.headline(res) == 'Filament could not be checked' and fg.exit_code(res) == 3
 
+def test_a_configuration_of_bambu_studio_of_another_shape_is_no_printer_to_name_and_an_answer_with_its_reason(state, monkeypatch):
+    """The guard names the printer on its "Checking…" line before it checks. That look listed three errors; a
+    BambuStudio.conf that is JSON of another shape raised a fourth there, before the check that would have said so:
+    the slice went unchecked, with a line in the log."""
+    for conf, reason in ((['not', 'a', 'configuration'], "AttributeError: 'list' object has no attribute 'get'"), ({'access_code': 5}, "TypeError: 'int' object is not iterable")):
+        monkeypatch.setattr(fg, 'bs_conf', lambda: conf)
+        assert fg.printer_for(BLUE) is None and fg.checking_text(fg.printer_for(BLUE)) == 'Checking the spools…'
+        res = fg.evaluate(BLUE, CFG, 'Benchy')
+        assert res['error'] == reason and not res.get('quiet') and fg.headline(res) == 'Filament could not be checked'
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': ['of', 'another', 'shape']})
+    assert fg.studio_version() == ''                                                          # asked when the slice is remembered, after its check: the same there
+
+@pytest.mark.windows
+def test_a_slice_is_answered_on_a_card_when_bambu_studios_configuration_is_of_another_shape(state, tmp_path, monkeypatch):
+    f = slice_file(tmp_path, gcode()); plate = fg.parse_plate(f.read_text()); monkeypatch.setattr(fg, 'bs_conf', lambda: ['not', 'a', 'configuration'])
+    guard = guard_with(); guard.take_slice(str(f), plate); run_queued(guard)
+    assert guard.card.shown == [('show', 0)] and guard.last['error'] == "AttributeError: 'list' object has no attribute 'get'"
+
 def test_a_printers_address_given_as_plain_text_in_the_settings_is_used(state, monkeypatch):
     """{"printers": {"<serial>": "address"}}, the shape a user writes from the one-line hint: every check ended in an
     AttributeError that only the log saw."""
@@ -1163,12 +1181,48 @@ def test_the_self_test_fails_on_a_setting_that_is_not_in_use(state, monkeypatch)
     assert fg.selftest(fg.load_config())[0] == wrong                                      # also where Bambu Studio's configuration is not found
 
 @pytest.mark.windows
+def test_the_self_test_no_longer_fails_on_a_setting_put_right_from_the_menu(state, monkeypatch):
+    """popup_on written wrongly by hand: the self-test fails on it. A warning ticked in the icon's menu writes a list the
+    guard can use; the self-test of the same run went on failing on the line found at the start."""
+    import guard_ui
+    monkeypatch.setattr(fg, 'bs_conf', no_studio); monkeypatch.setattr(guard_ui, 'studio_windows', lambda *a: {})
+    (state / 'config.json').write_text('{"popup_on": "SHORT", "margin_pct": "25"}'); guard = guard_with(fg.load_config())
+    assert [text.split()[0] for mark, text in fg.selftest(guard.cfg)[:2]] == ['margin_pct', 'popup_on']
+    guard.toggle_warning('UNKNOWN')
+    assert [text.split()[0] for mark, text in fg.selftest(guard.cfg)[:2]] == ['margin_pct', "Bambu"] and fg.load_config()['_wrong'] == guard.cfg['_wrong']
+
+@pytest.mark.windows
 def test_the_guard_says_at_its_start_that_its_settings_cannot_be_read(state, monkeypatch):
     """A comma too many in config.json: the defaults are in use, and the first card says so, where one line in the log did."""
     (state / 'config.json').write_text('{"margin_pct": 25,}')
     result, [(headline, [(mark, line), where], tone)] = started(monkeypatch)
     assert (result, headline, mark, tone) == (0, 'Settings in config.json are not in use', False, 'danger')
     assert line.startswith('config.json cannot be read (') and 'line 1 column 1' in line and line.endswith('): the defaults are in use.')
+
+@pytest.mark.windows
+def test_a_setting_is_not_saved_over_settings_that_cannot_be_read(state, monkeypatch):
+    """The guard runs with a margin of 25 and a printer's address from config.json. The file is edited by hand while it
+    runs, and a comma too many is left. The amount window, keeping another empty spool's weight, then replaced the
+    file by that one key, with no card: at the next start the margin was 10 and the address gone, and nothing said so.
+    The file is left as it is. The amount is stored and the weight not kept, with one line in the log; a setting
+    changed in the menu is in force, and a card says that it was not kept, names the file and where reading stopped."""
+    (state / 'config.json').write_text('{"margin_pct": 25, "printers": {"SERIAL": {"ip": "192.0.2.50"}}}')
+    guard = fg.Guard(fg.load_config(), type('Root', (), {'quit': None})(), standing=False); monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: None)
+    edited = '{"margin_pct": 30, "printers": {"SERIAL": {"ip": "192.0.2.60"}},}'; (state / 'config.json').write_text(edited)
+    with pytest.raises(ValueError) as why: fg.json.loads(edited)
+    w = amount_asked(monkeypatch, EXT, act=guard.act, card=guard.card, res={'printer': {'serial': 'SERIAL'}})
+    w.scale.set('640'); w.spool.set('212'); w.save()
+    assert w.closed() and fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 428.0 and guard.card.empty_spool == 212.0   # the amount is stored
+    assert (state / 'config.json').read_text() == edited and not (state / 'config.json.unreadable').exists()
+    log = (state / 'guard.log').read_text()
+    assert log.count('empty spool') == 1 and "the empty spool's weight, 212 g, could not be kept in config.json (SettingsUnreadable): it is used until the guard stops" in log
+    guard.card = Card(); guard.set_option('ok_seconds', 0)
+    assert guard.cfg['ok_seconds'] == 0 and guard.card.shown == [('note', 'This setting was not kept')] and (state / 'config.json').read_text() == edited
+    assert guard.card.said == [f'config.json cannot be read ({why.value}), and is not written over: what was written in it by hand would be lost.',
+                               f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {fg.CONFIG}']
+    assert 'line 1 column ' in guard.card.said[0] and f'setting ok_seconds = 0: not kept, config.json cannot be read ({why.value})' in (state / 'guard.log').read_text()
+    cfg = fg.load_config()                                                               # the next start: said again, on its first card
+    assert fg.settings_note(cfg)[1][0] == (False, f'config.json cannot be read ({why.value}): the defaults are in use.')
 
 @pytest.mark.windows
 def test_a_setting_changed_from_the_menu_leaves_what_was_edited_by_hand_meanwhile(state):
@@ -1199,6 +1253,48 @@ def test_install_brings_the_settings_over_from_the_folder_of_the_copy_installed_
     assert ours and said == [(True, f'Your settings are kept: config.json was brought over from {old}.')] and f'brought over from {old}' in capsys.readouterr().out
     (old / 'config.json').write_text('{"spool_reserve_pct": 2}'); install_on(monkeypatch, shortcut=str(old))
     assert fg.install() == (True, []) and fg.load_config()['spool_reserve_pct'] == 5         # settings are there now: not again
+
+UPDATING = ["Quit the old guard from its icon's menu, or leave it running: the new Install.cmd stops it.", 'Do not run the old Uninstall.cmd.',
+            'Unzip the new version into a new folder inside your user folder and open its Install.cmd.', 'Delete the old folder.',
+            "If the old Uninstall.cmd was run first and the old copy is 1.4.0 or earlier, copy config.json from the old folder's app\\ into %LOCALAPPDATA%\\BambuFilamentGuard before you open Install.cmd."]
+
+def document(*path):
+    """A file of the repository, as text: README.md, build.py, a form."""
+    return open(fg.os.path.join(fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__))), *path), encoding='utf-8').read()
+
+def test_the_readme_the_zip_and_the_release_notes_give_the_same_steps_for_an_update():
+    """README "Updating" offered the old Uninstall.cmd as a way to stop the old copy; the release notes of the same zip
+    forbade it, since it is the one path on which the settings of 1.4.0 stay behind without a word, and README.txt
+    in the zip said nothing of updating. The three now give one procedure in the same sentences, read here as
+    written (code marks, the numbers of a list and line breaks apart)."""
+    import ast
+    read = document
+    plain = lambda text: ' '.join(fg.re.sub(r'(?m)^\d+\. ', '', text.replace('`', '')).split())
+    zipped = ' '.join(n.value for n in ast.walk(ast.parse(read('build.py'))) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    texts = {'README.md': plain(read('README.md')), 'README.txt': plain(zipped), 'release notes': plain(read('.github', 'scripts', 'release_notes.py').replace('\\\\', '\\'))}
+    assert {name: [step for step in UPDATING if step not in text] for name, text in texts.items()} == {name: [] for name in texts}
+    assert not any('Uninstall.cmd` in its folder stops it too' in text or 'Uninstall.cmd in its folder stops it too' in text for text in texts.values())
+
+def test_the_documents_say_how_a_command_is_run_with_the_packaged_guard():
+    """Every command was written "python filament_guard.py ...", which the unzipped folder has not: its Python is
+    python.exe in the folder and the scripts are in app\\, as build.py writes into Uninstall.cmd. Both issue forms
+    require the self-test's output, and nothing said how a user of the zip gets it."""
+    read = document
+    assert '"%~dp0python.exe" "%~dp0app\\\\filament_guard.py" uninstall' in read('build.py')       # what the zip itself runs
+    assert '`.\\python.exe app\\filament_guard.py` where this page and the documentation write `python filament_guard.py`' in read('README.md')
+    assert '.\\\\python.exe app\\\\filament_guard.py selftest' in read('build.py')                   # README.txt
+    for form in ('bug_report.yml', 'printer_report.yml'):
+        assert '`.\\python.exe app\\filament_guard.py selftest`' in read('.github', 'ISSUE_TEMPLATE', form) and 'guard.log' in read('.github', 'ISSUE_TEMPLATE', form).split('id: selftest')[1].split('- type:')[0]
+
+def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_where_to_unzip_it():
+    """build.py copies README.md into the zip's app\\ with the documents it names. CONTRIBUTING.md was not among them:
+    the README's link to it led nowhere there. And the release notes said "unzip it where it can stay", without the
+    place the README and README.txt give: inside your user folder, where no other account can change what is started
+    at each logon."""
+    links = {link.split('#')[0] for link in fg.re.findall(r'\]\((?!https?:|#)([^)]+)\)', document('README.md'))}
+    copied = fg.re.search(r"for name in \(('README\.md'[^)]*)\)", document('build.py')).group(1)
+    assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
+    assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
 
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after
@@ -1245,6 +1341,27 @@ def test_setup_says_on_its_card_whatever_else_kept_it_from_installing(state, mon
     headline, lines, tone = set_up(monkeypatch)[-1]
     assert (headline, tone) == ('Bambu Filament Guard did not start', 'danger') and (False, f"It could not be installed (ZeroDivisionError: division by zero). The log is {state / 'guard.log'}.") in lines
     assert 'install failed: ZeroDivisionError: division by zero' in (state / 'guard.log').read_text()
+
+@pytest.mark.windows
+def test_setup_says_when_bambu_studio_knows_no_printer_to_ask(state, monkeypatch, capsys):
+    """A first install, with no LAN access code in Bambu Studio yet: the card ticked "It checks every plate you slice",
+    and then no slice showed anything. A warning stands in that tick's place and says how the access code gets there;
+    another when Bambu Studio's configuration is not found at all. `install` prints the same."""
+    checks = (True, "It checks every plate you slice in Bambu Studio and shows the answer in Bambu Studio's window.")
+    icon = (True, 'Its icon, a spool, is in the notification area while Bambu Studio runs: settings, self-test, quit.')
+    no_code = 'Bambu Studio holds no LAN access code for a printer yet: open the printer once on its Device tab in Bambu Studio. No plate is checked until then.'
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}})
+    headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('Bambu Filament Guard is installed, but knows no printer yet', 'warn') and lines[:2] == [(False, no_code), icon] and checks not in lines
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}}); capsys.readouterr()
+    assert fg.install() == (True, []) and no_code in capsys.readouterr().out
+    install_on(monkeypatch); headline, lines, tone = set_up(monkeypatch)[-1]                # Bambu Studio has not run for this Windows user
+    assert (headline, tone) == ('Bambu Filament Guard is installed, but knows no printer yet', 'warn') and checks not in lines
+    assert lines[:2] == [(False, "Bambu Studio's configuration was not found: is Bambu Studio installed for this Windows user? No plate is checked until it holds a LAN access code for a printer."), icon]
+    install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001'); headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('Bambu Filament Guard is installed', 'ok') and lines[:2] == [checks, icon]
+    install_on(monkeypatch); monkeypatch.setattr(fg, 'start', lambda *a, **k: None); headline, lines, tone = set_up(monkeypatch)[-1]
+    assert headline == 'Bambu Filament Guard did not start' and lines[0][1].startswith('The guard did not start.')   # first things first
 
 @pytest.mark.windows
 def test_a_guard_that_fails_while_it_starts_says_so_in_the_log(state, monkeypatch):
@@ -1299,6 +1416,16 @@ def old_guard(monkeypatch, state, stops_after):
     monkeypatch.setattr(fg, 'start', lambda *a, **k: started.append(clock[0]))
     monkeypatch.setattr(fg, 'shortcut_folder', lambda: ''); monkeypatch.setattr(fg, 'make_shortcut', lambda: None); monkeypatch.setattr(fg, 'bs_conf', no_studio)
     return clock, started
+
+@pytest.mark.windows
+def test_setup_does_not_say_that_no_guard_started_when_the_one_that_ran_before_still_runs(state, monkeypatch):
+    """The old guard's watcher hangs and it does not go within the minute: a guard runs, the old one. The card's headline
+    was "Bambu Filament Guard did not start", in red, over the line that says which one runs."""
+    (state / 'guard.pid').write_text('4242\nC:\\old\\app\n'); old_guard(monkeypatch, state, None)
+    headline, lines, tone = set_up(monkeypatch)[-1]
+    assert (headline, tone) == ('The guard that ran before is still the one that runs', 'warn')
+    assert lines[0] == (False, "The guard that was already running (from C:\\old\\app) has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again.")
+    assert not any(mark is True for mark, text in lines)                                      # nothing is ticked of a copy that does not run
 
 def test_stopping_the_guard_tells_stopped_from_still_running_and_not_running(state, monkeypatch, capsys):
     """A guard in the middle of a check reads the stop flag when that check ends. After 10 s, "stop" and "uninstall" took
@@ -1357,6 +1484,49 @@ def test_the_self_test_does_not_count_the_spools_of_a_status_without_them(state,
     lines = fg.selftest(CFG)
     assert (None, 'Bambu Lab H2D: it did not report its spools') in lines and fg.load_state()['spools']['SERIAL']['A1']['grams'] == 640
 
+RIGHT_ONLY = {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'info': '00000003', 'tray': [{'id': '0', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'remain_g': 900}]}]}}   # one AMS, on the right nozzle
+TWO_NOZZLES = {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}, {'id': 1, 'snow': 0xFFFF}]}}
+LEFT = dict(BLUE, filaments=[dict(BLUE['filaments'][0], nozzle='left')])                    # the same blue, printed by the left nozzle
+
+def test_a_plate_that_names_nozzles_is_not_judged_on_a_status_without_them(state, monkeypatch):
+    """The nozzles come in a piece of the report of their own. Without it every spool counted for either nozzle: 85 g for
+    the left nozzle read "enough" on a spool only the right one can reach, exit code 0. A plate that names a nozzle is
+    answered "did not report its nozzles" on such a status; with the nozzles there, the spool is the other nozzle's."""
+    running(monkeypatch, RIGHT_ONLY); res = fg.evaluate(LEFT, CFG, 'Benchy')
+    assert res['error'] == 'the Bambu Lab H2D did not report its nozzles' and res['rows'] == [] and fg.exit_code(res) == 3
+    for few in ({}, {'extruder': {}}, {'extruder': {'info': None}}, {'extruder': {'info': [{'id': 0, 'snow': 0xFFFF}]}}, 'no data', None):
+        running(monkeypatch, dict(RIGHT_ONLY, device=few)); assert fg.evaluate(LEFT, CFG, 'Benchy')['error'] == 'the Bambu Lab H2D did not report its nozzles', few
+    running(monkeypatch, dict(RIGHT_ONLY, device=TWO_NOZZLES)); res = fg.evaluate(LEFT, CFG, 'Benchy')
+    assert (res['error'], res['worst'], fg.exit_code(res)) == (None, 'MISSING', 2) and 'only for the other nozzle (A1)' in res['rows'][0]['note']
+    running(monkeypatch, RIGHT_ONLY); res = fg.evaluate(BLUE, CFG, 'Benchy')                 # a plate for one nozzle names none: judged as before
+    assert (res['error'], res['worst']) == (None, 'OK')
+
+def test_a_status_that_cannot_be_judged_is_not_kept_for_the_next_check(state, monkeypatch):
+    """Several plates are checked against one reading of the printer, and at "Send print job" a check that fails is tried
+    once more. A report still in pieces was kept as that reading: the second try, and every other plate, got it again
+    without the printer being asked. Only a status that was judged is kept."""
+    piece, asked = {'gcode_state': 'IDLE', 'ams': {'tray_now': '255', 'version': 4}}, []
+    running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (asked.append(1), reads.pop(0))[1])
+    reads, seen = [piece, RIGHT_ONLY, dict(RIGHT_ONLY, device=TWO_NOZZLES)], {}
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['error'] == 'the Bambu Lab H2D did not report its spools' and seen == {}
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['worst'] == 'OK' and list(seen) == ['SERIAL'] and len(asked) == 2
+    assert fg.evaluate(BLUE, CFG, 'Benchy', seen=seen)['worst'] == 'OK' and len(asked) == 2                          # the reading that was judged serves the next plate
+    assert fg.evaluate(LEFT, CFG, 'Benchy', seen=seen)['error'] == 'the Bambu Lab H2D did not report its nozzles' and seen == {} and len(asked) == 2   # but not one that names nozzles
+    assert fg.evaluate(LEFT, CFG, 'Benchy', seen=seen)['worst'] == 'MISSING' and len(asked) == 3 and list(seen) == ['SERIAL']
+
+@pytest.mark.windows
+def test_at_send_print_job_a_report_still_in_pieces_is_asked_for_again(state, tmp_path, monkeypatch):
+    """The second try at "Send print job" re-used the report in pieces of the first: the printer was asked once, and every
+    plate "did not report its spools". It is asked again; one that stays in pieces is asked twice, not for every plate."""
+    import guard_ui
+    monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True); running(monkeypatch, None); project_of(tmp_path, monkeypatch, [FINE, FINE, TOO_MUCH])
+    piece, whole, asked = {'gcode_state': 'IDLE', 'ams': {'tray_now': '255', 'version': 4}}, spools((BLUE_PLA, 500), (RED_PLA, 500)), []
+    monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (asked.append(1), piece if len(asked) in pieces else whole)[1])
+    pieces = {1}; guard = guard_with(); at_send(guard)
+    assert guard.card.shown == [('show', 0)] and (guard.card.res['plate_no'], guard.card.res['worst'], guard.card.res['error']) == (3, 'SHORT', None) and len(asked) == 2
+    del asked[:]; pieces = set(range(1, 99)); guard = guard_with(); at_send(guard)
+    assert guard.card.res['error'] == 'the Bambu Lab H2D did not report its spools' and len(asked) == 2
+
 def three_printers(monkeypatch, selected, status=ENOUGH):
     """Bambu Studio knows two P1S and an H2D, in this order, and has `selected` selected. Returns the serials asked."""
     asked = []
@@ -1414,8 +1584,13 @@ def test_a_plate_sliced_for_another_model_than_the_one_printer_known_is_answered
     assert res['error'] == 'not checked: sliced for a Bambu Lab H2D, your printer is a Bambu Lab P1S'
     knows(monkeypatch, 'P1S-ONE-0001', 'P1S-TWO-0002'); res = fg.evaluate(BLUE, CFG, 'Benchy')
     assert res['quiet'] and 'line' not in res and res['error'] == 'Bambu Studio holds no LAN access code for a Bambu Lab H2D'
+
+def test_a_plate_sliced_while_bambu_studio_knows_no_printer_is_answered_in_one_line(state, monkeypatch):
+    """A first install, with no LAN access code in Bambu Studio yet: every slice ended without a card or a line, which
+    is what "enough" with the one line turned off looks like. One line says what is missing and how it gets there."""
     knows(monkeypatch); res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['quiet'] and 'line' not in res
+    assert res['quiet'] and res['line'] == 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab'
+    assert res['error'] == 'not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab' and fg.exit_code(res) == 3
 
 @pytest.mark.windows
 def test_the_one_line_for_a_plate_that_is_not_checked_shows_as_the_enough_line_does(state, tmp_path, monkeypatch):
@@ -1427,6 +1602,8 @@ def test_the_one_line_for_a_plate_that_is_not_checked_shows_as_the_enough_line_d
     res = guard.last; guard = guard_with(); guard.deliver(res, beside=4321)
     assert guard.card.shown == []                                                              # beside "Send print job" only a warning is worth a card
     guard.deliver(res, full=True); assert guard.card.shown == [('show', 0)]                    # asked for: the card, with the reason
+    knows(monkeypatch); guard = guard_with(); guard.take_slice(str(f), plate); run_queued(guard)   # no printer known at all, as after a first install
+    assert guard.card.shown == [('line', 'Not checked: Bambu Studio holds no LAN access code for a printer. Open the printer once on its Device tab', True)]
     guard = guard_with(dict(CFG, ok_seconds=0)); guard.deliver(res)
     assert guard.card.shown == []                                                              # quiet was asked for
 
@@ -1486,18 +1663,83 @@ def test_a_printer_that_is_not_heard_is_not_only_asked_whether_it_is_on(state, m
     assert fg.evaluate(BLUE, CFG, 'Benchy')['error'] == f'the Bambu Lab H2D {said}'
     assert fg.main(['trays']) == 0 and f'Bambu Lab H2D: {said[3:]}' in capsys.readouterr().out
 
-def a_link(monkeypatch, heard):
-    """printer_link on a stand-in for paho-mqtt: the client it made, which keeps what it sent; `heard` gets every report."""
-    mods = {name: type(sys)(name) for name in ('paho', 'paho.mqtt', 'paho.mqtt.client')}
+def paho(monkeypatch, answer=None, refuse=None):
+    """A stand-in for paho-mqtt that can play the printer; returns the clients made on it, in order. Each keeps what it
+    was given, call by call (given: [(what, arguments, keywords)] for the client itself, username_pw_set,
+    tls_set_context and connect), and what it sent. When its loop starts it is refused for `refuse` (the reason as
+    paho 2 names it), or connected with `answer`: the "print" part of the report it sends when asked for everything."""
+    mods, clients = {name: type(sys)(name) for name in ('paho', 'paho.mqtt', 'paho.mqtt.client')}, []
     class Client:
-        def __init__(self, *a, **k): self.sent = []
+        def __init__(self, *a, **k): self.sent, self.given = [], [('Client', a, k)]; clients.append(self)
+        def username_pw_set(self, *a, **k): self.given.append(('username_pw_set', a, k))
+        def tls_set_context(self, *a, **k): self.given.append(('tls_set_context', a, k))
+        def connect(self, *a, **k): self.given.append(('connect', a, k))
         def subscribe(self, topic): self.sent.append(('subscribe', topic))
-        def publish(self, topic, payload): self.sent.append(('publish', topic, payload))
+        def publish(self, topic, payload):
+            self.sent.append(('publish', topic, payload))
+            if answer is not None: self.on_message(self, None, type('Message', (), {'payload': fg.json.dumps({'print': answer}).encode()})())
+        def loop_start(self):
+            if refuse or answer is not None: self.on_connect(self, None, {}, type('Reason', (), {'is_failure': bool(refuse), '__str__': lambda rc: refuse or 'Success'})())
         def __getattr__(self, name): return lambda *a, **k: None
     mods['paho'].mqtt, mods['paho.mqtt'].client, mods['paho.mqtt.client'].Client = mods['paho.mqtt'], mods['paho.mqtt.client'], Client
     mods['paho.mqtt.client'].CallbackAPIVersion = type('CallbackAPIVersion', (), {'VERSION2': 2})
     for name, mod in mods.items(): monkeypatch.setitem(sys.modules, name, mod)
+    return clients
+
+def a_link(monkeypatch, heard):
+    """printer_link on a stand-in for paho-mqtt: the client it made, which keeps what it sent; `heard` gets every report."""
+    paho(monkeypatch)
     return fg.printer_link('printer', 'SERIAL', 'code', 'a-test', heard.append)
+
+CODE = 'Zq7-not-a-code-81Jx'                                                                 # an access code no text holds by chance
+
+def test_the_access_code_goes_to_the_printer_as_its_password_under_tls_and_nowhere_else(state, monkeypatch):
+    """What the link does with the access code was not seen by any test: the stand-in for paho took every call and kept
+    none. The code is the password of the user "bblp" and nothing else; the link is set to TLS before it connects, to
+    the address asked for on port 8883; and neither the client's name, nor what is sent, nor the state folder has it."""
+    clients = paho(monkeypatch, answer=ENOUGH); monkeypatch.setattr(fg, 'time', type('Time', (), {'sleep': staticmethod(lambda s: None), '__getattr__': lambda self, name: getattr(time, name)})())
+    assert fg.read_status('192.0.2.50', 'SERIAL', CODE) == ENOUGH
+    [link] = clients; made, user, tls, connect = link.given
+    assert [what for what, _, _ in link.given] == ['Client', 'username_pw_set', 'tls_set_context', 'connect']
+    assert user == ('username_pw_set', ('bblp', CODE), {}) and connect == ('connect', ('192.0.2.50', 8883), {'keepalive': 30})
+    assert isinstance(tls[1][0], fg.ssl.SSLContext) and len(tls[1]) == 1 and not tls[2]
+    assert link.sent == [('subscribe', 'device/SERIAL/report'), ('publish', 'device/SERIAL/request', '{"pushing": {"sequence_id": "0", "command": "pushall"}}')]
+    assert CODE not in repr([made, tls, connect, link.sent]) and all(CODE not in f.read_text(errors='replace') for f in state.rglob('*') if f.is_file())
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'SERIAL': CODE}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'SER': 'Bambu Lab H2D'})
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: '192.0.2.50')
+    for how, error in (({'answer': ENOUGH}, None), ({'refuse': 'Bad user name or password'}, '192.0.2.50 refused the access code Bambu Studio holds for it')):
+        clients = paho(monkeypatch, **how); res = fg.evaluate(BLUE, CFG, 'Benchy')          # an answer, and a refusal: neither says the code, nor does the log
+        assert res['error'] == error and ('username_pw_set', ('bblp', CODE), {}) in clients[0].given and CODE not in fg.json.dumps(res) + fg.report_text(res)
+    assert clients[0].sent == [] and (state / 'state.json').exists()                         # a link that is refused asks for nothing; and the check was noted
+    assert all(CODE not in f.read_text(errors='replace') for f in state.rglob('*') if f.is_file())
+
+@pytest.mark.windows
+def test_the_access_code_is_in_nothing_the_guard_writes_prints_or_shows(state, tmp_path, monkeypatch, capsys):
+    """SECURITY.md says the access code goes to the printer and nowhere else. No test would have noticed it in the log or
+    in an answer: the only code the tests used was the word "code". With a code no text holds by chance: a check that
+    succeeds and one the printer refuses, the self-test, `trays`, `check --json`, and a follower whose link is refused.
+    The code is then in no file of the state folder (the log, state.json, learned.json), not in the output, not in an
+    answer, and in no text of the card."""
+    import guard_ui, guard_ledger as gl
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}, 'access_code': {'SERIAL': CODE}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'SER': 'Bambu Lab H2D'})
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: '192.0.2.50'); monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: None); monkeypatch.setattr(guard_ui, 'studio_windows', lambda *a: {})
+    monkeypatch.setattr(fg, 'time', type('Time', (), {'sleep': staticmethod(lambda s: None), '__getattr__': lambda self, name: getattr(time, name)})())
+    sliced_file = tmp_path / 'part.gcode'; sliced_file.write_text(gcode()); answers, texts, links = [], [], []
+    for how in ({'answer': ENOUGH}, {'refuse': 'Bad user name or password'}):
+        links += [paho(monkeypatch, **how)]
+        answers.append(fg.evaluate(BLUE, CFG, 'Benchy')); texts += [fg.report_text(answers[-1]), *(text for part in card_shown(monkeypatch, answers[-1])[:2] for text in part)]
+        fg.main(['selftest']); fg.main(['trays']); fg.main(['check', str(sliced_file), '--json'])
+    gl.enter('SERIAL', {'label': 'B1', 'type': 'PETG', 'colour': '#101010'}, 400)             # an entered amount: the printer is followed
+    watch = gl.JobWatch('SERIAL', dict(CFG)); monkeypatch.setattr(watch.stopped, 'wait', lambda seconds: True); monkeypatch.setattr(watch.stopped, 'is_set', lambda: bool(watch.said))
+    watch.run()
+    out, log = ''.join(capsys.readouterr()), (state / 'guard.log').read_text()
+    assert (answers[0]['error'], answers[0]['worst']) == (None, 'OK') and answers[1]['error'] == '192.0.2.50 refused the access code Bambu Studio holds for it'   # each did what it was to do
+    assert '[ok] Bambu Lab H2D: 2 spool(s), 2 with a known amount' in out and 'Bambu Lab H2D: 192.0.2.50 refused the access code' in out and '"worst": "OK"' in out
+    assert 'following the printer: 192.0.2.50 refused the access code Bambu Studio holds for it' in log and (state / 'state.json').exists()
+    assert len(links[0]) == 4 and len(links[1]) == 5 and all(('username_pw_set', ('bblp', CODE), {}) in link.given for made in links for link in made)   # and every link had the code
+    files = {str(f.relative_to(state)): f.read_text(errors='replace') for f in state.rglob('*') if f.is_file() and f != sliced_file}
+    assert {'guard.log', 'state.json'} <= set(files) and not [name for name, text in files.items() if CODE in text]
+    assert CODE not in out and CODE not in fg.json.dumps(answers) and not [text for text in texts if CODE in text]
 
 def test_a_message_that_is_json_but_no_object_does_not_end_the_link(monkeypatch):
     """A payload such as [1, 2] raised AttributeError in the link's own thread, which ended it: the read then failed
@@ -1567,7 +1809,16 @@ def test_install_starts_the_guard_whatever_becomes_of_its_list_of_printers(state
     was started."""
     done = install_on(monkeypatch); monkeypatch.setattr(fg, 'bs_conf', lambda: ['not', 'a', 'configuration'])
     assert fg.install() == (True, []) and done[-1] == 'start'
-    assert 'the printers could not be listed (AttributeError)' in capsys.readouterr().out
+    assert "the printers could not be listed (AttributeError: 'list' object has no attribute 'get')" in capsys.readouterr().out
+
+def test_install_does_not_take_a_state_file_held_elsewhere_for_a_missing_bambu_studio(state, monkeypatch, capsys):
+    """A printer is known, and the state file, where its address is kept, is held by another program while install
+    lists the printers: it printed "Bambu Studio's configuration was not found: the guard waits for it", since both
+    are errors of the same family."""
+    done = install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001')
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: (_ for _ in ()).throw(fg.StateBusy('the state folder was held elsewhere for more than 10 s')))
+    assert fg.install() == (True, []) and done[-1] == 'start'; out = capsys.readouterr().out
+    assert 'the printers could not be listed (StateBusy: the state folder was held elsewhere for more than 10 s)' in out and 'was not found' not in out
 
 def icon_menu(monkeypatch, guard):
     """The icon's menu as guard_ui builds it for a guard, on a stand-in for pystray: each item keeps its text, its
@@ -2295,6 +2546,24 @@ def test_a_printer_without_an_ams_is_judged_on_its_external_spool(state, monkeyp
     entered(monkeypatch, dict(NO_AMS, ams={'ams': []}))                                      # the list, with no AMS in it: judged, as before
     assert fg.evaluate(BLUE, CFG, 'Benchy')['worst'] == 'OK'
 
+def test_ams_data_that_says_no_ams_exists_is_a_printer_without_one(state, monkeypatch, capsys):
+    """"ams" without its list was the report in pieces whatever else it said: a printer without an AMS that sends its AMS
+    data with no list in it would have been answered "did not report its spools" at every check, for ever. The AMS
+    data itself says whether a unit exists (ams_exist_bits, "0" for none, as text or as a number): with that, and an
+    external spool named, it is a printer without an AMS, judged on that spool. No amount entered for an AMS tray ends
+    on it. Bits that name a unit, no bits, or no external spool: the report in pieces, as before."""
+    for bits in ('0', 0):
+        status = dict(NO_AMS, ams={'ams_exist_bits': bits, 'tray_now': '254', 'version': 3})
+        kept = entered(monkeypatch, status); res = fg.evaluate(BLUE, CFG, 'Benchy')
+        assert fg.can_judge(status) and not fg.has_spools(status), bits
+        assert res['error'] is None and res['worst'] == 'OK' and [(t['label'], t['grams']) for t in res['rows'][0]['trays']] == [('Ext', 400.0)], bits
+        assert fg.main(['trays']) == 0 and 'Bambu Lab H2D (printer), IDLE\n  Ext   PLA ' in capsys.readouterr().out and kept() == {'A1': 640.0, 'Ext': 400.0}
+    assert fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}, 'vir_slot': [dict(NO_AMS['vt_tray'])]})
+    for ams in ({'ams_exist_bits': '1'}, {'ams_exist_bits': '7', 'tray_now': '255'}, {'ams_exist_bits': None}, {'ams_exist_bits': False}, {'ams_exist_bits': ''}, {'ams_exist_bits': [0]}):
+        status = dict(NO_AMS, ams=ams); kept = entered(monkeypatch, status)
+        assert not fg.can_judge(status) and fg.evaluate(BLUE, CFG, 'Benchy')['error'] == 'the Bambu Lab H2D did not report its spools' and kept() == {'A1': 640.0, 'Ext': 400.0}, ams
+    assert not fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}}) and not fg.can_judge({'gcode_state': 'IDLE', 'ams': {'ams_exist_bits': '0'}, 'vt_tray': None, 'vir_slot': None})
+
 @pytest.mark.windows
 def test_the_self_test_counts_the_external_spool_of_a_printer_without_an_ams(state, monkeypatch):
     """The same rule as a check: no "ams" at all and an external spool is a printer the guard can read; "ams" without its
@@ -2305,6 +2574,8 @@ def test_the_self_test_counts_the_external_spool_of_a_printer_without_an_ams(sta
     assert (True, 'Bambu Lab H2D: 1 spool(s), 1 with a known amount') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
     kept = entered(monkeypatch, dict(NO_AMS, ams={'tray_now': '255'}))
     assert (None, 'Bambu Lab H2D: it did not report its spools') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
+    kept = entered(monkeypatch, dict(NO_AMS, ams={'ams_exist_bits': '0', 'tray_now': '254'}))     # AMS data that says there is none
+    assert (True, 'Bambu Lab H2D: 1 spool(s), 1 with a known amount') in fg.selftest(CFG) and kept() == {'A1': 640.0, 'Ext': 400.0}
 
 @pytest.mark.windows
 def test_setup_says_at_once_that_it_installs_and_a_second_one_meanwhile_does_nothing(state, monkeypatch):
@@ -2312,7 +2583,7 @@ def test_setup_says_at_once_that_it_installs_and_a_second_one_meanwhile_does_not
     eight seconds of listening for each printer that is off. A second double click in that time started a second
     install beside the first. A line now says at once that the install is under way, the install runs behind it, and
     the card comes as before; while it runs, a second setup finds the first one's mutex and leaves."""
-    done = install_on(monkeypatch); shown = set_up(monkeypatch, shown=done)
+    done = install_on(monkeypatch); knows(monkeypatch, 'H2D-ONE-0001'); shown = set_up(monkeypatch, shown=done)
     assert shown[:2] == [('line', 'Installing Bambu Filament Guard…'), 'shortcut read'] and 'start' in shown           # the line, before anything of the install
     assert shown[-2] == ('mutex let go', 7) and shown[-1][0] == 'Bambu Filament Guard is installed'                    # the next double click installs again
     done = install_on(monkeypatch); assert set_up(monkeypatch, mutex=None, shown=done) == []                           # one is at work: nothing is shown, nothing installed
@@ -2357,6 +2628,36 @@ def test_the_menus_start_automatically_leaves_the_shortcut_of_another_copy_alone
     points[0] = fg.HERE; guard = guard_with(); guard.toggle_autostart()
     assert not lnk.exists() and guard.card.shown == [] and made == []                         # this copy's own: removed, as before
     guard.toggle_autostart(); assert made == [1] and guard.card.shown == []                   # and none there: made
+
+@pytest.mark.windows
+def test_the_menu_ticks_start_automatically_only_for_a_shortcut_that_starts_this_copy(state, tmp_path, monkeypatch):
+    """The tick stood whenever a Startup shortcut existed: also for one that starts another copy of the guard, in another
+    folder, of which the same menu item then says that it was left alone. It stands for this copy's own shortcut. The
+    menu asks at every change of the icon, so the shortcut is read again only when its file has changed."""
+    lnk, points, read = tmp_path / 'Bambu Filament Guard.lnk', [str(tmp_path / 'new' / 'app')], []
+    monkeypatch.setattr(fg, 'STARTUP_LNK', str(lnk)); monkeypatch.setattr(fg, 'shortcut_folder', lambda: (read.append(1), points[0])[1])
+    guard = guard_with(); settings = next(i.action for i in icon_menu(monkeypatch, guard).items if i.text == 'Settings')
+    item = next(i for i in settings.items if i.text == 'Start automatically'); ticked = lambda: item.how['checked'](item)
+    assert ticked() is False and read == []                                                   # no shortcut
+    lnk.write_text('another copy'); assert ticked() is False                                  # one that starts another copy
+    points[0] = fg.HERE; lnk.write_text('this copy, made anew'); assert ticked() is True
+    assert [ticked() for _ in range(5)] == [True] * 5 and len(read) == 2                      # read once for each shortcut file
+    points[0] = ''; lnk.write_text('one that cannot be read'); assert ticked() is False
+    lnk.unlink(); assert ticked() is False
+
+def test_what_is_kept_for_the_other_printers_stays_while_bambu_studios_configuration_cannot_be_read(state, monkeypatch):
+    """Which serials are printers is read from Bambu Studio's configuration at every look for an address. While that
+    could not be read (Bambu Studio writing it at that moment), the printer asked for was taken for the only one: the
+    addresses and listen times kept for the others went, and each was listened for again, eight seconds, at its next
+    check. What cannot be told is left as it is; an address that is no local one goes all the same."""
+    monkeypatch.setattr(fg, 'bs_conf', no_studio); listened = []
+    monkeypatch.setattr(fg, 'discover', lambda want, seconds=8.0: listened.append(want) or {}); monkeypatch.setattr(fg.time, 'time', lambda: 1000.0)
+    ips, times = {'SERIAL': '192.0.2.50', 'SERIAL2': '192.0.2.51'}, {'SERIAL': 900.0, 'SERIAL2': 950.0}
+    fg.update_state(lambda st: st.update(ips=dict(ips), listened=dict(times), discovered_at=990.0))
+    assert fg.printer_ip('SERIAL', CFG) == '192.0.2.50' and fg.printer_ip('SERIAL', CFG, refresh=True) == '192.0.2.50' and listened == []   # within its ten minutes
+    st = fg.load_state(); assert (st['ips'], st['listened']) == (ips, times)
+    fg.update_state(lambda st: st['ips'].update(SERIAL2='printer.example.net'))
+    assert fg.printer_ip('SERIAL', CFG) == '192.0.2.50' and fg.load_state()['ips'] == {'SERIAL': '192.0.2.50'} and fg.load_state()['listened'] == times
 
 def test_one_printer_found_does_not_keep_another_from_being_looked_for(state, monkeypatch):
     """A printer whose address is kept is listened for again at most every ten minutes, when it does not answer there.
