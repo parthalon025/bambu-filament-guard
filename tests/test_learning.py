@@ -9,7 +9,7 @@ import filament_guard as fg
 import guard_learn as gn
 import guard_ledger as gl
 import guard_stats as gs
-from helpers import CFG, MEASURED, tray, fil, kept, running, BLUE, BLUE_JOB, TAG, h2d, benchy, run_job, blue_reads
+from helpers import CFG, MEASURED, tray, fil, kept, running, BLUE, BLUE_JOB, TAG, h2d, benchy, run_job, blue_reads, weighed_before as weighed_history
 
 
 def tray_c3(status):
@@ -45,8 +45,8 @@ def random_history_14(rnd, labels):
     for label in labels:
         if rnd.random() < 0.3: continue
         few = rnd.random() < 0.5                                                             # a tray that has had run-dries and little else
-        jobs = [dict(scored(n * rnd.uniform(0.85, 1.2) + rnd.uniform(-3, 3), n, at=float(i)), sound=rnd.random() < 0.9)
-                for i, n in enumerate(rnd.uniform(5, 300) for _ in range(0 if few else rnd.randint(0, 14)))]
+        jobs = [dict(scored(n * rnd.uniform(0.85, 1.2) + rnd.uniform(-3, 3), n, at=float(i)), sound=rnd.random() < 0.9, layer0=rnd.choice([1.0, rnd.uniform(1.9, 2.0)]))
+                for i, n in enumerate(rnd.uniform(5, 300) for _ in range(0 if few else rnd.randint(0, 14)))]   # the 2 g lost before layer 1: 1 g beyond layer 0, or a fraction of 0.1 g
         spool = lambda: {'id': str(rnd.randint(0, 5))}
         out[label] = {'jobs': jobs, 'dry': [dict(empty_at(rnd.uniform(-5, 50), rnd.uniform(0, 20)), spool=spool()) for _ in range(rnd.randint(0, 4))],
                       'weighs': [{'at': rnd.uniform(0, 20), 'reading': rnd.uniform(0, 400), 'weight': rnd.uniform(0, 400), 'spool': spool()} for _ in range(0 if few else rnd.randint(0, 3))],
@@ -124,6 +124,49 @@ def test_a_record_that_is_not_sound_is_kept_and_marked(state, fault, end, why):
     assert not job['sound'] and why in job['why']
     assert all(not m[x]['used'] for x in ('rate', 'pre') for m in [gn.rules({'jobs': [job] * 10})])           # and nothing is learned from it
 
+def test_a_print_with_objects_skipped_on_the_printer_is_not_learned_from(state):
+    """Two of the plate's objects are skipped on the printer from layer 4 on, and the print finishes having drawn 28 g
+    of the 41 g it was sliced for. Its record was sound and whole: a reading that fell 0.68 g per sliced gram, counted
+    at the clip's edge as a gauge that counts short, so that B1, a tray never printed from, reading 100 g counted as
+    58 g. The status names the skipped objects (s_obj): such a print's record is kept and not used. A status that
+    names none is a print like any other."""
+    benchy(); rec = gn.Recorder('SERIAL'); run_job(rec, per_layer=2.6, fault=from_layer(4, lambda s, t: (dict(s, s_obj=[118, 142]), t)))
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and job['why'] == ['objects were skipped on the printer'] and 'score' not in job
+    assert gn.corrections('SERIAL', [tray('B1', 100, weight=1000)], gn.load()) == {}
+    assert 'recorded "Benchy" for learning: C3 (not used: objects were skipped on the printer)' in (state / 'guard.log').read_text()
+    gn.forget(); rec = gn.Recorder('SERIAL'); run_job(rec, fault=lambda st, n, s, t: (dict(s, s_obj=[]), t))
+    assert gn.load()['SERIAL']['C3']['jobs'][0]['sound']
+
+def test_a_print_of_a_plate_kept_in_two_slices_that_differ_is_not_learned_from(state):
+    """Benchy is sliced at 41 g, then again, with the same 10 layers, at 31 g, and one of the two is printed: the guard
+    keeps both slices (the job on the printer may be from the earlier one) and cannot read which the printer runs. The
+    record took the newer slice's grams, and a reading that fell 42 g for 31 g sliced was learned as the tray's rate.
+    Such a job's record is kept and not used. A plate sliced again without a change is one slice."""
+    benchy(); fg.remember_slice('Benchy', 1, {'layers': 10, 'filaments': [{'slot': 1, 'grams': 31.0}]}, kept({1: [1.0] + [3.0] * 10}))
+    rec = gn.Recorder('SERIAL'); run_job(rec)
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and job['why'] == ['the plate was sliced again: which of its slices is printed cannot be told'] and 'score' not in job
+    gn.forget(); fg.update_state(lambda st: st.__setitem__('slices', [])); benchy(); benchy()
+    rec = gn.Recorder('SERIAL'); run_job(rec)
+    assert gn.load()['SERIAL']['C3']['jobs'][0]['sound']
+
+def test_a_record_keeps_ten_reasons_at_most_and_counts_the_rest(state):
+    """A reading that ticks 1 g up and down between looks while it falls 2 g a layer: every tick was one more reason
+    in the print's record, "C3 read 948 g, then 949 g" and so on, 401 of them (12.7 kB in learned.json, and a line
+    of 10.9 kB in the log) for a print of 400 layers. Each reason is kept once, the first ten, and the rest are counted."""
+    fg.remember_slice('Benchy', 1, {'layers': 40, 'filaments': [{'slot': 1, 'grams': 81.0}]}, kept({1: [1.0] + [2.0] * 40}))
+    rec, t, g = gn.Recorder('SERIAL'), 0.0, 950.0
+    look = lambda state_, layer, r: rec.look(dict(h2d(state_, layer, r), total_layer_num=40), t)
+    look('PREPARE', 0, g)
+    for n in range(0, 41):
+        for tick in (0, 1, 0, 1): t += 3; look('RUNNING', n, g + tick)
+        g -= 2.0
+    for _ in range(3): t += 30; look('FINISH', 40, g)
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and len(job['why']) == 11 and job['why'][0] == 'C3 read 950 g, then 951 g' and job['why'][-1] == 'and 31 more' and len(set(job['why'])) == 11
+    assert '(not used: C3 read 950 g, then 951 g; ' in (state / 'guard.log').read_text() and '; and 31 more)' in (state / 'guard.log').read_text()
+
 def test_a_spool_that_runs_dry_is_recorded_and_one_taken_out_half_full_is_not(state):
     benchy(); rec = gn.Recorder('SERIAL')
     gone_at_7 = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], None if s['layer_num'] >= 7 else 20.0), t))
@@ -138,6 +181,132 @@ def test_a_spool_that_runs_dry_is_recorded_and_one_taken_out_half_full_is_not(st
     low_then_left_out = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], 20.0) if s['layer_num'] == 6 else dict(s, ams={'ams': []}), t))
     run_job(rec, fault=low_then_left_out)                                                                  # a report without the AMS: not an empty tray
     assert 'dry' not in gn.load()['SERIAL']['C3']
+
+def test_a_record_or_a_run_dry_that_cannot_be_written_now_is_written_at_the_next_look(state, monkeypatch):
+    """Another program holds learned.json past the write's retries at the look that closes a job, or at the look that
+    confirms a run-dry. The job had been taken off the recorder before the write, and the tray marked gone before it:
+    the print's record, or the run-dry, was dropped for good."""
+    benchy(); rec, save, held = gn.Recorder('SERIAL'), gn.save, [True]
+    def busy_once(history):
+        if held.pop() if held else False: raise fg.StateBusy('learned.json could not be written: another program holds it')
+        save(history)
+    monkeypatch.setattr(gn, 'save', busy_once)
+    with pytest.raises(fg.StateBusy): run_job(rec)                                          # the look that closes it; the follower logs this and looks again
+    assert gn.load() == {} and rec.job is not None and rec.job['name'] == 'Benchy'
+    rec.look(h2d('FINISH', 10, 458.0), 500.0)
+    [job] = gn.load()['SERIAL']['C3']['jobs']
+    assert rec.job is None and job['sound'] and job['whole'] and (job['before'], job['end']) == (500, 458) and job['score']['fell'] == 42.0
+    rec, held[:] = gn.Recorder('SERIAL'), [True]
+    dry_at_7 = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], None if s['layer_num'] >= 7 else 20.0, '32'), t))
+    t = 1000.0
+    for state_, layer, g in [('PREPARE', 27, 44.0), ('RUNNING', 0, 44.0)] + [('RUNNING', n, 46.0 - 4 * n) for n in range(1, 6)] + [('RUNNING', 6, 20.0), ('RUNNING', 7, None)]:
+        t += 3; rec.look(h2d(state_, layer, g, '32'), t)
+    with pytest.raises(fg.StateBusy): rec.look(h2d('RUNNING', 7, None, '32'), t + 3)        # empty in two looks: a run-dry, and it cannot be written
+    assert 'dry' not in gn.load()['SERIAL']['C3'] and not rec.job['trays']['C3'].get('gone') and rec.job['sound']
+    rec.look(h2d('PAUSE', 7, None, '32'), t + 6)                                             # still empty at the next look: written now, once
+    rec.look(h2d('PAUSE', 7, None, '32'), t + 9)
+    [dry] = gn.load()['SERIAL']['C3']['dry']
+    assert (dry['reading'], dry['layer']) == (20.0, 7) and rec.job['trays']['C3']['gone'] and rec.job['why'] == ['C3 ran dry']
+
+def looks(rec, steps, t=0.0, tag=TAG, task='31'):
+    """Feeds the recorder looks of Benchy 3 seconds apart, 30 at its end: (state, layer, what C3 reads or None for an
+    empty tray)."""
+    for state_, layer, g in steps:
+        t += 30 if state_ == 'FINISH' else 3; status = h2d(state_, layer, g, task)
+        if g is not None: tray_c3(status)['tray_uuid'] = tag
+        rec.look(status, t)
+    return t
+
+def test_a_low_spool_lifted_out_and_put_back_is_no_run_dry(state):
+    """The print is paused at layer 5 and C3's spool, reading 30 g, is lifted out for six seconds (a tangle) and put
+    back: the same tag. Two empty looks and a low reading made it a run-dry at 30 g, which then counted every tray of
+    the printer 30 g lower, though the same spool fed on down to 10 g. Once its reading falls again the run-dry is
+    taken back. A spool without a tag is not told from another like it: its run-dry stays."""
+    benchy()
+    start = [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0)] + [('RUNNING', n, 50.0 - 4 * n) for n in range(1, 6)]            # 46 g at layer 1, 30 g at layer 5
+    lifted = [('PAUSE', 5, None), ('PAUSE', 5, None)]
+    rec = gn.Recorder('SERIAL'); t = looks(rec, start + lifted)
+    assert [d['reading'] for d in gn.load()['SERIAL']['C3']['dry']] == [30.0]                                       # empty in two looks, reading 30 g: taken for a run-dry
+    t = looks(rec, [('PAUSE', 5, 30.0), ('RUNNING', 5, 30.0)], t)
+    assert len(gn.load()['SERIAL']['C3']['dry']) == 1                                                             # back in the tray, not yet seen to feed
+    t = looks(rec, [('RUNNING', n, 50.0 - 4 * n) for n in range(6, 11)] + [('FINISH', 10, 10.0)] * 3, t)
+    h = gn.load()['SERIAL']['C3']
+    assert h.get('dry') == [] and [s['reading'] for s in h['seen']] == [14.0] and not h['jobs'][0]['sound']
+    assert h['jobs'][0]['why'] == ['C3: its spool was lifted out and put back'] and gn.estimates({'C3': h})['trays']['C3']['a'] is None
+    assert 'C3: the spool that read 30 g when the tray emptied is in it again and feeding: not a run-dry, taken back' in (state / 'guard.log').read_text()
+    gn.forget(); rec = gn.Recorder('SERIAL')
+    looks(rec, start + lifted + [('PAUSE', 5, 30.0)] + [('RUNNING', n, 50.0 - 4 * n) for n in range(6, 11)] + [('FINISH', 10, 10.0)] * 3, tag='0' * 32)
+    assert [d['reading'] for d in gn.load()['SERIAL']['C3']['dry']] == [30.0]                                       # no tag: it may be another spool of the same kind
+
+def test_a_run_dry_seen_after_a_gap_in_following_is_not_recorded_with_the_reading_from_before_it(state):
+    """C3 reads 43 g at layer 2 when the computer goes to sleep. The print goes on, the spool runs out at layer 9 at a
+    reading nobody saw, and on waking the tray is empty in two looks: 43 g, three hours old, was recorded as what the
+    tray read when its spool ran out, and counted every tray of the printer 43 g lower. So was a reading a minute old
+    after a link that dropped. Only a reading from the look before the tray was first seen empty is one."""
+    benchy()
+    for gap, said in ((3 * 3600.0, True), (60.0, False)):
+        gn.forget(); rec = gn.Recorder('SERIAL')
+        t = looks(rec, [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0), ('RUNNING', 1, 46.0), ('RUNNING', 2, 43.0)])
+        looks(rec, [('PAUSE', 9, None), ('PAUSE', 9, None), ('PAUSE', 9, None)], t + gap)
+        assert gn.load().get('SERIAL', {}).get('C3', {}).get('dry', []) == [] and rec.job['why'][-1] == 'C3 emptied' and ('not followed for 180 minutes' in rec.job['why']) == said
+        assert 'C3 emptied during "Benchy" at layer 9, but its last reading, 43 g, was not from the look before: a run-dry of which nothing is learned' in (state / 'guard.log').read_text()
+
+def test_a_run_dry_in_a_print_not_followed_all_the_way_is_not_recorded_and_a_true_one_after_a_take_back_is(state):
+    """A gap in following earlier in the job: what the tray did meanwhile was not seen (a spool swapped, a pause), and
+    its run-dry, though read in the look before, is not learned from. And a spool lifted out, put back and then run
+    dry in earnest at 2 g is recorded with that reading: the take-back leaves the tray open to a run-dry."""
+    benchy(); rec = gn.Recorder('SERIAL')
+    t = looks(rec, [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0), ('RUNNING', 1, 46.0)])
+    looks(rec, [('RUNNING', n, 50.0 - 4 * n) for n in range(4, 6)] + [('PAUSE', 5, None), ('PAUSE', 5, None)], t + 3600)
+    assert gn.load().get('SERIAL', {}).get('C3', {}).get('dry', []) == [] and rec.job['why'] == ['not followed for 60 minutes', 'C3 emptied']
+    assert 'C3 emptied during "Benchy" at layer 5, but the print was not followed all the way: a run-dry of which nothing is learned' in (state / 'guard.log').read_text()
+    gn.forget(); rec = gn.Recorder('SERIAL')
+    t = looks(rec, [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0)] + [('RUNNING', n, 50.0 - 4 * n) for n in range(1, 6)] + [('PAUSE', 5, None), ('PAUSE', 5, None), ('PAUSE', 5, 30.0)])
+    looks(rec, [('RUNNING', n, 62.0 - 6 * n) for n in range(6, 11)] + [('PAUSE', 10, None), ('PAUSE', 10, None)], t)
+    assert [(d['reading'], d['layer']) for d in gn.load()['SERIAL']['C3']['dry']] == [(2.0, 10)] and rec.job['why'] == ['C3: its spool was lifted out and put back', 'C3 ran dry']
+
+def test_a_run_dry_that_was_none_can_be_taken_back_and_the_rest_stays(state, monkeypatch, capsys):
+    """A low spool swapped by hand while the print drew on it is a run-dry to the guard, and the reading at empty of
+    every tray of the printer: `learned --forget-dry C3` takes the tray's latest run-dry back, and nothing else."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(OSError('no Bambu Studio here')))
+    at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
+    gn.keep('S1', 'C3', 'dry', dict(empty_at(4.0), at=at - 86400)); gn.keep('S1', 'C3', 'dry', dict(empty_at(30.0, spool='S9'), at=at, job='Benchy')); gn.keep('S1', 'C3', 'jobs', whole(500.0, 400.0))
+    b1 = lambda: gn.corrections('S1', [tray('B1', 300, weight=1000)], gn.load()).get('B1', {}).get('credited')
+    assert b1() == pytest.approx(300 - 30)                                                    # a tray that never ran dry, counted by the false one
+    assert fg.main(['learned', '--forget-dry', 'C3']) == 0
+    assert capsys.readouterr().out == 'the run-dry of C3 on S1 of 19 Nov, reading 30 g in "Benchy", is forgotten\n'
+    h = gn.load()['S1']['C3']
+    assert [d['reading'] for d in h['dry']] == [4.0] and len(h['jobs']) == 1 and b1() == pytest.approx(300 - 4)
+    assert 'the run-dry of C3 on S1 of 19 Nov, reading 30 g in "Benchy", is forgotten' in (state / 'guard.log').read_text()
+    gn.keep('S2', 'C3', 'dry', empty_at(9.0))                                                 # which printer's: as for --forget
+    assert fg.main(['learned', '--forget-dry', 'C3']) == 1 and 'C3 is a tray of more than one printer: name one with --printer (S1, S2)' in capsys.readouterr().out
+    assert fg.main(['learned', '--forget-dry', 'C3', '--printer', 'S2']) == 0 and gn.load()['S2']['C3']['dry'] == [] and len(gn.load()['S1']['C3']['dry']) == 1
+    for args, why in ((['C3', '--printer', 'S2'], 'no run-dry of C3 is kept on S2'), (['A1'], 'no run-dry of A1 is kept')):
+        capsys.readouterr(); assert fg.main(['learned', '--forget-dry'] + args) == 1 and capsys.readouterr().out == why + '\n'
+    with pytest.raises(SystemExit): fg.main(['learned', '--forget-weigh', 'C3', '--forget-dry', 'C3'])
+
+def test_a_tray_that_empties_without_a_reading_of_it_makes_the_record_unsound(state):
+    """gone(), for a tray it has no reading of, returned without a word and left the job sound. The recorder follows a
+    tray only from a look that has its reading, so look() does not get there today; gone() is called here as it would
+    be, and the job is then not sound."""
+    benchy(); rec = gn.Recorder('SERIAL'); rec.look(h2d('RUNNING', 3, 40.0), 3.0)
+    tr = rec.job['trays']['C3']; tr.update(last=None, read=None)
+    rec.gone('C3', tr, 3, 6.0, h2d('RUNNING', 3, None))
+    assert not rec.job['sound'] and rec.job['why'] == ['C3 emptied before any reading of it'] and 'SERIAL' not in gn.load()
+
+def test_a_tray_that_empties_before_the_first_layer_is_seen_to_empty(state):
+    """While the printer runs a job's start (RUNNING, layer 0), the layer a tray was first seen empty at was noted as 0,
+    which read as "not seen empty yet" at every later look: the tray was never taken for emptied. A spool that ran dry
+    there at 20 g was not recorded, and one taken out left the print's record sound. Layer 0 is a layer like any other."""
+    benchy(); rec = gn.Recorder('SERIAL')
+    looks(rec, [('PREPARE', 27, 20.0), ('RUNNING', 0, 20.0), ('RUNNING', 0, None), ('RUNNING', 0, None)])
+    [dry] = gn.load()['SERIAL']['C3']['dry']
+    assert (dry['reading'], dry['layer']) == (20.0, 0) and dry['needed'] == pytest.approx(41.0) and rec.job['why'] == ['C3 ran dry']
+    gn.forget(); rec = gn.Recorder('SERIAL')
+    looks(rec, [('PREPARE', 27, 300.0), ('RUNNING', 0, 300.0), ('RUNNING', 0, None), ('RUNNING', 0, None)])
+    assert 'SERIAL' not in gn.load() and rec.job['why'] == ['C3: its spool was taken out']
+    rec = gn.Recorder('SERIAL'); looks(rec, [('PREPARE', 27, 20.0), ('PREPARE', 27, None), ('PREPARE', 27, None)])
+    assert 'SERIAL' not in gn.load() and rec.job['sound']                                  # while it prepares, a tray may be empty: nothing draws on it yet
 
 def test_each_number_is_used_only_past_its_threshold():
     at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
@@ -183,6 +352,18 @@ def test_the_loss_before_the_first_layer_is_added_to_the_need(state, monkeypatch
     for before in (503.0, 504.0): gn.keep('SERIAL', 'C3', 'jobs', whole(500, 400, before=before), gn.KEEP_JOBS)               # lost 2 and 3 g beyond layer 0
     running(monkeypatch, dict(BLUE_JOB, gcode_state='IDLE')); row = fg.evaluate(BLUE, CFG, 'Benchy', times=2)['rows'][0]
     assert row['need'] == pytest.approx(2 * 85.3 + 2 * 3.0) and 'C3 lost up to 3.0 g before the first layer of its last 2 prints, which is added to the need' in row['note']
+
+def test_a_loss_before_the_first_layer_of_a_few_hundredths_of_a_gram_is_added_too(state):
+    """Two sound prints whose reading fell 1 g before layer 1, of which the slice has 0.96 g in layer 0: 1.3.0's rule adds
+    0.04 g to the need. Rounded to a tenth of a gram it was dropped, and a 100 g print on a spool counted as 130.03 g
+    was "enough" where 1.3.0's rules say "tight" (100.04 g and a reserve of 30 g)."""
+    h = {'S': {'C3': {'jobs': [whole(499, 399, before=500.0, layer0=0.96)] * 2}}}
+    c3 = [tray('C3', 130.03, weight=1000)]
+    old, new = gn.corrections('S', c3, h, plain_rules=True), gn.corrections('S', c3, h, CFG)
+    assert old['C3']['pre'] == new['C3']['pre'] == pytest.approx(0.04) and 'loses about 0.04 g before the first layer' in new['C3']['pre_note'] and 'lost up to 0.04 g' in old['C3']['pre_note']
+    rows = [fg.assess(fil(100), fg.credit([dict(t) for t in c3], {}, fix), CFG) for fix in (old, new)]
+    assert [r['status'] for r in rows] == ['TIGHT', 'TIGHT'] and rows[1]['need'] == pytest.approx(100.04)
+    assert gn.corrections('S', c3, {'S': {'C3': {'jobs': [whole(499, 399, before=500.0, layer0=1.0)] * 2}}}, CFG) == {}     # nothing lost beyond layer 0: nothing added, nothing said
 
 def test_a_tray_counted_lower_does_not_shrink_the_reserve():
     """The reserve is a share of the largest matching spool's full weight: learning that makes a small spool the fullest
@@ -280,6 +461,61 @@ def test_forget_takes_one_tray_and_asks_which_printer_when_two_have_it(state):
     gn.forget('C3', 'Bambu Lab H2D', {'S1': 'Bambu Lab H2D'}); assert set(gn.load()['S1']) == set() and 'C3' in gn.load()['S2']
     with pytest.raises(ValueError, match='nothing is learned of a tray A1'): gn.forget('A1')
 
+def test_forget_with_a_printer_and_no_tray_forgets_that_printer_only(state, monkeypatch, capsys):
+    """`learned --forget --printer X` read the printer only beside a tray: it forgot every printer's history, and so did
+    a printer that matches nothing."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'S1AAA': 'code', 'S2BBB': 'code'}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'S1A': 'Bambu Lab H2D', 'S2B': 'Bambu Lab A1'})
+    def two():
+        gn.save({}); fg.os.path.exists(gn.path() + '.forgotten') and fg.os.remove(gn.path() + '.forgotten')
+        for serial, label in (('S1AAA', 'C3'), ('S1AAA', 'B2'), ('S2BBB', 'A1')): gn.keep(serial, label, 'dry', empty_at(20.0))
+    for printer in ('Bambu Lab A1', 'S2BBB'):
+        two(); capsys.readouterr()
+        assert fg.main(['learned', '--forget', '--printer', printer]) == 0 and set(gn.load()) == {'S1AAA'} and set(gn.load()['S1AAA']) == {'C3', 'B2'}
+        out = capsys.readouterr().out
+        assert out.startswith('everything learned of Bambu Lab A1, kept aside as ') and out.endswith('learned.json.forgotten, is forgotten\n')
+        assert set(json.loads((state / 'learned.json.forgotten').read_text())) == {'S1AAA', 'S2BBB'} and not (state / 'learned.json.bak').exists()   # as it was, and no copy left that still holds it
+    two(); capsys.readouterr()
+    assert fg.main(['learned', '--forget', '--printer', 'Bambu Lab P1S']) == 1 and capsys.readouterr().out == 'nothing is learned of a printer Bambu Lab P1S\n'
+    assert set(gn.load()) == {'S1AAA', 'S2BBB'} and not (state / 'learned.json.forgotten').exists()
+    with pytest.raises(ValueError, match='nothing is learned of a printer S9'): gn.forget(None, 'S9')
+    gn.keep('S3CCC', 'A1', 'dry', empty_at(20.0))                                          # a second A1: which of the two?
+    with pytest.raises(ValueError, match='more than one printer'): gn.forget(None, 'Bambu Lab A1', {'S2BBB': 'Bambu Lab A1', 'S3CCC': 'Bambu Lab A1'})
+    assert set(gn.load()) == {'S1AAA', 'S2BBB', 'S3CCC'}
+    assert fg.main(['learned', '--forget']) == 0 and gn.load() == {}                         # with no printer named: everything, as before
+
+def test_a_tray_is_named_in_any_case_of_letters_when_forgetting(state, monkeypatch, capsys):
+    """`learned --forget c3` answered "nothing is learned of a tray c3": tray names were matched letter for letter, and
+    the same for --forget-weigh and --forget-dry, and for Ext, the external spool. A tray's name is matched whatever
+    the case, and the answer names the tray as the guard does."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(OSError('no Bambu Studio here')))
+    spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}
+    gn.keep('S1', 'C3', 'dry', empty_at(20.0)); gn.weigh('S1', 'C3', 110.0, 92.0, spool, now=50.0); gn.keep('S1', 'Ext', 'dry', empty_at(9.0))
+    assert fg.main(['learned', '--forget-weigh', 'c3']) == 0 and capsys.readouterr().out.startswith('the weigh-in of C3 on S1 of ') and gn.load()['S1']['C3']['weighs'] == []
+    assert fg.main(['learned', '--forget-dry', 'c3']) == 0 and capsys.readouterr().out.startswith('the run-dry of C3 on S1 of ') and gn.load()['S1']['C3']['dry'] == []
+    assert fg.main(['learned', '--forget', 'c3']) == 0 and capsys.readouterr().out == 'what was learned of C3 on S1 is forgotten\n' and set(gn.load()['S1']) == {'Ext'}
+    assert fg.main(['learned', '--forget', 'EXT']) == 0 and capsys.readouterr().out == 'what was learned of Ext on S1 is forgotten\n' and gn.load()['S1'] == {}
+    assert fg.main(['learned', '--forget', 'c4']) == 1 and capsys.readouterr().out == 'nothing is learned of a tray c4\n'
+
+def test_two_printers_of_one_model_are_told_apart_by_the_end_of_their_serial(state, monkeypatch, capsys):
+    """Two H2Ds, each with a C3 that has a history: `learned` headed both "Bambu Lab H2D", `--forget C3` asked for
+    --printer and gave the choices as "(Bambu Lab H2D, Bambu Lab H2D)", and the model was refused with the same
+    sentence. Only a serial worked, which no output of the guard shows. Each is now named as the card names it, with
+    the last four characters of its serial, and --printer takes those four (or more of the serial's end)."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'S1A-SERIAL-0001': 'code', 'S1A-SERIAL-0002': 'code', 'S2B-SERIAL-0003': 'code'}})
+    monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'S1A': 'Bambu Lab H2D', 'S2B': 'Bambu Lab A1'})
+    for serial in ('S1A-SERIAL-0001', 'S1A-SERIAL-0002', 'S2B-SERIAL-0003'): gn.keep(serial, 'C3', 'dry', empty_at(20.0))
+    both = '(Bambu Lab H2D (…0001), Bambu Lab H2D (…0002))'
+    assert fg.main(['learned']) == 0 and [l for l in capsys.readouterr().out.split('\n') if l.startswith('Bambu')] == ['Bambu Lab H2D (…0001)', 'Bambu Lab H2D (…0002)', 'Bambu Lab A1']
+    assert fg.main(['learned', '--forget', 'C3']) == 1 and capsys.readouterr().out == f'C3 is a tray of more than one printer: name one with --printer {both[:-1]}, Bambu Lab A1)\n'
+    for kind in ('--forget', '--forget-dry'):
+        assert fg.main(['learned', kind, 'C3', '--printer', 'Bambu Lab H2D']) == 1 and capsys.readouterr().out == f'C3 is a tray of more than one printer: name one with --printer {both}\n'
+    assert fg.main(['learned', '--forget', '--printer', 'Bambu Lab H2D']) == 1 and capsys.readouterr().out == f'Bambu Lab H2D is more than one printer: name one with --printer {both}\n'
+    assert fg.main(['learned', '--forget-dry', 'C3', '--printer', '0002']) == 0 and capsys.readouterr().out.startswith('the run-dry of C3 on Bambu Lab H2D (…0002) of ')
+    assert fg.main(['learned', '--forget', 'C3', '--printer', 'Bambu Lab H2D (…0001)']) == 0 and capsys.readouterr().out == 'what was learned of C3 on Bambu Lab H2D (…0001) is forgotten\n'
+    assert fg.main(['learned', '--forget', '--printer', 'RIAL-0002']) == 0 and capsys.readouterr().out.startswith('everything learned of Bambu Lab H2D (…0002), kept aside as ')
+    assert fg.main(['learned', '--forget', '--printer', '003']) == 1 and capsys.readouterr().out == 'nothing is learned of a printer 003\n'   # four characters or more: fewer name too many
+    assert set(gn.load()) == {'S1A-SERIAL-0001', 'S2B-SERIAL-0003'} and gn.load()['S1A-SERIAL-0001'] == {}
+
 def test_a_print_sent_right_after_one_finished_is_recorded_and_the_first_counts_as_finished(state):
     benchy()
     def quick(rec, t, before, task):                                                     # FINISH seen twice, 15 s apart: not yet settled
@@ -376,11 +612,11 @@ def test_the_measured_reserve_is_used_only_when_it_is_turned_on(state, monkeypat
     assert fg.main(['learned']) == 0 and 'margin not in use: the setting is off' in capsys.readouterr().out
 
 def test_past_prints_that_fell_short_raise_the_reserve_with_the_measured_reserve_off():
-    """The measured reserve not in use, as it comes: its figure still counts where it is the larger. Nine prints whose
+    """The measured reserve not in use, as it comes: its figure still counts where it is the larger. Nineteen prints whose
     reading fell 150 g for 100 g sliced put the forecast further out than the fixed 30 g covers: a spool the fixed
     reserve calls enough is tight, and the card says why. Never the other way: prints that fell as forecast leave the
     fixed reserve as it is."""
-    short = {'SERIAL': {'C3': {'jobs': [scored(150.0, at=float(i)) for i in range(9)]}}}
+    short = {'SERIAL': {'C3': {'jobs': [scored(150.0, at=float(i)) for i in range(19)]}}}
     c3 = [tray('C3', 135, colour='#0A2989', weight=1000)]
     def row(history, cfg=CFG): return fg.assess(BLUE['filaments'][0], fg.credit([dict(t) for t in c3], {}, gn.corrections('SERIAL', c3, history, cfg)), cfg)
     r = row(short)
@@ -388,8 +624,56 @@ def test_past_prints_that_fell_short_raise_the_reserve_with_the_measured_reserve
     assert r['best'] >= r['need'] + 30                                                         # the fixed reserve alone would have said enough
     assert 'for C3 the reserve is larger than the fixed one' in gn.reserve_words('SERIAL', [r], short, CFG)
     assert row(short, MEASURED)['raised']                                                      # turned on but not yet earned (no reading at empty): the same floor
-    even = {'SERIAL': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(9)]}}}
+    even = {'SERIAL': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(19)]}}}
     r = row(even); assert (r['raised'], r['reserve']) == (False, 30.0) and gn.reserve_words('SERIAL', [r], even, CFG) == ''
+
+def test_the_card_names_a_reserve_that_past_prints_raised_with_the_measured_reserve_on_too():
+    """The measured reserve turned on and not yet earned (no reading at empty): the row's reserve is the fixed one, or
+    more where past prints raised it. The card's line on the reserve looked at that only with the setting off, and with
+    it on called a reserve of 44 g "the fixed one". It names the rows that were raised, then the fixed ones, then
+    what the measured reserve still lacks."""
+    short = {'S': {'C3': {'jobs': [scored(150.0, at=float(i)) for i in range(19)]}}}
+    raised = fg.assess(BLUE['filaments'][0], fg.credit([tray('C3', 135, colour='#0A2989', weight=1000)], {}, gn.corrections('S', [tray('C3', 135, colour='#0A2989', weight=1000)], short, MEASURED)), MEASURED)
+    assert (raised['measured'], raised['raised']) == (False, True) and raised['reserve'] > 30
+    larger, lacks = "for C3 the reserve is larger than the fixed one: its past prints put the printer's figure further out", 'to be measured it still needs readings at empty of 3 spools in one tray, or of 2 in each of two'
+    fixed = {'reserve': 30.0, 'measured': False, 'raised': False, 'trays': [{'label': 'B1'}]}
+    assert gn.reserve_words('S', [raised], short, MEASURED) == f'{larger}; {lacks}'
+    assert gn.reserve_words('S', [raised, fixed], short, MEASURED) == f'{larger}; for the other filaments it is the fixed one; {lacks}'
+    assert gn.reserve_words('S', [fixed], short, MEASURED) == f'the reserve is the fixed one; {lacks}'
+    dries = [empty_at(r, 50.0 + i, f'S{i}') for i, r in enumerate((20.0, 22.0, 18.0))]
+    earned = {'S': {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(9)], 'dry': dries}}}
+    measured, up = {'reserve': 5.0, 'measured': True, 'trays': [{'label': 'C3'}]}, {'reserve': 44.0, 'measured': False, 'raised': True, 'trays': [{'label': 'A2'}]}
+    assert gn.reserve_words('S', [measured, up, fixed], earned, MEASURED) == ('for C3 the reserve is measured from 9 scored prints and readings at empty of 3 spools; '
+        "for A2 the reserve is larger than the fixed one: its past prints put the printer's figure further out; for the other filaments it is the fixed one")
+
+def test_one_print_that_fell_short_among_fewer_than_nineteen_does_not_raise_the_reserve():
+    """With 9 to 18 scored prints the bound of one in ten is the single largest score. Eight prints fell as forecast and
+    one of 20 g fell 10 g further (a flush before the first layer): 10 g on 40, a quarter, and an 800 g print on a
+    spool reading 900 g, enough by 1.3.0's rules with a reserve of 80 g, was tight with one of 205 g. The floor counts
+    from 19 scored prints on, where one print no longer sets it."""
+    def history(true, odd): return {'S': {'C3': {'jobs': [scored(101.0, at=float(i), learned=101.0) for i in range(true)] + [scored(30.0, 20.0, at=50.0 + i) for i in range(odd)]}}}
+    c3 = [tray('C3', 900, weight=1000)]
+    def row(h, cfg=CFG): return fg.assess(fil(800), fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, h, cfg)), cfg)
+    for true in (8, 12, 17):
+        r, est = row(history(true, 1)), gn.estimates(history(true, 1)['S'])
+        assert est['printer']['q'] == pytest.approx(0.25) and est['trays']['C3']['floor'] is None                # the margin is there, for the measured reserve to use
+        assert (r['status'], r['raised'], r['reserve']) == ('OK', False, pytest.approx(r['need'] / 10)) and not row(history(true, 1), MEASURED)['raised']
+    r = row(history(18, 1)); assert (r['status'], r['raised']) == ('OK', False) and gn.estimates(history(18, 1)['S'])['trays']['C3']['floor'] == 0.0   # 19: the second largest
+    r = row(history(17, 2)); assert (r['status'], r['raised'], r['reserve']) == ('TIGHT', True, pytest.approx(0.25 * 820))                              # two of 19 that fell short alike do
+    own = history(19, 0); own['S']['B1'] = {'jobs': [scored(101.0, at=80.0 + i, learned=101.0) for i in range(8)] + [scored(30.0, 20.0, at=90.0)]}
+    b1 = gn.estimates(own['S'])['trays']['B1']                                                 # a tray's own nine, one of them odd: their largest sets its margin, not its floor
+    assert (b1['q'], b1['floor']) == (pytest.approx(0.25), 0.0)
+
+def test_the_floor_is_the_forecasts_own_figure_without_the_measured_reserves_minimum():
+    """The measured reserve in use is never below 5 g or 2 % of the need. That minimum is its own: it lifted a fixed reserve
+    of 2 g to 5 g, with "past prints put the figure up to 5 g out", when every past print had fallen long."""
+    long = {'S': {'C3': {'jobs': [scored(101.0, at=float(i), learned=106.0) for i in range(19)]}}}   # each forecast 5 g more than fell
+    c3, small = [tray('C3', 23.5, weight=1000)], dict(CFG, spool_reserve_pct=0)             # the user's own reserve: 10 % of the need, 2 g
+    def row(h, cfg): return fg.assess(fil(20), fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, h, cfg)), cfg)
+    assert gn.estimates(long['S'])['trays']['C3']['floor'] == pytest.approx(-5 / 120)
+    r = row(long, small)
+    assert (r['status'], r['raised'], r['reserve']) == ('OK', False, pytest.approx(r['need'] / 10)) and r['reserve'] < 5 and 'past prints' not in r['note']
+    assert gn.reserve_words('S', [r], long, small) == '' and row({}, small)['status'] == 'OK'
 
 def test_no_answer_is_looser_than_1_3_0s_until_the_reserve_is_measured():
     """Over random histories, with spools of 250 g to 3 kg, readings that tie or nearly tie in whole grams, and a print
@@ -452,6 +736,31 @@ def test_a_change_in_a_trays_readings_restarts_what_is_learned_of_it(state, monk
     assert len(gn.estimates({'C3': h})['trays']['C3']['rated']) == 3
     monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(OSError('no Bambu Studio here')))
     fg.main(['learned']); assert 'a change in its readings was noticed on' in capsys.readouterr().out
+
+def test_a_change_in_forecast_errors_keeps_what_a_tray_reads_at_empty_and_restarts_the_measured_reserve():
+    """A change is found in how far the reading falls for a print: it says nothing of what the tray reads when a spool is
+    empty. C3's spool weighed near empty (it read 20 g more than it held) keeps C3, reading 105 g, counted as 85 g after
+    a change found, and B4, which takes the printer's 20 g, too: both counted as 105 g again. The measured reserve does
+    start again: it is earned on the prints and the readings at empty since the change."""
+    weighed = {'at': 5.0, 'reading': 120.0, 'weight': 100.0, 'spool': {'id': 'WEIGHED', 'type': 'PLA', 'colour': '#C12E1F', 'fid': 'GFA00', 'weight': 1000.0}}
+    change = {'at': 100.0, 'found': 130.0, 'job': 'J100'}
+    h = {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(12)] + [scored(101.0, at=100.0 + i) for i in range(3)], 'weighs': [weighed], 'changes': [change]}}
+    trays = [dict(tray('C3', 105, weight=1000), spool='ANOTHER'), dict(tray('B4', 105, weight=1000), spool='IN B4')]
+    fixes = gn.corrections('S', trays, {'S': h})
+    assert fixes['C3']['credited'] == fixes['B4']['credited'] == 85 and 'read up to 20 g when empty' in fixes['C3']['evidence']
+    t = gn.estimates(h)['trays']['C3']
+    assert len(t['scores']) == len(t['rated']) == 3 and t['q'] is None                         # the rate, the scores and the margin did start again
+    dries = lambda at: [empty_at(r, at + i, f'S{at:g}{i}') for i, r in enumerate((20.0, 22.0, 18.0))]
+    earned = {'C3': {'jobs': [scored(101.0, at=float(i)) for i in range(12)], 'dry': dries(20.0)}}
+    row = lambda h: fg.assess(fil(60), fg.credit([dict(trays[0])], {}, gn.corrections('S', trays[:1], {'S': h}, MEASURED)), MEASURED)
+    a = 20 + gs.t_quantile(0.9, 2) * 2 * (4 / 3) ** 0.5
+    assert (row(earned)['measured'], row(earned)['reserve'], row(earned)['best']) == (True, 5.0, pytest.approx(105 - a))
+    after = {'C3': dict(earned['C3'], changes=[change], jobs=earned['C3']['jobs'] + [scored(101.0, at=100.0 + i) for i in range(9)])}
+    r, est = row(after), gn.estimates(after)                                                   # nine scored prints since the change, no reading at empty since
+    assert (r['measured'], r['reserve'], r['best']) == (False, 30.0, pytest.approx(105 - a)) and est['printer']['df'] == 0 and len(est['trays']['C3']['spools']) == 3
+    assert 'to be measured it still needs readings at empty of 3 spools in one tray' in gn.reserve_words('S', [r], {'S': after}, MEASURED)
+    after['C3']['dry'] = dries(20.0) + dries(200.0)                                             # and three spools run dry since: earned anew
+    assert row(after)['measured'] and gn.estimates(after)['printer']['df'] == 2
 
 def test_a_gauge_that_counts_too_little_is_counted_lower_even_with_a_reading_at_empty():
     """Found by the simulation: a reading at empty from before says nothing of a spool fed since by a gauge that
@@ -520,11 +829,49 @@ def test_a_tray_with_no_reading_at_empty_of_its_own_takes_the_printers():
     assert (est['trays']['A2']['a'], est['trays']['A2']['a_from']) == (25.0, 'printer') and est['blank']['a'] == 25.0
     assert (est['trays']['A3']['a'], est['trays']['A1']['a']) == (25.0, 25.0)                # never less than the printer's while it has few of its own
 
+def test_spools_seen_feeding_above_the_printers_reading_at_empty_do_not_end_a_trays_use_of_it():
+    """C3 ran dry twice, reading 20 and 21 g. B4 has no reading at empty of its own and takes the printer's: reading
+    105 g it is counted as 84 g. After B4 had fed three spools down to 41 to 45 g, which says nothing against 21 g, it
+    counted as a tray with a figure of its own, had none, and read 105 g again. Only a spool seen feeding at or below
+    the printer's figure speaks of it, and a tray with no exact reading of its own keeps the printer's."""
+    h = {'C3': {'dry': [empty_at(20.0, 50.0, 'X'), empty_at(21.0, 60.0, 'Y')]}, 'B4': {'seen': [{'at': 70.0 + i, 'reading': 41.0 + 2 * i, 'spool': {'id': f'B{i}'}} for i in range(3)]}}
+    b4 = gn.estimates(h)['trays']['B4']
+    assert (b4['a'], b4['a_from']) == (21.0, 'printer') and gn.corrections('S', [tray('B4', 105, weight=1000)], {'S': h})['B4']['credited'] == 84
+    h['B4']['seen'] = [{'at': 70.0 + i, 'reading': 5.0 + i, 'spool': {'id': f'B{i}'}} for i in range(12)]           # even a dozen fed far below it: without an exact reading the printer's stays
+    est = gn.estimates(h); assert (est['trays']['B4']['a'], est['trays']['B4']['a_from']) == (est['printer']['a'], 'printer') == (20.0, 'printer')   # the printer's, by all its spools: one in ten above it
+    h['B4'] = {'dry': [empty_at(10.0, 65.0, 'Z')], 'seen': [{'at': 70.0 + i, 'reading': 15.0 + 3 * i, 'spool': {'id': f'B{i}'}} for i in range(2)]}
+    b4 = gn.estimates(h)['trays']['B4']                                                          # its own run-dry at 10 g and two spools fed below 21 g: its own figure
+    assert (b4['a'], b4['a_from']) == (10.0, 'own')
+    h['B4']['seen'] = [{'at': 70.0 + i, 'reading': 41.0 + 2 * i, 'spool': {'id': f'B{i}'}} for i in range(2)]        # fed above it: one of its own is not three
+    assert gn.estimates(h)['trays']['B4']['a'] == 21.0
+
 def test_one_odd_print_is_not_a_change_and_two_that_agree_are():
     steady = [{'n': 100.0, 'fell': 100.0 + e, 'learned': 100.0} for e in (0, 1, -1, 0, 1, 0, -1, 0, 1, 0, 0, -1)]
     odd = {'n': 100.0, 'fell': 110.0, 'learned': 100.0}
     assert gn.change_found(steady + [odd]) is None and gn.change_found(steady + [odd] + steady[:2]) is None
     assert gn.change_found(steady + [odd, odd]) == len(steady)
+
+STEADY = (0, 1, -1, 0, 1, 0, -1, 0, 1, 0, 0, -1)
+
+def steady_scores(k, start=0):
+    return [{'n': 100.0, 'fell': 100.0 + STEADY[(start + i) % 12], 'learned': 100.0, 'applied': 100.0} for i in range(k)]
+
+@pytest.mark.parametrize('before', [3, 12, 50])
+@pytest.mark.parametrize('percent', [30, 50, 100, 150])
+def test_one_odd_print_is_not_a_change_however_far_off_and_whatever_follows(before, percent):
+    """A 100 g print whose reading fell 130 to 250 g (a purge, a flush on load) after 3, 12 or 50 prints that fell as
+    forecast, and then up to 12 more that do: no change is found at any of them. The run before took the odd value
+    whole into its spread, so that the run begun after it won three to five prints later, and all that was learned of
+    the tray stopped counting."""
+    scores = steady_scores(before) + [{'n': 100.0, 'fell': 100.0 + percent, 'learned': 100.0, 'applied': 100.0}]
+    for after in range(13): assert gn.change_found(scores + steady_scores(after, before + 1)) is None, f'{after} prints after the odd one'
+
+@pytest.mark.parametrize('before', [3, 12, 50])
+def test_two_prints_in_a_row_that_are_off_alike_are_a_change(before):
+    """30 or 150 % off after 3, 12 or 50 steady prints; 8 % off once there are 12 to tell it from (3 do not)."""
+    for off in (8.0, 30.0, 150.0)[before < 12:]:
+        two = [{'n': 100.0, 'fell': 100.0 + off + i, 'learned': 100.0, 'applied': 100.0} for i in (0, 1)]
+        assert gn.change_found(steady_scores(before) + two) == before
 
 def test_with_learning_off_nothing_learned_is_read(state, monkeypatch):
     def never(*a, **k): raise AssertionError('learning was read')
@@ -532,19 +879,36 @@ def test_with_learning_off_nothing_learned_is_read(state, monkeypatch):
     running(monkeypatch, blue_reads(110)); res = fg.evaluate(BLUE, dict(CFG, learn=False), 'Benchy')
     assert res['rows'][0]['status'] == 'TIGHT' and res['printer']['reserve'] is None and 'weigh' not in res and not res['rows'][0]['measured']
 
+def weighed_before(reads=110, held_less=30.0):
+    """(helpers.weighed_before as printer S's history, the row a print of 85.3 g then gets with the measured reserve on,
+    C3 reading `reads` g)."""
+    history, c3 = {'S': {'C3': weighed_history(held_less)}}, [tray('C3', reads, colour='#0A2989', weight=1000.0)]
+    return history, fg.assess(BLUE['filaments'][0], fg.credit([dict(t) for t in c3], {}, gn.corrections('S', c3, history, MEASURED)), MEASURED)
+
 def test_a_weigh_in_is_asked_for_only_when_it_would_settle_the_answer(state):
+    """A weigh-in can only lower what a spool is counted with, or replace an earlier weigh-in of it. With the settings as
+    they come the reserve is the fixed one and does not move: C3 reading 110 g for a print of 85.3 g was offered a
+    weigh-in, the spool weighed at its full 110 g, and the answer stayed "tight". Offered now only where the row used
+    the measured reserve and would be enough by its own need and reserve were the spool to hold what it reads: that
+    is, where an earlier weigh-in of this spool is what keeps it short."""
     row = fg.assess(fil(85.3), fg.credit([dict(tray('C3', 110, weight=1000), spool=TAG)], {}), CFG)
-    assert row['status'] == 'TIGHT' and gn.weigh_offer('S', [row], CFG, now=1e6)['label'] == 'C3'   # 25 g to spare: enough unless the reading runs high
-    for quiet in (dict(CFG, ok_seconds=0), dict(CFG, learn=False)): assert gn.weigh_offer('S', [row], quiet, now=1e6) is None
-    hopeless = fg.assess(fil(105.0), fg.credit([dict(tray('C3', 108, weight=1000), spool=TAG)], {}), CFG)
-    assert hopeless['status'] == 'TIGHT' and gn.weigh_offer('S', [hopeless], CFG, now=1e6) is None   # 3 g to spare even if the reading is true
-    entered = fg.assess(fil(85.3), fg.credit([dict(tray('C3', 110, weight=1000), entered=1.0)], {}), CFG)
-    assert gn.weigh_offer('S', [entered], CFG, now=1e6) is None                                         # an amount entered by hand: nothing to weigh against
+    assert row['status'] == 'TIGHT' and not row['measured'] and gn.weigh_offer('S', [row], CFG, now=1e6) is None and gn.weigh_offer('S', [row], MEASURED, now=1e6) is None
+    history, row = weighed_before(); gn.save(history)
+    assert (row['status'], row['measured'], row['reserve'], row['best']) == ('SHORT', True, 5.0, 80.0)      # counted as 80 g by the weigh-in, where its reading less 4 g would do
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6)['label'] == 'C3' and gn.weigh_offer('S', [row], CFG, now=1e6)['label'] == 'C3'   # the row's own reserve decides, whatever the setting says now
+    for quiet in (dict(MEASURED, ok_seconds=0), dict(MEASURED, learn=False)): assert gn.weigh_offer('S', [row], quiet, now=1e6) is None
+    history, at_empty = weighed_before(reads=92, held_less=0); gn.save(history)               # short by what the tray reads at empty: no weight on a scale lifts that
+    assert (at_empty['status'], at_empty['measured']) == ('TIGHT', True) and at_empty['best'] < 92 and gn.weigh_offer('S', [at_empty], MEASURED, now=1e6) is None
+    history, hopeless = weighed_before(reads=88); gn.save(history)                             # short even if it holds what it reads
+    assert hopeless['status'] == 'SHORT' and gn.weigh_offer('S', [hopeless], MEASURED, now=1e6) is None
+    history, row = weighed_before(); gn.save(history)
+    entered = dict(row, trays=[dict(row['trays'][0], entered=1.0)])
+    assert gn.weigh_offer('S', [entered], MEASURED, now=1e6) is None                            # an amount entered by hand: nothing to weigh against
     gn.asked('S', 'C3', now=1e6)
-    other = fg.assess(fil(85.3), fg.credit([dict(tray('B1', 110, weight=1000))], {}), CFG)
-    assert gn.weigh_offer('S', [other], CFG, now=1e6 + 3600) is None                                    # once a day in all
-    assert gn.weigh_offer('S', [row], CFG, now=1e6 + 2 * 86400) is None and gn.weigh_offer('S', [other], CFG, now=1e6 + 2 * 86400)['label'] == 'B1'   # once a week a tray
-    assert gn.weigh_offer('S', [row], CFG, now=1e6 + 8 * 86400)['label'] == 'C3'
+    other = dict(row, trays=[dict(row['trays'][0], label='B1')]); h = gn.load(); h['S']['B1'] = h['S']['C3']; gn.save(h)
+    assert gn.weigh_offer('S', [other], MEASURED, now=1e6 + 3600) is None                       # once a day in all
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 2 * 86400) is None and gn.weigh_offer('S', [other], MEASURED, now=1e6 + 2 * 86400)['label'] == 'B1'   # once a week a tray
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6 + 8 * 86400)['label'] == 'C3'
 
 def test_a_weighed_spool_is_counted_with_no_more_than_it_held(state):
     spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}
@@ -629,13 +993,15 @@ def test_learning_that_fails_costs_no_check_and_the_answer_says_so(state, monkey
 def test_no_weigh_in_is_offered_while_a_job_is_on_the_printer(state, monkeypatch):
     """Its readings are moving: the review weighed a spool after the running print had taken 60 g of it, against the
     reading the card had shown before."""
+    history, row = weighed_before(); gn.save({'SERIAL': history['S']})
     for busy in fg.BUSY:
-        running(monkeypatch, dict(blue_reads(110), gcode_state=busy)); res = fg.evaluate(BLUE, CFG, 'Benchy')
-        assert res['rows'][0]['status'] == 'TIGHT' and 'weigh' not in res
+        running(monkeypatch, dict(blue_reads(110), gcode_state=busy)); res = fg.evaluate(BLUE, MEASURED, 'Benchy')
+        assert res['rows'][0]['status'] in ('SHORT', 'UNKNOWN') and 'weigh' not in res
     for at_rest in ('IDLE', 'FINISH', 'FAILED'):
-        running(monkeypatch, dict(blue_reads(110), gcode_state=at_rest)); assert fg.evaluate(BLUE, CFG, 'Benchy')['weigh']['label'] == 'C3'
-    row = fg.assess(fil(85.3), fg.credit([dict(tray('C3', 110, weight=1000), spool=TAG)], {}), CFG)
-    assert gn.weigh_offer('S', [row], CFG, now=1e6, busy=True) is None and gn.weigh_offer('S', [row], CFG, now=1e6)['label'] == 'C3'
+        running(monkeypatch, dict(blue_reads(110), gcode_state=at_rest)); assert fg.evaluate(BLUE, MEASURED, 'Benchy')['weigh']['label'] == 'C3'
+        assert 'weigh' not in fg.evaluate(BLUE, CFG, 'Benchy')                                 # as the settings come: none, at rest or not
+    gn.save(history)
+    assert gn.weigh_offer('S', [row], MEASURED, now=1e6, busy=True) is None and gn.weigh_offer('S', [row], MEASURED, now=1e6)['label'] == 'C3'
 
 def test_a_mistaken_weigh_in_can_be_taken_back_and_the_rest_stays(state, monkeypatch, capsys):
     """A wrong weight for a spool near empty is a reading at empty for good, and lowers every tray on the printer:

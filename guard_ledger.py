@@ -252,13 +252,16 @@ def candidates(name, layers, slices, labels=None):
     return [s for s in fit if s.get('sent') == last] if last else fit
 
 def match_slice(name, layers, slices, labels=None):
-    """The slice a job was made from: the newest of its candidates when they all need the same (alike), else None. None
-    also when nothing fits it: not sliced on this computer while the guard watched, and not counted. Two plates that fit
-    alike and need differently (two plates of one project with the same layers, a plate sliced again) are told apart
-    only by a send that offered one and not the other. Until then which of them the printer runs is not guessed:
-    owed() and draws() count the one that needs most (versions), and learning records none (guard_learn.Recorder)."""
+    """The slice a job was made from: the newest of its candidates when they all need the same (alike) or are all slices
+    of one plate, else None. None also when nothing fits it: not sliced on this computer while the guard watched, and
+    not counted. Two plates that fit alike and need differently (two plates of one project with the same layers) are
+    told apart only by a send that offered one and not the other. Until then which of them the printer runs is not
+    guessed: owed() and draws() count the one that needs most (versions), and learning records none
+    (guard_learn.Recorder). A plate sliced again to need differently is matched to its newest slice as before:
+    owed() and draws() count the one of its slices that needs most, and learning keeps its record as not sound."""
     c = candidates(name, layers, slices, labels)
-    return c[0] if c and all(alike(s, c[0]) for s in c) else None
+    one_plate = len({(s['title'], s.get('plate')) for s in c}) == 1
+    return c[0] if c and (one_plate or all(alike(s, c[0]) for s in c)) else None
 
 def versions(status, slices):
     """The slices the job the printer shows may have been made from: its candidates, and the earlier slices of their

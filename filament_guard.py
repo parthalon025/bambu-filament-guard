@@ -16,8 +16,9 @@ short. The card comes back beside the "Send print job" dialog while a warning st
                                        or a command line that cannot be read: one line says why).
   filament_guard.py trays              the spools every known printer reports
   filament_guard.py learned [--forget [TRAY]] what was learned from previous prints, per tray (--forget: start again,
-                                       for one tray only when named; --forget-weigh TRAY: take back that tray's latest
-                                       weigh-in; --printer names the printer where two have the tray)
+                                       for one tray only when named; --forget-weigh TRAY, --forget-dry TRAY: take back
+                                       that tray's latest weigh-in, or run-dry; --printer names the printer where two
+                                       have the tray, and with --forget alone has that printer only forgotten)
   filament_guard.py selftest           can the guard read this Bambu Studio and reach the printers? Exit code 1 = no
   filament_guard.py watch              the guard itself (what the shortcut runs; --no-start-line: setup's card says it)
   filament_guard.py setup              install, and say so on a card (what Install.cmd of the packaged guard runs)
@@ -670,9 +671,14 @@ def local_address(text):
     except ValueError: return None
     return text if a.version == 4 and not (a.is_global or a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved) else None
 
+BAMBU_DEVICE = ['urn', 'bambulab-com', 'device', '3dprinter']         # how a Bambu printer's announcement names its kind, before the version
+
 def discover(want, seconds=8.0):
     """{serial: ip} of those of the printers `want` (serials) that announce themselves on the LAN (SSDP notices on UDP
-    2021 / 1990). Only a notice whose NT is Bambu's counts: other devices announce themselves on these ports too.
+    2021 / 1990). Only a notice of Bambu's kind of device counts, where it names one (NT, or ST in an answer to a
+    search): other devices announce themselves on these ports too. The kind is "urn:bambulab-com:device:3dprinter"
+    with a version after it (":1"), as UPnP device types have; asked for without the version, to the letter, no
+    printer that sends one would ever have been found, and no announcement of a printer was at hand to test with.
     An announcement is not authenticated, and the access code is sent to the address it names. So it counts only for
     a serial that was asked for, and only with a local address (local_address): its Location, taken as it came, let
     one packet from any device on the network name a host on the internet. A device on the network that names itself
@@ -691,9 +697,9 @@ def discover(want, seconds=8.0):
         for s in socks:
             try: data, addr = s.recvfrom(4096)
             except OSError: continue
-            h = {k.strip().lower(): v.strip() for k, v in (l.split(':', 1) for l in data.decode('utf-8', 'replace').split('\r\n') if ':' in l)}
-            where = local_address(h.get('location') or addr[0])
-            if h.get('usn') in want and where and h.get('nt', '').lower() == 'urn:bambulab-com:device:3dprinter': found[h['usn']] = where
+            h = {k.strip().lower(): v.strip() for k, v in (l.split(':', 1) for l in data.decode('utf-8', 'replace').splitlines() if ':' in l)}
+            where, kind = local_address(h.get('location') or addr[0]), (h.get('nt') or h.get('st') or '').lower()
+            if h.get('usn') in want and where and (not kind or kind.split(':')[:4] == BAMBU_DEVICE): found[h['usn']] = where
     for s in socks: s.close()
     return found
 
@@ -936,17 +942,19 @@ def assess(fil, trays, cfg, times=1):
     # A spool whose full weight the printer does not report counts as a 1 kg spool, and so does one whose amount was
     # entered by hand: that figure rests on a kitchen scale and a typed empty-spool weight, and its "full weight" is
     # only the amount first entered. Either had nothing of the spool for a reserve, or 3 % of what was typed.
-    full = max(1000.0 if t.get('entered') or not t.get('weight') else t['weight'] for t in group)
+    full = max(max(1000.0, t.get('weight') or 0.0) if t.get('entered') or not t.get('weight') else t['weight'] for t in group)   # at least 1 kg, never less than was entered: 3 kg entered kept 90 g before, and keeps it
     reserve = max(need * cfg['margin_pct'] / 100.0, full * cfg['spool_reserve_pct'] / 100.0)
-    # Measured from the guard's own past forecasts (guard_learn), within its floor. In use ('margin': the setting on, and
-    # earned) it replaces the fixed reserve and may be smaller. Otherwise ('floor') it can only raise the fixed one:
-    # where past prints fell further short than the fixed reserve covers, the answer must not be the looser of the two.
+    # Measured from the guard's own past forecasts (guard_learn). In use ('margin': the setting on, and earned) it
+    # replaces the fixed reserve and may be smaller, within its own minimum of 5 g and 2 % of the need. Otherwise
+    # ('floor') it can only raise the fixed one: where past prints fell further short than the fixed reserve covers, the
+    # answer must not be the looser of the two. The minimum is not part of that: it lifted a fixed reserve of 2 g to
+    # 5 g, as "past prints", when every past print had fallen long.
     fixed, floors = reserve, [t['floor'] for t in group if t.get('floor') is not None]
     if group[0].get('margin') is not None or floors:
         import guard_learn
         floor_g, floor_share = guard_learn.RESERVE_FLOOR
-        measure = lambda q: max(floor_g, floor_share * need, q * (row['sliced'] + guard_learn.MARGIN_K))
-        reserve = measure(group[0]['margin']) if group[0].get('margin') is not None else max(fixed, measure(max(floors)))
+        forecast = lambda q: q * (row['sliced'] + guard_learn.MARGIN_K)
+        reserve = max(floor_g, floor_share * need, forecast(group[0]['margin'])) if group[0].get('margin') is not None else max(fixed, forecast(max(floors)))
     row['reserve'], row['measured'], row['raised'] = reserve, group[0].get('margin') is not None, group[0].get('margin') is None and reserve > fixed
     # Two spools hold it together only where the AMS goes on from one to the other by itself: the spools of one filament
     # (same_filament), both in an AMS. The sum of any others once read "AMS auto refill must be on" across an AMS tray
@@ -2181,7 +2189,7 @@ def setup():
     and the card takes the line's place. A second double click meanwhile must not install beside the first: setup
     holds a named mutex of its own while it installs (the guard's own is held by whichever guard runs), and one that
     finds it held leaves; the line of the first is on the screen."""
-    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, 'w')       # pythonw has no console to print to
+    plain_output()                                                               # pythonw has no console to print to
     mutex = sole_guard(MUTEX + '-setup')
     if mutex is None: return 0
     def installed(start_line=False):         # no console shows it: whatever kept install from its end is said on the card, and in the log
@@ -2257,7 +2265,18 @@ def check(a, cfg):
         guard.deliver(max(results, key=exit_code), full=True); guard.loop()
     return max(exit_code(r) for r in results)
 
+def plain_output():
+    """Makes printing unable to fail on what is printed. Without a console (pythonw) there is nowhere to print: the
+    output goes to nothing. To nothing, and through a pipe, Python writes in the ANSI code page, and a Windows user
+    name, a folder or a project named outside it raised UnicodeEncodeError: for C:\\Users\\Łukasz on an English Windows
+    that ended Install.cmd once the shortcut was made, before any guard was started. Such a character is written "?"."""
+    if sys.stdout is None: sys.stdout = sys.stderr = open(os.devnull, 'w', encoding='utf-8', errors='replace')
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            with contextlib.suppress(Exception): stream.reconfigure(errors='replace')
+
 def main(argv=None):
+    plain_output()
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0]); sub = ap.add_subparsers(dest='cmd')
     c = sub.add_parser('check'); c.add_argument('file', nargs='?'); c.add_argument('--times', type=number_of_prints, default=1)
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')
@@ -2265,7 +2284,8 @@ def main(argv=None):
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
     forgets.add_argument('--forget-weigh', metavar='TRAY', help="take back that tray's latest weigh-in (e.g. C3): the rest of what was learned stays")
-    learned.add_argument('--printer', help='with --forget TRAY or --forget-weigh TRAY: the printer, by serial or model, when more than one has that tray')
+    forgets.add_argument('--forget-dry', metavar='TRAY', help="take back that tray's latest run-dry (e.g. C3), when it was none: the rest of what was learned stays")
+    learned.add_argument('--printer', help='with --forget TRAY, --forget-weigh TRAY or --forget-dry TRAY: the printer, by model, serial or the last four characters of its serial, when more than one has that tray; with --forget alone: forget that printer only')
     for name in ('install', 'uninstall', 'setup', 'status', 'stop', 'trays', 'selftest'): sub.add_parser(name)
     try: a = ap.parse_args(argv)
     except SystemExit as e: raise SystemExit(3 if e.code == 2 else e.code)        # argparse ends a command line it cannot read with 2, which is "not enough" to a script that gates on `check`
@@ -2286,10 +2306,11 @@ def main(argv=None):
         return 1 if any(mark is False for mark, _ in lines) else 0
     if a.cmd == 'learned':
         import guard_learn
-        try: names = {p['serial']: p['model'] for p in known_printers(bs_conf())}
+        try: names = {p['serial']: p['name'] for p in known_printers(bs_conf())}    # the model, with the end of the serial where two share one
         except (OSError, ValueError): names = {}
-        if a.forget is not None or a.forget_weigh:
-            try: print(guard_learn.forget_weigh(a.forget_weigh, a.printer, names) if a.forget_weigh else guard_learn.forget(a.forget or None, a.printer, names), 'is forgotten'); return 0
+        if a.forget is not None or a.forget_weigh or a.forget_dry:
+            try: print(guard_learn.forget_weigh(a.forget_weigh, a.printer, names) if a.forget_weigh else guard_learn.forget_dry(a.forget_dry, a.printer, names) if a.forget_dry
+                       else guard_learn.forget(a.forget or None, a.printer, names), 'is forgotten'); return 0
             except ValueError as e: print(e); return 1
         try: lines = guard_learn.report(guard_learn.load(), names, cfg.get('learn'), cfg)
         except Exception as e:               # a history that cannot be shown must still say so, and how to start again
