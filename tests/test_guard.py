@@ -1071,6 +1071,17 @@ def test_the_self_test_fails_on_a_setting_that_is_not_in_use(state, monkeypatch)
     assert fg.selftest(fg.load_config())[0] == wrong                                      # also where Bambu Studio's configuration is not found
 
 @pytest.mark.windows
+def test_the_self_test_no_longer_fails_on_a_setting_put_right_from_the_menu(state, monkeypatch):
+    """popup_on written wrongly by hand: the self-test fails on it. A warning ticked in the icon's menu writes a list the
+    guard can use; the self-test of the same run went on failing on the line found at the start."""
+    import guard_ui
+    monkeypatch.setattr(fg, 'bs_conf', no_studio); monkeypatch.setattr(guard_ui, 'studio_windows', lambda *a: {})
+    (state / 'config.json').write_text('{"popup_on": "SHORT", "margin_pct": "25"}'); guard = guard_with(fg.load_config())
+    assert [text.split()[0] for mark, text in fg.selftest(guard.cfg)[:2]] == ['margin_pct', 'popup_on']
+    guard.toggle_warning('UNKNOWN')
+    assert [text.split()[0] for mark, text in fg.selftest(guard.cfg)[:2]] == ['margin_pct', "Bambu"] and fg.load_config()['_wrong'] == guard.cfg['_wrong']
+
+@pytest.mark.windows
 def test_the_guard_says_at_its_start_that_its_settings_cannot_be_read(state, monkeypatch):
     """A comma too many in config.json: the defaults are in use, and the first card says so, where one line in the log did."""
     (state / 'config.json').write_text('{"margin_pct": 25,}')

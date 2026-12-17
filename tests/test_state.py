@@ -71,6 +71,43 @@ def test_a_setting_of_the_wrong_kind_falls_back_to_its_default_alone_and_is_name
     cfg['ok_seconds'] = 0; fg.save_config(cfg, 'ok_seconds')
     assert '_wrong' not in json.load(open(fg.CONFIG))                                    # what was wrong is said, never saved
 
+def test_a_name_that_is_no_setting_and_a_serial_that_is_no_printers_are_named(state, monkeypatch):
+    """"margin_pc": 25 for margin_pct was passed over without a word, and the margin stayed 10; an address given under a
+    serial number that is no printer's in Bambu Studio (a slip, or small letters) was never used, and the card went on
+    saying "not announcing itself". Both are named with the settings that are not in use, and a serial number is that
+    printer's in any case of letters. With Bambu Studio's configuration not to be read, nothing is said of serials."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'SERIAL0001': 'code', 'SERIAL0002': 'code'}})
+    (state / 'config.json').write_text(json.dumps({'margin_pc': 25, 'Margin_pct': 30, 'spool_reserve_pct': 5,
+                                                  'printers': {'serial0001': '192.0.2.50', 'SERIAL0002': {'ip': '192.0.2.51'}, 'SERIAL0003': '192.0.2.52'}}))
+    cfg = fg.load_config()
+    assert (cfg['margin_pct'], cfg['spool_reserve_pct']) == (10, 5)
+    assert cfg['_wrong'] == ['"margin_pc" in config.json is no setting of the guard: it is not used', '"Margin_pct" in config.json is no setting of the guard: it is not used',
+                             'printers in config.json: Bambu Studio holds no LAN access code for a printer …0003: its address is not used']
+    assert [mark for mark, line in fg.settings_note(cfg)[1]] == [False, False, False, None] and '_wrong' in fg.load_config()
+    assert (fg.printer_ip('SERIAL0001', cfg), fg.printer_ip('SERIAL0002', cfg)) == ('192.0.2.50', '192.0.2.51')    # written in small letters: this printer's all the same
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {})                                       # no printer known: no address can be used
+    assert sum('holds no LAN access code' in line for line in fg.load_config()['_wrong']) == 3
+    for unreadable in (lambda: open(os.path.join(str(state), 'no such file')), lambda: ['not', 'a', 'configuration']):
+        monkeypatch.setattr(fg, 'bs_conf', unreadable)
+        assert fg.load_config()['_wrong'] == cfg['_wrong'][:2]                           # which printers there are cannot be told: the self-test says that
+
+def test_a_setting_put_right_is_no_longer_named_as_not_in_use(state):
+    """What is wrong in config.json is found when the guard starts, and was named until it stopped: after the setting
+    was changed in the icon's menu, which writes a value the guard can use, the self-test of that run still failed on
+    it. Saving a setting takes its line away; the lines of the others, and one that could not be saved, stay."""
+    (state / 'config.json').write_text('{"margin_pct": "25", "ok_seconds": "8", "learn": 0, "margin_pc": 5}'); cfg = fg.load_config()
+    assert [line.split()[0] for line in cfg['_wrong']] == ['margin_pct', 'ok_seconds', 'learn', '"margin_pc"']
+    cfg['ok_seconds'] = 0; fg.save_config(cfg, 'ok_seconds')
+    assert [line.split()[0] for line in cfg['_wrong']] == ['margin_pct', 'learn', '"margin_pc"'] and cfg['_wrong'] == fg.load_config()['_wrong']
+    (state / 'config.json').write_text('{"margin_pct": "25", "learn": 0, "margin_pc": 5,}'); cfg['learn'] = False
+    with pytest.raises(OSError): fg.save_config(cfg, 'learn')
+    assert [line.split()[0] for line in cfg['_wrong']] == ['margin_pct', 'learn', '"margin_pc"']                   # not saved: still as it was found
+    (state / 'config.json').write_text('{"margin_pct": "25", "learn": 0, "margin_pc": 5}')
+    fg.save_config(cfg, 'learn'); fg.save_config(cfg, 'margin_pct')                      # back at its default: the wrong value goes from the file
+    assert cfg['_wrong'] == ['"margin_pc" in config.json is no setting of the guard: it is not used'] == fg.load_config()['_wrong']    # no setting: the menu cannot put it right
+    (state / 'config.json').write_text('{"learn": 0}'); cfg = fg.load_config(); cfg['learn'] = False; fg.save_config(cfg, 'learn')
+    assert '_wrong' not in cfg and fg.load_config() == dict(fg.DEFAULTS, learn=False)
+
 def test_settings_that_are_no_json_object_leave_the_defaults_in_use_and_say_so(state):
     """config.json holding null, a list or a number ended the guard at its start (TypeError), with nothing on screen."""
     for text in ('null', '[1, 2]', '5', '"margin_pct"'):

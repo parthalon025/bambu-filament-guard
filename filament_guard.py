@@ -146,8 +146,9 @@ def load_config():
     """The settings: DEFAULTS, with what config.json holds in their place; with none in the state folder yet, a
     config.json beside the script is brought over first (bring_settings). Every value is checked (SETTINGS,
     fixed_addresses): one that is not what its setting takes leaves that setting alone at its default. cfg['_wrong'] has
-    a line for each, and for a file that cannot be read (and is not there when nothing is wrong): the guard shows them
-    on a card when it starts, the self-test as failures. They are logged here and never saved."""
+    a line for each, for a name that is no setting, for an address under a serial number that is no printer's in Bambu
+    Studio (in any case of letters), and for a file that cannot be read (and is not there when nothing is wrong): the
+    guard shows them on a card when it starts, the self-test as failures. They are logged here and never saved."""
     cfg, wrong = dict(DEFAULTS), []
     try: bring_settings(CONFIG_BEFORE); held, why = config_held()
     except OSError as e: held, why = {}, f'{e.__class__.__name__}: {e}'
@@ -155,7 +156,13 @@ def load_config():
     for key, (fits, what) in SETTINGS.items():
         if key in held and fits(held[key]): cfg[key] = held[key] if key != 'popup_on' else list(dict.fromkeys(s.upper() for s in held[key]))
         elif key in held: wrong.append(f'{key} in config.json is {shown(held[key])}, not {what}: the default is in use')
-    if 'printers' in held: cfg['printers'] = fixed_addresses(held['printers'], wrong)
+    wrong += [f'"{key}" in config.json is no setting of the guard: it is not used' for key in held if key not in SETTINGS and key != 'printers']   # "margin_pc": 25 left the margin at 10 without a word
+    if 'printers' in held:
+        cfg['printers'] = fixed_addresses(held['printers'], wrong)
+        try: known = {s.upper() for s in bs_conf().get('access_code', {})}
+        except Exception: known = None                       # which printers there are cannot be told now: the self-test says that
+        wrong += [f'printers in config.json: Bambu Studio holds no LAN access code for a printer …{serial[-4:]}: its address is not used'
+                  for serial in cfg['printers'] if known is not None and serial.upper() not in known]
     for line in wrong: log(line)
     if wrong: cfg['_wrong'] = wrong
     return cfg
@@ -207,7 +214,8 @@ def save_config(cfg, key=None):
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     held, why = config_held()
     if why: raise SettingsUnreadable(f'config.json cannot be read ({why}), and is not written over: what was written in it by hand would be lost')
-    for k in ([key] if key else [k for k in DEFAULTS if k in cfg]):
+    saved = [key] if key else [k for k in DEFAULTS if k in cfg]
+    for k in saved:
         if cfg[k] == DEFAULTS[k]: held.pop(k, None)
         else: held[k] = cfg[k]
     temp = f'{CONFIG}.{os.getpid()}.new'
@@ -216,6 +224,9 @@ def save_config(cfg, key=None):
         os.replace(temp, CONFIG)
     finally:
         with contextlib.suppress(OSError): os.remove(temp)
+    left = [line for line in cfg.get('_wrong') or [] if not any(line.startswith(f'{k} in config.json is ') for k in saved)]   # what was wrong with a setting saved is no longer in the file
+    if left: cfg['_wrong'] = left
+    else: cfg.pop('_wrong', None)
 
 LOST = [0]                                                # the lines guard.log did not take since the last one it took
 CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')   # line breaks and the other control characters: none of them goes into the log
@@ -714,7 +725,7 @@ def printer_ip(serial, cfg, refresh=False):
     local one (it took whatever an announcement named), and whatever is kept under a key that is no serial Bambu
     Studio knows (it kept every USN it heard, for good: a burst of junk made the state file, read whole every 3
     seconds, hundreds of MB)."""
-    fixed = cfg.get('printers', {}).get(serial, {}).get('ip')
+    fixed = next((entry.get('ip') for s, entry in cfg.get('printers', {}).items() if s.upper() == serial.upper()), None)   # written in small letters, it is this printer's all the same
     if fixed: return fixed
     try: known = set(bs_conf().get('access_code', {})) | {serial}
     except Exception: known = {serial}
