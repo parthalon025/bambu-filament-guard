@@ -21,7 +21,7 @@ Bambu Studio has no plugin interface (v02.09.01.70: the `plugins` folder holds i
 4. The answer appears as a "Filament check" card inside Bambu Studio's window, bottom right, under the slicing result. With enough of everything it is one line that goes away after 8 seconds; when a filament falls short it is the full table, and it stays until you close it, until that plate is sliced again in that Bambu Studio, or until a check finds something worse. Another plate's fine answer, or another Bambu Studio's, does not take its place, and shows no line while the warning stands. Another plate's warning that is no worse waits: it shows, in its latest answer, when the standing card has gone, because its plate was sliced again and is fine or because you closed it. A card of the guard's own that is no answer (the self-test's, "This setting was not kept", "Filament is not being checked") does not end a warning either: the warning shows again when that card has gone.
 5. When "Send print job" opens, the guard checks every sliced plate of the project again, all against one reading of the printer. The worst answer that is a warning shows beside that dialog, and names its plate: a finding you ignored, or a result you asked not to be warned of, does not stand in for another plate's warning. A plate that could not be checked (the check is tried once more first) is not taken for a fine one, nor is a plate whose G-code cannot be read or is still being written: with no warning on any plate, its "could not be checked" card shows. When the dialog has closed before the check ends (it takes a second or three), a warning found shows in the corner, as after a slice. Of a project with more than 30 sliced plates the 30 sliced last are checked: the card says how many older ones were not, and with nothing else to warn of a card says that alone.
 
-The card belongs to Bambu Studio's window: it is above that window and no other, moves and minimises with it, follows its dark or light mode, and never takes the keyboard. It is still drawn by the guard, which must be running.
+The card belongs to Bambu Studio's window: it is above that window and no other, moves and minimises with it, follows its dark or light mode, and never takes the keyboard. It is still drawn by the guard, which must be running. On Windows 11 it has round corners, a border and the system's shadow, and fades in; on Windows 10 it is square, with a one-pixel border.
 
 ## The card
 
@@ -37,14 +37,18 @@ For a new slice the line does not cover a full card that is still open; asked fo
 
 When the guard starts, the first time Bambu Studio runs it shows one line, "Bambu Filament Guard 1.5.0 is watching for sliced plates", which goes away by itself; after `Install.cmd` the install card says it instead. A one-line card that comes while Bambu Studio is minimised waits for its window, and its seconds count from when it shows. With "One line when there is enough" turned off, quiet was asked for: a new slice shows no "Checking…" line, and the guard no start line.
 
-The full card has four tabs. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
+Every card opens with its answer in a tinted band: a mark whose shape says the result as well as its colour does (a check for enough, a warning sign for tight or two spools, a cross for not enough or not loaded, an "i" for unknown or not checked), the headline, and under it the project, plate, printer and print time. A check under way has a turning ring in the mark's place. The words on the card, in both modes, meet the WCAG AA contrast for text (4.5 to 1), and its marks and bars the one for graphics (3 to 1); a test holds them to it. Distances and pictures follow Windows' display scale, so the card is as sharp at 150 % as at 100 %.
+
+The full card has four tabs. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or a tick, in a pill of the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
 
 | Tab | Shows |
 |---|---|
-| Check | The table above, with a "Use" column: the trays to pick in "Send print job", in order, and why. |
-| Before you print | The pre-flight findings, worst first (danger, warning, information), each with its wiki link where there is one. The mark is the worst level. |
-| Spools | Every tray: amount, humidity (and how to dry it), nozzle (or "either (track switch)"), the printer's backup group, days left. |
-| Insights | The plate's purge share and the pairs behind it, the restock list, printer facts, and the nozzle swaps through a track switch. |
+| Check | The table above: for each filament its colour, what it needs, its spool and what that has, a bar of the spool against the need, and the result in a pill. On the bar the need is in the result's colour, what it needs beyond the spool is paler, and a tick marks where the reserve starts. A "Use" column gives the trays to pick in "Send print job", in order, and why. |
+| Before you print | The pre-flight findings, worst first (danger, warning, information), each on a panel with its level's mark and its wiki link where there is one. The mark on the tab is the worst level. |
+| Spools | Each AMS unit on a panel, with its humidity (and how to dry it) and the nozzle it feeds (or "either (track switch)"), and its four trays as the AMS shows them: a ring as full as the spool around its colour, with the amount and the days left; an empty tray is a bare ring. Under them, the printer's backup groups. |
+| Insights | The plate's purge share as a bar, and the pairs behind it; the restock list, each spool with a bar of its days left (amber within a week); printer facts with their level's mark; and the nozzle swaps through a track switch. |
+
+"Apply recommended" is the one button filled with Bambu Studio's green; the others are outlined. A button lights up under the mouse; after "Check again" it reads "Checking…" and does nothing more until the answer comes.
 
 | Button | Does |
 |---|---|
@@ -59,7 +63,7 @@ The full card has four tabs. The last one you used is the one the next card open
 
 ### Adding a tab or a button
 
-A module adds its own tab and button without touching the card: `guard_ui.register_tab(key, label, build, badge, order)`, `guard_ui.register_button(key, label, action_name, show_when, tab)` and `filament_guard.register_action(name, fn)`, and its name in `guard_ui.EXTENSIONS`, which are imported once at the first full card. The card's own tabs and buttons are registered the same way. The signatures are in the docstring at the top of [`guard_ui.py`](../guard_ui.py).
+A module adds its own tab and button without touching the card: `guard_ui.register_tab(key, label, build, badge, order)`, `guard_ui.register_button(key, label, action_name, show_when, tab)` and `filament_guard.register_action(name, fn)`, and its name in `guard_ui.EXTENSIONS`, which are imported once at the first full card. The card's own tabs and buttons are registered the same way. A tab draws with the card's own helpers, so that it looks like the others: `card.section`, `card.pill`, `card.meter`, `card.swatch`, `card.mark`, `card.bar` and `card.panel`, in the colours, sizes and type of the card's tokens. The signatures are in the docstring at the top of [`guard_ui.py`](../guard_ui.py).
 
 ## Apply recommended, in "Send print job"
 

@@ -12,7 +12,7 @@ Bambu Filament Guard is a Windows companion to Bambu Studio. Each time you slice
 
 It does not change the project or the printer: it reads the printer's status over your local network and makes no internet connection. The two things it does beyond reading are in [Privacy and security](#privacy-and-security).
 
-![The guard's "Filament check" card: "Not enough filament for this print", plate 1 on a Bambu Lab H2D. Five filaments, each with what it needs, its spool, what that spool has and the result: blue and red not enough, green tight, white and grey enough. Under each row a note gives the spool's reading and what the print running on the printer still needs of it.](docs/card-warning.png)
+![The guard's "Filament check" card: "Not enough filament for this print", with a red cross, plate 1 on a Bambu Lab H2D, on its Check tab. Five filaments, each with what it needs, its spool, what that spool has, a bar of the spool against the need, the result in a pill and the tray to use: blue and red not enough, green tight, white and grey enough. Under each row a note gives the spool's reading and what the print running on the printer still needs of it.](docs/card-warning.png)
 
 *The guard's own card (its Check tab), for a plate checked while the same plate prints. After the running print, two of its filaments would not have enough, and one would be tight. The job is made up, with figures modelled on the print described in [The running print](docs/running-print.md). The card's other tabs are in [Usage](#usage).*
 

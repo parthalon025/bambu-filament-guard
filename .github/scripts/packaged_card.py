@@ -6,7 +6,7 @@ Python, and that it opens the guard's own cards on this screen. --help, which th
 them. The cards: a note; the full card of a warning and the card of one line, each made from an answer written out
 here; and a card that a window owns, which is how the card stands in Bambu Studio. Saves a picture of each and prints
 what it found. Anything Tk or Windows refuses ends it with an error, and the job with it."""
-import os, sys, ctypes, ctypes.wintypes as wt
+import os, sys, time, ctypes, ctypes.wintypes as wt
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')              # the folder is named outside the runner's code page on purpose
 home = os.path.dirname(os.path.abspath(sys.executable))
 import tkinter, _tkinter, six, pystray, paho.mqtt.client as mqtt
@@ -26,8 +26,13 @@ mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='ci')            # the c
 folder = sys.argv[1]; os.makedirs(folder, exist_ok=True)
 root = guard_ui.make_root()
 card = guard_ui.Card(root)
+def settle():
+    """Tk's events until the card has faded in: the picture is of the card whole, not of a step of its fade."""
+    end = time.time() + (guard_ui.DURATION['fade'] + 250) / 1000
+    while time.time() < end: root.update(); time.sleep(0.01)
+
 card.note(f'Bambu Filament Guard {fg.VERSION}', [(True, f'Python {sys.version.split()[0]}, Tcl/Tk {root.tk.call("info", "patchlevel")}'), (True, ', '.join(held)), (None, home)], 'ok')
-for _ in range(5): root.update()
+settle()
 assert card.win.winfo_viewable(), 'the card is not on the screen'
 x, y, w, h = card.win.winfo_rootx(), card.win.winfo_rooty(), card.win.winfo_width(), card.win.winfo_height()
 path = os.path.join(folder, 'packaged-card.png')
@@ -46,6 +51,10 @@ def within(widget):
 def texts(parts, kind):
     return [str(p.cget('text')) for p in parts if p.winfo_class() == kind]
 
+def drawn(parts, kind):
+    """What the card's painted pictures of a kind show (guard_ui keeps it on each as `drawn`): ('swatch', colour) and so on."""
+    return [p.drawn[1:] for p in parts if getattr(p, 'drawn', ('',))[0] == kind]
+
 def place(window):
     """Where a window's inside is on the screen, and its size: (x, y, width, height)."""
     return window.winfo_rootx(), window.winfo_rooty(), window.winfo_width(), window.winfo_height()
@@ -53,7 +62,7 @@ def place(window):
 def seen(name, least, around=None):
     """The card that is open, once Tk has drawn it: on this screen, all of it, no smaller than it asks to be nor than
     `least`. Saves its picture (of `around`, another window, when given) and returns the card's widgets."""
-    for _ in range(5): root.update()
+    settle()
     win = card.win
     assert win is not None and win.winfo_exists() and win.winfo_viewable(), f'{name}: the card is not on the screen'
     (x, y, w, h), wide, high = place(win), root.winfo_screenwidth(), root.winfo_screenheight()
@@ -87,8 +96,10 @@ print('packaged-card-warning holds: ' + ascii(labels) + ' and the buttons ' + as
 assert 'Not enough filament for this print' in labels and 'Not enough' in labels and 'Enough' in labels and '86.3 g' in labels, 'the warning card lacks its headline or its rows'
 assert buttons == ['\u2715', 'Check', 'Before you print', 'Spools', 'Insights',              # the tabs, then the bar
                    'Copy', 'Check all plates', 'Check again', 'Ignore for this plate', 'Amount in Ext\u2026', 'Weigh C3\u2026'], 'the warning card lacks a button'
-swatches = [str(p.cget('bg')).upper() for p in parts if p.winfo_class() == 'Frame' and str(p.cget('width')) == '18']
+swatches, meters = [c.upper() for (c,) in drawn(parts, 'swatch')], drawn(parts, 'meter')
 assert swatches == ['#0A2989', '#C12E1F'], f'the rows have the swatches {swatches}'
+assert [m[:2] for m in meters] == [(80.0, 86.3), (400.0, 51.7)], f'the rows have the meters {meters}'
+assert ('cross', 'danger') in drawn(parts, 'mark'), 'the warning card lacks its mark'
 assert told == ['asked'], f'the card that offers a weigh-in told the guard {told}'
 
 guard_ui.theme = lambda: guard_ui.THEMES['light']
@@ -110,7 +121,9 @@ def under(hwnd):
         if not hwnd: return
         yield hwnd
 
-studio = tkinter.Toplevel(root); studio.title('A window that owns the card'); studio.geometry('640x420+60+60')
+studio = tkinter.Toplevel(root); studio.title('A window that owns the card')
+k = studio.winfo_fpixels('1i') / 96.0                                  # 640 x 420 at 100 %, and as large on a scaled screen, as Bambu Studio's window is:
+studio.geometry(f'{round(640 * k)}x{round(420 * k)}+60+60')             # at 125 % a window of 640 pixels left the card, scaled, no room in its corner
 for _ in range(5): root.update()
 owner = int(studio.wm_frame(), 16)
 guard_ui.studio_window = lambda pid=None: owner                          # where the card asks for Bambu Studio's window
