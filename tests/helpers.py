@@ -110,6 +110,16 @@ def needing(grams, typ='PLA', colour='#101010'):
     """A plate for the H2D that needs this much of one filament."""
     return {'printer_model': 'Bambu Lab H2D', 'time': '', 'layers': 50, 'filaments': [{'slot': 1, 'type': typ, 'fid': '', 'colour': colour, 'name': typ, 'grams': float(grams), 'nozzle': None}]}
 
+def weighed_before(held_less=30.0):
+    """What was learned of a printer's C3 where a weigh-in can settle a check: the measured reserve is earned on it (nine
+    scored prints that fell as forecast, three spools run dry at 2, 3 and 1 g), and the blue spool now in it was weighed
+    before, half full, and held `held_less` g less than it read (0: never weighed)."""
+    job = lambda i: {'at': float(i), 'job': f'J{i}', 'sound': True, 'whole': True, 'before': 402.0, 'start': 400.0, 'end': 301.0, 'layer0': 1.0, 'spool': {}, 'fed': None,
+                     'sliced': {'from': 1, 'to': None, 'printed': 99.0, 'purge': 0.0}, 'score': {'n': 100.0, 'fell': 101.0, 'learned': 101.0, 'applied': 101.0}}
+    return {'jobs': [job(i) for i in range(9)], 'dry': [{'at': 50.0 + i, 'job': 'J', 'reading': r, 'layer': 5, 'needed': 5.0, 'spool': {'id': f'S{i}'}} for i, r in enumerate((2.0, 3.0, 1.0))],
+            'weighs': [{'at': 80.0, 'reading': 400.0, 'weight': 400.0 - held_less, 'spool': {'id': None, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}}] if held_less else []}
+
+
 # The owner's H2D (firmware 01.04.20.00) behind a Filament Track Switch, 2026-12-16: 0xE in bits 8-11 of both AMS words,
 # and bits 24-27 the switch inlet (1 for B, 0 for C), which the guard up to 1.5.0 read as the nozzle.
 H2D_SWITCH = {'device': {'extruder': {'info': [{'id': 0, 'snow': 65535, 'spre': 515}, {'id': 1, 'snow': 65279, 'spre': 256}]},

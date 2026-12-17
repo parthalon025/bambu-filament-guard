@@ -154,18 +154,21 @@ def test_with_the_settings_as_they_come_no_simulated_answer_is_looser_than_1_3_0
     out = simulate(scenario, 70)
     rules, guard = out['counts']['rules'], out['counts']['guard']
     assert (out['looser'], out['loosened'], out['measured']) == (0, [], 0) and guard['ok_dry'] <= rules['ok_dry'] and guard['ok'] <= rules['ok']
-    assert guard['rows'] == rules['rows'] >= 70 and {'rho', 'pre', 'a', 'margin'} <= set(out['first'])    # and the guard had learned: it was not as without learning
+    assert guard['rows'] == rules['rows'] >= 70 and {'rho', 'pre', 'margin'} <= set(out['first'])         # and the guard had learned: it was not as without learning
+    assert out['weighed'] == 0 and ('a' in out['first']) == (scenario != 'accurate gauge')                # no weigh-in is offered as it comes: what a tray reads at empty is known from the first run-dry, and a true gauge had none in 70 prints
 
 @pytest.mark.simulation
 @pytest.mark.parametrize('scenario', BASE)
 def test_with_the_measured_reserve_on_at_most_one_in_ten_of_the_answers_it_loosened_ran_dry(memory, scenario):
-    """What docs/learning.md states of the base scenarios, on one seed of 150 prints each. Counted over the answers the
+    """What docs/learning.md states of the base scenarios, on one seed of 200 prints each. Counted over the answers the
     measured reserve changed to "enough", not over all "enough" answers: most of those are far from empty, and would hide
-    a reserve that failed on most of what it loosened. Not asked of the two scenarios the measured reserve cannot see."""
-    out = simulate(scenario, 150, cfg={'measured_reserve': True})
-    dry = sum(1 for _, _, ran_dry in out['loosened'] if ran_dry)
-    assert out['measured'] > 0 and dry <= gn.ALPHA * len(out['loosened']), out['misses']
-    if scenario == 'accurate gauge': assert out['loosened'] and out['counts']['guard']['fit_warned'] < out['counts']['rules']['fit_warned']   # a true gauge: fewer warnings on prints that fitted
+    a reserve that failed on most of what it loosened. Not asked of the two scenarios the measured reserve cannot see.
+    The reserve is earned on spools that ran dry, as no weigh-in is offered before one was made: in 200 prints two of
+    the seven scenarios do not get there, and nothing is loosened in them."""
+    out = simulate(scenario, 200, cfg={'measured_reserve': True})
+    dry, earned = sum(1 for _, _, ran_dry in out['loosened'] if ran_dry), scenario not in ('accurate gauge', 'a change halfway')
+    assert (out['measured'] > 0) == earned and dry <= gn.ALPHA * len(out['loosened']) and (earned or out['loosened'] == []) and out['weighed'] == 0, out['misses']
+    if scenario == 'rate 0.97': assert out['loosened'] and out['counts']['guard']['fit_warned'] < out['counts']['rules']['fit_warned']   # fewer warnings on prints that fitted
 
 @pytest.mark.simulation
 def test_the_loosened_answers_show_a_reserve_that_all_the_enough_answers_hide(memory, monkeypatch):
@@ -179,7 +182,7 @@ def test_the_loosened_answers_show_a_reserve_that_all_the_enough_answers_hide(me
     monkeypatch.setattr(gn, 'estimates', blind)
     out = simulate('20 g at empty', 150, cfg={'measured_reserve': True})
     dry, guard = sum(1 for _, _, ran_dry in out['loosened'] if ran_dry), out['counts']['guard']
-    assert (len(out['loosened']), dry, guard['ok'], guard['ok_dry']) == (16, 5, 184, 5)
+    assert (len(out['loosened']), dry, guard['ok'], guard['ok_dry']) == (13, 4, 181, 4)
     assert dry > gn.ALPHA * len(out['loosened']) and guard['ok_dry'] <= gn.ALPHA * guard['ok']
 
 def tables(seeds=range(1889, 1894), prints=300):

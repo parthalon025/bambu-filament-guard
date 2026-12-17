@@ -246,6 +246,7 @@ def test_a_spool_of_unknown_full_weight_or_with_an_entered_amount_counts_as_1_kg
     assert (row['status'], row['reserve']) == ('TIGHT', 30.0)
     assert fg.assess(fil(100), [tray('B2', 115, weight=250)], CFG)['status'] == 'OK'       # a 250 g spool by the printer's word: 10 % of the need is the larger
     assert fg.assess(fil(400), [tray('B2', 445)], CFG)['reserve'] == 40.0                  # as it is of a large need
+    assert fg.assess(fil(100), [dict(tray('A3', 2500, weight=3000.0), entered=1.7e9)], CFG)['reserve'] == 90.0   # 3 kg entered: 3 % of that, as before, not of 1 kg
 
 def test_a_filament_that_shares_a_spool_with_one_without_a_weight_is_not_enough_either():
     """Two blues of a plate print from C3, and Bambu Studio gives the first no weight (its profile has density 0). The

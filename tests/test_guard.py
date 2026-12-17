@@ -8,7 +8,7 @@ import pytest
 
 import filament_guard as fg
 import guard_learn as gn
-from helpers import CFG, MEASURED, gcode, sliced, e, kept, running, BLUE, benchy, run_job, blue_reads
+from helpers import weighed_before, CFG, MEASURED, gcode, sliced, e, kept, running, BLUE, benchy, run_job, blue_reads
 
 
 class Card:
@@ -271,17 +271,19 @@ def test_a_closed_warning_does_not_hold_back_the_next_answer(state):
 def test_the_card_offers_a_weigh_in_records_it_and_checks_again(state, monkeypatch):
     running(monkeypatch, blue_reads(110))
     res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['rows'][0]['status'] == 'TIGHT' and res['weigh']['label'] == 'C3' and res['weigh']['reading'] == 110
+    assert res['rows'][0]['status'] == 'TIGHT' and 'weigh' not in res                       # as the settings come no weigh-in can settle it: the fixed reserve does not move
     assert res['printer']['reserve'] is None                                                # the measured reserve is off: the card has nothing to say of the reserve
     assert fg.evaluate(BLUE, MEASURED, 'Benchy')['printer']['reserve'] == 'the reserve is the fixed one; to be measured it still needs 9 more scored prints and readings at empty of 3 spools in one tray, or of 2 in each of two'
+    gn.save({'SERIAL': {'C3': weighed_before()}}); res = fg.evaluate(BLUE, MEASURED, 'Benchy')   # the measured reserve in use, and the spool in C3 counted 30 g lower by an earlier weigh-in
+    assert res['rows'][0]['status'] == 'SHORT' and res['weigh']['label'] == 'C3' and res['weigh']['reading'] == 110
     guard, again = guard_with(), []
     monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: again.append(res['title']))
     guard.act('asked', res, res['weigh'])
-    assert fg.load_state()['weigh_asked']['SERIAL']['C3'] == pytest.approx(time.time(), abs=60) and 'weigh' not in fg.evaluate(BLUE, CFG, 'Benchy')
+    assert fg.load_state()['weigh_asked']['SERIAL']['C3'] == pytest.approx(time.time(), abs=60) and 'weigh' not in fg.evaluate(BLUE, MEASURED, 'Benchy')
     guard.act('weigh', res, (res['weigh'], 92.0)); guard.todo.get(timeout=5)()              # kept once the printer was asked again: see the weigh-in's own test
-    [w] = gn.load()['SERIAL']['C3']['weighs']
+    w = gn.load()['SERIAL']['C3']['weighs'][-1]
     assert (w['reading'], w['weight'], w['spool']['type'], w['spool']['colour']) == (110, 92.0, 'PLA', '#0A2989') and again == ['Benchy']
-    assert fg.evaluate(BLUE, CFG, 'Benchy')['rows'][0]['trays'][0]['grams'] == 92.0            # weighed near empty: 18 g the tray reads at empty, and the spool's own
+    assert 80 < fg.evaluate(BLUE, MEASURED, 'Benchy')['rows'][0]['trays'][0]['grams'] <= 92.0   # counted by the new weigh-in, with no more than it held; the 30 g of the earlier one no longer
 
 @pytest.mark.windows
 def test_the_empty_spool_typed_is_what_the_next_amount_window_starts_with(state):
@@ -350,8 +352,8 @@ def test_the_card_is_on_the_screen_before_its_weigh_in_offer_is_noted(state, mon
     """The card is made unseen and shown by its last step. The note that a weigh-in was offered writes the state file,
     which can be held elsewhere for seconds and then fail: made before that last step, it left a warning that never
     showed. It comes after it, and a note that fails is logged, not raised into the card."""
-    running(monkeypatch, blue_reads(110)); res = fg.evaluate(BLUE, CFG, 'Benchy')
-    assert res['worst'] == 'TIGHT' and res['weigh']['label'] == 'C3'
+    running(monkeypatch, blue_reads(110)); gn.save({'SERIAL': {'C3': weighed_before()}}); res = fg.evaluate(BLUE, MEASURED, 'Benchy')
+    assert res['worst'] == 'SHORT' and res['weigh']['label'] == 'C3'
     labels, buttons, order = card_shown(monkeypatch, res)
     assert buttons[-1] == 'Weigh C3…' and order == ['placed', ('asked', res['weigh'])]
     assert card_shown(monkeypatch, res, brief=8)[2] == ['placed']                             # the one line has no such button: nothing was offered
@@ -361,7 +363,7 @@ def test_the_card_is_on_the_screen_before_its_weigh_in_offer_is_noted(state, mon
         guard.act('asked', res, res['weigh'])                                                  # does not raise
     log = (state / 'guard.log').read_text()
     assert 'C3: that a weigh-in was offered could not be noted (StateBusy: the state folder was held elsewhere for more than 10 s): it may be offered again' in log and 'could not be noted (PermissionError' in log
-    assert 'weigh_asked' not in fg.load_state() and fg.evaluate(BLUE, CFG, 'Benchy')['weigh']['label'] == 'C3'   # not noted: offered again
+    assert 'weigh_asked' not in fg.load_state() and fg.evaluate(BLUE, MEASURED, 'Benchy')['weigh']['label'] == 'C3'   # not noted: offered again
 
 
 @pytest.mark.windows
@@ -1368,8 +1370,19 @@ def test_only_a_bambu_printers_announcement_is_taken_for_a_printer(monkeypatch):
     """Every datagram with a USN line was taken: a television or a router announcing itself on the same ports was kept
     in the state file as a printer's address."""
     found = announcements(monkeypatch, ['SERIAL', 'uuid:a-television'], notice('uuid:a-television', '192.0.2.9', 'urn:schemas-upnp-org:device:MediaRenderer:1'),
-                          notice('SERIAL', '192.0.2.50', 'urn:bambulab-com:device:3dprinter'), b'not an announcement at all')
+                          notice('SERIAL', '192.0.2.50', 'urn:bambulab-com:device:3dprinter:1'), b'not an announcement at all')
     assert found == {'SERIAL': '192.0.2.50'}
+
+def test_a_printers_announcement_is_known_with_or_without_the_version_of_its_kind(monkeypatch):
+    """A UPnP device type ends in a version, and Bambu's printers are documented to announce "...:3dprinter:1". The
+    kind was asked for to the letter without it: a printer that sends the version would never have been found, on a new
+    install at once, after an update at its next change of address. With the version, without it, in small letters or
+    capitals, as NT or (an answer to a search) as ST, with line ends of either kind; and not another kind of device."""
+    for kind in ('urn:bambulab-com:device:3dprinter:1', 'urn:bambulab-com:device:3dprinter', 'URN:BambuLab-com:device:3dprinter:2'):
+        assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL', '192.0.2.50', kind)) == {'SERIAL': '192.0.2.50'}, kind
+        assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL', '192.0.2.50', kind).replace(b'NT:', b'ST:').replace(b'\r\n', b'\n')) == {'SERIAL': '192.0.2.50'}, kind
+    for kind in ('urn:schemas-upnp-org:device:MediaRenderer:1', 'urn:bambulab-com:device:3dprinterx:1', 'upnp:rootdevice'):
+        assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL', '192.0.2.50', kind)) == {}, kind
 
 def test_a_printer_that_is_not_heard_is_not_only_asked_whether_it_is_on(state, monkeypatch, capsys):
     """Windows Firewall keeping the printer's announcements from the guard gives the same silence as a printer that is
@@ -1551,7 +1564,7 @@ def test_a_weigh_in_is_kept_against_a_reading_asked_for_anew_or_not_at_all(state
     printer was counted 85 g lower from then on. The printer is asked again when a weigh-in is saved."""
     now = [c3_reads(105)]
     running(monkeypatch, None); monkeypatch.setattr(fg, 'read_status', lambda *a, **k: now[0] if isinstance(now[0], dict) else (_ for _ in ()).throw(now[0]))
-    res = fg.evaluate(BLUE, CFG, 'Benchy'); tray = res['weigh']
+    res = fg.evaluate(BLUE, CFG, 'Benchy'); tray = res['rows'][0]['trays'][0]                # the tray a weigh-in window of that card is for (the card offers one only for a spool weighed before)
     assert (res['rows'][0]['status'], tray['label'], tray['reading']) == ('TIGHT', 'C3', 105)
     kept = lambda: gn.load().get('SERIAL', {}).get('C3', {}).get('weighs', [])
     def saved(status, grams=20.0):
@@ -1892,7 +1905,7 @@ def test_a_card_that_is_no_answer_does_not_end_a_standing_warning(state, monkeyp
     shown, icon, guard = warned(short); guard.forget_learned(); guard.deliver(answer(1, 'OK'))   # its plate fine meanwhile: nothing waits any more
     assert guard.held == {} and guard.card.shown[-1] == ('show', CFG['ok_seconds'])
 
-BAMBU = 'urn:bambulab-com:device:3dprinter'
+BAMBU = 'urn:bambulab-com:device:3dprinter:1'
 
 def an_internet_address():
     """An IPv4 address of the internet at large, made from the documentation address by arithmetic: none is written here."""
@@ -2062,3 +2075,16 @@ def test_one_printer_found_does_not_keep_another_from_being_looked_for(state, mo
     assert fg.printer_ip('SERIAL', CFG, refresh=True) == '192.0.2.50' and listened[2:] == [['SERIAL']]
     st = fg.load_state()
     assert st['listened'] == {'SERIAL': 1700.0, 'SERIAL2': 1000.0} and 'discovered_at' not in st
+
+def test_printing_cannot_fail_on_a_name_outside_the_code_page(monkeypatch):
+    """Install.cmd runs without a console, and what install prints went to nothing, opened in the ANSI code page: for a
+    Windows user named outside it the first print raised UnicodeEncodeError, the install ended with the shortcut made
+    and no guard started, and the card said it could not be installed. The same through a pipe, for any command."""
+    import io
+    narrow = io.TextIOWrapper(io.BytesIO(), encoding='cp1252', write_through=True)     # nothing, or a pipe, on an English Windows
+    monkeypatch.setattr(sys, 'stdout', narrow); monkeypatch.setattr(sys, 'stderr', narrow)
+    with pytest.raises(UnicodeEncodeError): print('starts automatically: C:\\Users\\Łukasz')
+    fg.plain_output(); print('starts automatically: C:\\Users\\Łukasz')
+    assert narrow.buffer.getvalue().endswith(b'starts automatically: C:\\Users\\?ukasz\n')
+    monkeypatch.setattr(sys, 'stdout', None); monkeypatch.setattr(sys, 'stderr', None)   # pythonw
+    fg.plain_output(); print('Принтер'); assert sys.stdout is not None and sys.stdout is sys.stderr
