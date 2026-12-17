@@ -1300,7 +1300,7 @@ def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_
     place the README and README.txt give: inside your user folder, where no other account can change what is started
     at each logon."""
     links = {link.split('#')[0] for link in fg.re.findall(r'\]\((?!https?:|#)([^)]+)\)', document('README.md'))}
-    copied = fg.re.search(r"for name in \(('README\.md'[^)]*)\)", document('build.py')).group(1)
+    copied = fg.re.search(r"for name in \(([^)]*'README\.md'[^)]*)\)", document('build.py')).group(1)   # wherever README.md stands in the tuple
     assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
     assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
 

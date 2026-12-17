@@ -18,7 +18,7 @@ for m in (tkinter, _tkinter, six, pystray, mqtt, Image, fg, guard_ui, guard_ledg
 for name in ('Install.cmd', 'Uninstall.cmd', 'README.txt'):
     data = open(os.path.join(home, name), 'rb').read()
     assert b'\r\n' in data and b'\r\r' not in data, f'{name}: line ends'
-for name in ('README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md', 'docs'): assert os.path.exists(os.path.join(home, 'app', name)), f'app/{name} is not in the zip'
+for name in ('opentag3d_spec.json', 'README.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md', 'docs'): assert os.path.exists(os.path.join(home, 'app', name)), f'app/{name} is not in the zip'   # the spec: else a built guard reads no spool tag
 for name in ('LICENSE.txt', os.path.join('tcl', 'tk8.6', 'license.terms')): assert os.path.exists(os.path.join(home, name)), f'{name} is not in the zip'
 held = sorted(d[:-len('.dist-info')] for d in os.listdir(os.path.join(home, 'Lib', 'site-packages')) if d.endswith('.dist-info'))
 mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='ci')            # the call printer_link makes
@@ -94,8 +94,8 @@ parts = seen('packaged-card-warning', (400, 200))
 labels, buttons = texts(parts, 'Label'), texts(parts, 'Button')
 print('packaged-card-warning holds: ' + ascii(labels) + ' and the buttons ' + ascii(buttons))
 assert 'Not enough filament for this print' in labels and 'Not enough' in labels and 'Enough' in labels and '86.3 g' in labels, 'the warning card lacks its headline or its rows'
-assert buttons == ['\u2715', 'Check', 'Before you print', 'Spools', 'Insights', 'Copy', 'Check all plates', 'Check again', 'Ignore for this plate',
-                   'Amount in Ext\u2026', 'Weigh C3\u2026'], 'the warning card lacks a tab or a button'
+assert buttons == ['\u2715', 'Check', 'Before you print', 'Spools', 'Insights',              # the tabs, then the bar
+                   'Copy', 'Check all plates', 'Check again', 'Ignore for this plate', 'Amount in Ext\u2026', 'Weigh C3\u2026'], 'the warning card lacks a button'
 swatches, meters = [c.upper() for (c,) in drawn(parts, 'swatch')], drawn(parts, 'meter')
 assert swatches == ['#0A2989', '#C12E1F'], f'the rows have the swatches {swatches}'
 assert [m[:2] for m in meters] == [(80.0, 86.3), (400.0, 51.7)], f'the rows have the meters {meters}'

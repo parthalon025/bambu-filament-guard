@@ -25,7 +25,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Learns each tray's accuracy.** Follows the prints and learns, per tray, how far its reading can be trusted: what it reads when a spool runs dry, and how far it falls per gram printed. As it comes, this only makes a check stricter. An experimental setting, off unless you turn it on, measures the reserve from the guard's own forecasts instead of fixing it. See [Learning from previous prints](docs/learning.md).
 - **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
-- **Read-only and local.** Sends the printer no command that changes it. See [Privacy and security](#privacy-and-security).
+- **Read-only towards the printer, and local.** Sends the printer no command that changes it, and makes no internet connection. The one thing it writes is an [OpenTag3D spool tag](docs/spool-tags.md) you put on a spool yourself. See [Privacy and security](#privacy-and-security).
 
 ## Contents
 
@@ -172,7 +172,9 @@ Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate
 
 ## Privacy and security
 
-The guard makes no internet connection, and it sends the printer no command that changes it: no print, pause, stop, temperature or motion command. The LAN access code is read from Bambu Studio's configuration each time and goes only to the address the guard holds for the printer: the one you name in `config.json`, or a local one the printer's announcement names. Announcements are not authenticated, and a device on your own network can answer in the printer's place. What it reads, sends and keeps, and how to report a vulnerability, is in [SECURITY.md](SECURITY.md).
+The guard makes no internet connection, and it sends the printer no command that changes it: no print, pause, stop, temperature or motion command.
+
+It does write one thing, and only when you ask it to: an [OpenTag3D tag](docs/spool-tags.md) you have put on a spool of your own, to record how much is left on that spool. It never writes to the printer, never to your project, and never to a Bambu spool's own tag — that last one it could not do in any case, because Bambu's tags are signed and the AMS rejects any tag whose signature does not match. The OpenTag3D memory map the guard reads ships with the guard and is read from disk, so tag support adds no internet connection either. The LAN access code is read from Bambu Studio's configuration each time and goes only to the address the guard holds for the printer: the one you name in `config.json`, or a local one the printer's announcement names. Announcements are not authenticated, and a device on your own network can answer in the printer's place. What it reads, sends and keeps, and how to report a vulnerability, is in [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
