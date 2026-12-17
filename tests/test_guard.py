@@ -1462,18 +1462,83 @@ def test_a_printer_that_is_not_heard_is_not_only_asked_whether_it_is_on(state, m
     assert fg.evaluate(BLUE, CFG, 'Benchy')['error'] == f'the Bambu Lab H2D {said}'
     assert fg.main(['trays']) == 0 and f'Bambu Lab H2D: {said[3:]}' in capsys.readouterr().out
 
-def a_link(monkeypatch, heard):
-    """printer_link on a stand-in for paho-mqtt: the client it made, which keeps what it sent; `heard` gets every report."""
-    mods = {name: type(sys)(name) for name in ('paho', 'paho.mqtt', 'paho.mqtt.client')}
+def paho(monkeypatch, answer=None, refuse=None):
+    """A stand-in for paho-mqtt that can play the printer; returns the clients made on it, in order. Each keeps what it
+    was given, call by call (given: [(what, arguments, keywords)] for the client itself, username_pw_set,
+    tls_set_context and connect), and what it sent. When its loop starts it is refused for `refuse` (the reason as
+    paho 2 names it), or connected with `answer`: the "print" part of the report it sends when asked for everything."""
+    mods, clients = {name: type(sys)(name) for name in ('paho', 'paho.mqtt', 'paho.mqtt.client')}, []
     class Client:
-        def __init__(self, *a, **k): self.sent = []
+        def __init__(self, *a, **k): self.sent, self.given = [], [('Client', a, k)]; clients.append(self)
+        def username_pw_set(self, *a, **k): self.given.append(('username_pw_set', a, k))
+        def tls_set_context(self, *a, **k): self.given.append(('tls_set_context', a, k))
+        def connect(self, *a, **k): self.given.append(('connect', a, k))
         def subscribe(self, topic): self.sent.append(('subscribe', topic))
-        def publish(self, topic, payload): self.sent.append(('publish', topic, payload))
+        def publish(self, topic, payload):
+            self.sent.append(('publish', topic, payload))
+            if answer is not None: self.on_message(self, None, type('Message', (), {'payload': fg.json.dumps({'print': answer}).encode()})())
+        def loop_start(self):
+            if refuse or answer is not None: self.on_connect(self, None, {}, type('Reason', (), {'is_failure': bool(refuse), '__str__': lambda rc: refuse or 'Success'})())
         def __getattr__(self, name): return lambda *a, **k: None
     mods['paho'].mqtt, mods['paho.mqtt'].client, mods['paho.mqtt.client'].Client = mods['paho.mqtt'], mods['paho.mqtt.client'], Client
     mods['paho.mqtt.client'].CallbackAPIVersion = type('CallbackAPIVersion', (), {'VERSION2': 2})
     for name, mod in mods.items(): monkeypatch.setitem(sys.modules, name, mod)
+    return clients
+
+def a_link(monkeypatch, heard):
+    """printer_link on a stand-in for paho-mqtt: the client it made, which keeps what it sent; `heard` gets every report."""
+    paho(monkeypatch)
     return fg.printer_link('printer', 'SERIAL', 'code', 'a-test', heard.append)
+
+CODE = 'Zq7-not-a-code-81Jx'                                                                 # an access code no text holds by chance
+
+def test_the_access_code_goes_to_the_printer_as_its_password_under_tls_and_nowhere_else(state, monkeypatch):
+    """What the link does with the access code was not seen by any test: the stand-in for paho took every call and kept
+    none. The code is the password of the user "bblp" and nothing else; the link is set to TLS before it connects, to
+    the address asked for on port 8883; and neither the client's name, nor what is sent, nor the state folder has it."""
+    clients = paho(monkeypatch, answer=ENOUGH); monkeypatch.setattr(fg, 'time', type('Time', (), {'sleep': staticmethod(lambda s: None), '__getattr__': lambda self, name: getattr(time, name)})())
+    assert fg.read_status('192.0.2.50', 'SERIAL', CODE) == ENOUGH
+    [link] = clients; made, user, tls, connect = link.given
+    assert [what for what, _, _ in link.given] == ['Client', 'username_pw_set', 'tls_set_context', 'connect']
+    assert user == ('username_pw_set', ('bblp', CODE), {}) and connect == ('connect', ('192.0.2.50', 8883), {'keepalive': 30})
+    assert isinstance(tls[1][0], fg.ssl.SSLContext) and len(tls[1]) == 1 and not tls[2]
+    assert link.sent == [('subscribe', 'device/SERIAL/report'), ('publish', 'device/SERIAL/request', '{"pushing": {"sequence_id": "0", "command": "pushall"}}')]
+    assert CODE not in repr([made, tls, connect, link.sent]) and all(CODE not in f.read_text(errors='replace') for f in state.rglob('*') if f.is_file())
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'access_code': {'SERIAL': CODE}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'SER': 'Bambu Lab H2D'})
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: '192.0.2.50')
+    for how, error in (({'answer': ENOUGH}, None), ({'refuse': 'Bad user name or password'}, '192.0.2.50 refused the access code Bambu Studio holds for it')):
+        clients = paho(monkeypatch, **how); res = fg.evaluate(BLUE, CFG, 'Benchy')          # an answer, and a refusal: neither says the code, nor does the log
+        assert res['error'] == error and ('username_pw_set', ('bblp', CODE), {}) in clients[0].given and CODE not in fg.json.dumps(res) + fg.report_text(res)
+    assert clients[0].sent == [] and (state / 'state.json').exists()                         # a link that is refused asks for nothing; and the check was noted
+    assert all(CODE not in f.read_text(errors='replace') for f in state.rglob('*') if f.is_file())
+
+@pytest.mark.windows
+def test_the_access_code_is_in_nothing_the_guard_writes_prints_or_shows(state, tmp_path, monkeypatch, capsys):
+    """SECURITY.md says the access code goes to the printer and nowhere else. No test would have noticed it in the log or
+    in an answer: the only code the tests used was the word "code". With a code no text holds by chance: a check that
+    succeeds and one the printer refuses, the self-test, `trays`, `check --json`, and a follower whose link is refused.
+    The code is then in no file of the state folder (the log, state.json, learned.json), not in the output, not in an
+    answer, and in no text of the card."""
+    import guard_ui, guard_ledger as gl
+    monkeypatch.setattr(fg, 'bs_conf', lambda: {'app': {'version': '02.09.01.70'}, 'access_code': {'SERIAL': CODE}}); monkeypatch.setattr(fg, 'model_by_serial_prefix', lambda: {'SER': 'Bambu Lab H2D'})
+    monkeypatch.setattr(fg, 'printer_ip', lambda *a, **k: '192.0.2.50'); monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: None); monkeypatch.setattr(guard_ui, 'studio_windows', lambda *a: {})
+    monkeypatch.setattr(fg, 'time', type('Time', (), {'sleep': staticmethod(lambda s: None), '__getattr__': lambda self, name: getattr(time, name)})())
+    sliced_file = tmp_path / 'part.gcode'; sliced_file.write_text(gcode()); answers, texts, links = [], [], []
+    for how in ({'answer': ENOUGH}, {'refuse': 'Bad user name or password'}):
+        links += [paho(monkeypatch, **how)]
+        answers.append(fg.evaluate(BLUE, CFG, 'Benchy')); texts += [fg.report_text(answers[-1]), *(text for part in card_shown(monkeypatch, answers[-1])[:2] for text in part)]
+        fg.main(['selftest']); fg.main(['trays']); fg.main(['check', str(sliced_file), '--json'])
+    gl.enter('SERIAL', {'label': 'B1', 'type': 'PETG', 'colour': '#101010'}, 400)             # an entered amount: the printer is followed
+    watch = gl.JobWatch('SERIAL', dict(CFG)); monkeypatch.setattr(watch.stopped, 'wait', lambda seconds: True); monkeypatch.setattr(watch.stopped, 'is_set', lambda: bool(watch.said))
+    watch.run()
+    out, log = ''.join(capsys.readouterr()), (state / 'guard.log').read_text()
+    assert (answers[0]['error'], answers[0]['worst']) == (None, 'OK') and answers[1]['error'] == '192.0.2.50 refused the access code Bambu Studio holds for it'   # each did what it was to do
+    assert '[ok] Bambu Lab H2D: 2 spool(s), 2 with a known amount' in out and 'Bambu Lab H2D: 192.0.2.50 refused the access code' in out and '"worst": "OK"' in out
+    assert 'following the printer: 192.0.2.50 refused the access code Bambu Studio holds for it' in log and (state / 'state.json').exists()
+    assert len(links[0]) == 4 and len(links[1]) == 5 and all(('username_pw_set', ('bblp', CODE), {}) in link.given for made in links for link in made)   # and every link had the code
+    files = {str(f.relative_to(state)): f.read_text(errors='replace') for f in state.rglob('*') if f.is_file() and f != sliced_file}
+    assert {'guard.log', 'state.json'} <= set(files) and not [name for name, text in files.items() if CODE in text]
+    assert CODE not in out and CODE not in fg.json.dumps(answers) and not [text for text in texts if CODE in text]
 
 def test_a_message_that_is_json_but_no_object_does_not_end_the_link(monkeypatch):
     """A payload such as [1, 2] raised AttributeError in the link's own thread, which ended it: the read then failed
