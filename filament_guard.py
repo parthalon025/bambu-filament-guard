@@ -1201,9 +1201,14 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
         share_spools(rows, plate['filaments'], trays, cfg, times)
         if counted is False: uncounted(rows, guard_ledger.drawn_on(status))
         if cfg.get('learn') and not unlearned:
-            reserve = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None
-            offer = guard_learn.weigh_offer(printer['serial'], rows, cfg, busy=status.get('gcode_state') in BUSY)
-            if offer: res['weigh'] = offer
+            # The rows are judged by now. The card's words on the reserve and the offer of a weigh-in are beside the
+            # answer, and what fails in them must not cost it: a 'weigh_asked' note in state.json that the guard did
+            # not write once ended every check of the printer as "could not be worked out", with the settings as they come.
+            try:
+                reserve, offer = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None, guard_learn.weigh_offer(printer['serial'], rows, cfg, busy=status.get('gcode_state') in BUSY)
+                if offer: res['weigh'] = offer
+            except Exception as e:
+                reserve = None; log(f'learning: {e.__class__.__name__}: {e}: this answer is without the words on its reserve and without the offer of a weigh-in')
     except Exception as e:                   # a status the guard does not understand must end as a card that says so, not as a line in the log
         res['error'] = f"the {printer['name']}'s report could not be worked out ({e.__class__.__name__}: {e})"
         return res

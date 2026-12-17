@@ -905,6 +905,29 @@ def test_no_weigh_in_is_offered_that_cannot_settle_what_two_filaments_need_of_th
     two = rows(45.0)                                          # 91 g together and a reserve of 5 g: the spool's reading would do
     assert [(r['status'], r['together'], r['reserve']) for r in two] == [('SHORT', 91.0, 5.0)] * 2 and gn.weigh_offer('S', two, MEASURED, now=1e6)['label'] == 'C3'
 
+def test_a_note_of_offered_weigh_ins_the_guard_did_not_write_costs_no_check(state, monkeypatch):
+    """'weigh_asked' in state.json in another shape than the guard writes (a hand edit, a damaged file): with the settings
+    as they come every check of that printer ended as "the report could not be worked out", with no rows, until the
+    file was repaired by hand. The note was read unchecked, before the test that skips the offer by default, and
+    outside the try that keeps what was learned from costing a check. Such a note now counts as none, and whatever
+    fails in the card's words on the reserve or in the offer leaves the answer standing, without them."""
+    shapes = ({'SERIAL': 5}, [1, 2], {'SERIAL': {'': 'yesterday'}}, {'SERIAL': {'': None}}, {'SERIAL': {'': 1e6, 'C3': [3]}}, 'x')
+    def answer(cfg, note=None):
+        fg.update_state(lambda st: st.pop('weigh_asked', None) if note is None else st.__setitem__('weigh_asked', note))
+        res = fg.evaluate(BLUE, cfg, 'Benchy')
+        return res['error'], [(r['status'], r['need'], r['best'], r['reserve']) for r in res['rows']], res['worst'], res['printer'] and res['printer']['reserve'], (res.get('weigh') or {}).get('label')
+    running(monkeypatch, blue_reads(110)); plain = answer(CFG)
+    assert plain[:3] == (None, [('TIGHT', 85.3, 110, 30.0)], 'TIGHT') and plain[4] is None
+    for note in shapes: assert answer(CFG, note) == plain, note
+    gn.save({'SERIAL': {'C3': weighed_history()}}); offered = answer(MEASURED)                # the measured reserve in use, and an earlier weigh-in of the spool: a weigh-in is offered
+    assert offered[1][0][0] == 'SHORT' and offered[3] and offered[4] == 'C3'
+    for note in shapes: assert answer(MEASURED, note) == offered, note                       # no time the guard can read: not yet asked
+    gn.asked('SERIAL', 'C3'); assert fg.load_state()['weigh_asked'] == {'SERIAL': {'C3': pytest.approx(time.time(), abs=60), '': pytest.approx(time.time(), abs=60)}}   # the offer shown: the note is begun again
+    assert answer(MEASURED, fg.load_state()['weigh_asked']) == offered[:4] + (None,)
+    said = []; monkeypatch.setattr(fg, 'log', said.append)
+    monkeypatch.setattr(gn, 'weigh_offer', lambda *a, **k: [][0])                             # whatever else fails there: the rows stand, without the offer and the words on the reserve
+    assert answer(MEASURED) == offered[:3] + (None, None) and len(said) == 1 and 'IndexError' in said[0]
+
 def test_a_weighed_spool_is_counted_with_no_more_than_it_held(state):
     spool = {'id': TAG, 'type': 'PLA', 'colour': '#0A2989', 'fid': 'GFA00', 'weight': 1000.0}
     c3 = lambda g, tag=TAG: gn.corrections('SERIAL', [dict(tray('C3', g, colour='#0A2989', weight=1000.0), spool=tag)]).get('C3', {})

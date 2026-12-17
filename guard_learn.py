@@ -629,20 +629,31 @@ def weigh_offer(serial, rows, cfg, now=None, state=None, busy=False, history=Non
     the printer (busy): its readings are moving, and a spool weighed then is set against a reading it no longer has."""
     if not cfg.get('learn') or not cfg.get('ok_seconds') or busy: return None
     now, est = time.time() if now is None else now, None
-    asked = ((state if state is not None else fg.load_state()).get('weigh_asked') or {}).get(serial, {})
-    if now - asked.get('', 0) < WEIGH_ANY: return None
+    # The note of what was offered when ('weigh_asked' in state.json: {serial: {tray: time, '': the latest}}) is read as
+    # the guard wrote it and no further: in another shape (a hand edit, a damaged file) it once ended every check of
+    # the printer as an error. What is no time there was never asked.
+    note = (state if state is not None else fg.load_state()).get('weigh_asked')
+    note = note.get(serial) if isinstance(note, dict) else None
+    asked = lambda label: note[label] if isinstance(note, dict) and moment(note.get(label)) else 0        # moment: number()'s own bounds end before today
+    if now - asked('') < WEIGH_ANY: return None
     for r in rows:
         if r['status'] not in ('TIGHT', 'SPLIT', 'SHORT') or not r['trays'] or not r.get('measured'): continue
         t = r['trays'][0]
-        if t.get('entered') or t.get('reading') is None or now - asked.get(t['label'], 0) < WEIGH_TRAY: continue
+        if t.get('entered') or t.get('reading') is None or now - asked(t['label']) < WEIGH_TRAY: continue
         est = est or estimates((load() if history is None else history).get(serial, {}))
         hopeful = counted(est['trays'].get(t['label']) or est['blank'], dict(t, grams=t['reading']), weighed=False)[0] - (t.get('reserved') or 0.0)
         if hopeful >= r.get('together', r['need']) + r['reserve']: return t
     return None
 
 def asked(serial, label, now=None):
+    """Notes that a weigh-in of this tray was offered now (weigh_offer). A note in a shape the guard did not write is
+    begun again: left as it was, the offer it does not hold back could never be noted, and came at every check."""
     now = time.time() if now is None else now
-    fg.update_state(lambda s: s.setdefault('weigh_asked', {}).setdefault(serial, {}).update({label: now, '': now}))
+    def note(s):
+        if not isinstance(s.get('weigh_asked'), dict): s['weigh_asked'] = {}
+        if not isinstance(s['weigh_asked'].get(serial), dict): s['weigh_asked'][serial] = {}
+        s['weigh_asked'][serial].update({label: now, '': now})
+    fg.update_state(note)
 
 
 # ---------------------------------------------------------------- recording
