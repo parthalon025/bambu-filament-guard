@@ -1955,20 +1955,37 @@ def test_what_is_kept_for_no_printer_of_bambu_studio_goes_at_the_next_look_for_a
     assert fg.printer_ip('SERIAL', CFG, refresh=True) is None and fg.load_state()['ips'] == {}
     assert announcements(monkeypatch, ['SERIAL'], notice('SERIAL' + 'A' * 1900, '192.0.2.50', BAMBU), notice('SERIAL', '192.0.2.50' + '0' * 1900, BAMBU)) == {}
 
-def test_the_startup_shortcut_is_made_and_read_by_windows_own_powershell(tmp_path, monkeypatch):
-    """`powershell` was started by its bare name. Windows looks for that in the folder of the running Python and in the
-    current folder before System32: a powershell.exe lying where `install` is run from was what ran, at every install.
-    It is started by its full path under %SystemRoot%, and by its bare name only where that file is not."""
-    ran = []
-    monkeypatch.setattr(fg.subprocess, 'run', lambda cmd, **how: ran.append(cmd[0]) or type('Done', (), {'stdout': ''})())
-    monkeypatch.setattr(fg.subprocess, 'CREATE_NO_WINDOW', 0, raising=False)
-    lnk = tmp_path / 'Bambu Filament Guard.lnk'; lnk.write_text(''); monkeypatch.setattr(fg, 'STARTUP_LNK', str(lnk))
-    monkeypatch.setenv('SystemRoot', str(tmp_path / 'Windows'))
-    fg.make_shortcut(); fg.shortcut_folder()
-    assert ran == ['powershell', 'powershell']                                             # no such file here: the name, as before
-    own = tmp_path / 'Windows' / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'; own.parent.mkdir(parents=True); own.write_text('')
-    del ran[:]; fg.make_shortcut(); fg.shortcut_folder()
-    assert ran == [str(own), str(own)]
+def test_the_startup_shortcut_is_made_and_read_without_powershell(tmp_path, monkeypatch):
+    """The shortcut was made and read by PowerShell's WScript.Shell: a start of PowerShell at every install and status,
+    nothing where a policy blocks it, and a folder named outside the ANSI code page written as another folder. It is
+    Windows' own shortcut object now, asked from the guard's process: what make_shortcut hands it, and what
+    shortcut_folder makes of its answers."""
+    asked = []
+    lnk = tmp_path / 'Bambu Filament Guard.lnk'; monkeypatch.setattr(fg, 'STARTUP_LNK', str(lnk)); monkeypatch.setattr(fg, 'own_command', lambda *a: ['C:\\g\\pythonw.exe', 'C:\\g\\a pp\\filament_guard.py', *a])
+    monkeypatch.setattr(fg.subprocess, 'run', lambda *a, **k: pytest.fail('a program was started'))
+    monkeypatch.setattr(fg, 'shell_link', lambda path, make=None: asked.append((path, make)) or ('C:\\g\\pythonw.exe', '', 'C:\\g\\Łódź\\app'))
+    assert fg.shortcut_folder() == '' and asked == []                                      # no shortcut: nothing to ask
+    fg.make_shortcut(); lnk.write_text('')
+    assert asked == [(str(lnk), ('C:\\g\\pythonw.exe', '"C:\\g\\a pp\\filament_guard.py" watch', fg.HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))]
+    assert fg.shortcut_folder() == 'C:\\g\\Łódź\\app'
+    def refused(path, make=None): raise OSError('Windows said no')
+    monkeypatch.setattr(fg, 'shell_link', refused)
+    assert fg.shortcut_folder() == ''
+    with pytest.raises(OSError): fg.make_shortcut()                                        # install says so on its card and starts the guard all the same
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='a shortcut is made and read by Windows itself')
+def test_a_shortcut_keeps_a_folder_named_outside_the_code_page(tmp_path):
+    """On a real Windows: a guard unzipped into "un zip Łódź" on an English Windows got a Startup shortcut into
+    "un zip Lódz", which is not there, so it did not start with Windows; `status` called it another copy. Program,
+    arguments and folder come back from the file as they went in, whatever the code page, and a shortcut made again
+    holds the new ones."""
+    import os
+    folder = tmp_path / 'un zip Łódź 東京'; folder.mkdir(); program = folder / 'pythonw.exe'; program.write_text('')
+    lnk, args = str(folder / 'Guard Łódź.lnk'), '"C:\\x y\\Żółw\\filament_guard.py" watch'
+    for got in (fg.shell_link(lnk, (str(program), args, str(folder), 'Says so')), fg.shell_link(lnk)):
+        assert os.path.samefile(got[0], program) and got[1:] == (args, str(folder)) and os.path.getsize(lnk) > 0
+    assert fg.shell_link(lnk, (str(program), 'watch', str(tmp_path), 'Says so'))[1:] == ('watch', str(tmp_path)) and fg.shell_link(lnk)[1:] == ('watch', str(tmp_path))
+    with pytest.raises(OSError): fg.shell_link(str(tmp_path / 'none.lnk'))               # no such file: said, not guessed
 
 NO_AMS = {'gcode_state': 'IDLE', 'vt_tray': {'id': '254', 'tray_type': 'PLA', 'tray_color': '0A2989FF', 'remain': 0, 'tray_weight': '0'}}
 
