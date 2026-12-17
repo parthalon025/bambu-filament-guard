@@ -136,18 +136,22 @@ def run_lengths(xs, hazard, prior, outlier=0.0):
     in the run that the latest value belongs to, 1..t), as a list indexed by r (index 0: the run that starts after
     it, which holds `hazard`). prior: (mu, kappa, alpha, beta) of the Normal-Gamma prior each new run starts from.
     outlier: the share of values taken to be odd ones, from the prior's spread whatever the run: without it one odd
-    value ends a long run for good (a Normal run cannot hold it), and is read as a change."""
+    value ends a long run for good (a Normal run cannot hold it), and is read as a change. A run takes a value into
+    its own mean and spread only by the share of it the run itself explains, the rest being the odd one's: taken
+    whole, one odd value swelled the spread of the run it fell into, and the run begun after it won a few values
+    later, which read as a change all the same."""
     runs, out = [(1.0, prior)], []                     # (probability, the run's posterior parameters); first: no values yet
     for x in xs:
         odd = outlier * _student(x, *prior)
-        dens = [(1 - outlier) * _student(x, *par) + odd for _, par in runs]
-        grown = [(p * d * (1 - hazard), par) for (p, par), d in zip(runs, dens)]
+        own = [(1 - outlier) * _student(x, *par) for _, par in runs]
+        dens = [o + odd for o in own]
+        grown = [(p * d * (1 - hazard), par, o / d if d > 0 else 1.0) for (p, par), d, o in zip(runs, dens, own)]
         restart = sum(p * d for (p, _), d in zip(runs, dens)) * hazard
-        total = sum(p for p, _ in grown) + restart
-        if total <= 0 or not math.isfinite(total): grown, restart, total = [(1.0, par) for _, par in runs[:1]], 0.0, 1.0
+        total = sum(p for p, _, _ in grown) + restart
+        if total <= 0 or not math.isfinite(total): grown, restart, total = [(1.0, par, 1.0) for _, par in runs[:1]], 0.0, 1.0
         nxt = [(restart / total, prior)]
-        for p, (mu, kappa, alpha, beta) in grown:
-            nxt.append((p / total, ((kappa * mu + x) / (kappa + 1), kappa + 1, alpha + 0.5, beta + kappa * (x - mu) ** 2 / (2 * (kappa + 1)))))
+        for p, (mu, kappa, alpha, beta), w in grown:   # w: the share of this value that is the run's own (1 with no odd ones allowed for)
+            nxt.append((p / total, ((kappa * mu + w * x) / (kappa + w), kappa + w, alpha + w / 2, beta + w * kappa * (x - mu) ** 2 / (2 * (kappa + w)))))
         runs = nxt
         out.append([p for p, _ in runs])
     return out

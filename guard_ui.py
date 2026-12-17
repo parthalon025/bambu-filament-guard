@@ -574,7 +574,8 @@ def build_check(parent, res, card):
         spools = f"Spools as the {p.get('name') or p['model']} {told}{'' if then else ' now'}{amounts_text(res)}." + (
             f" It {'was' if then else 'is'} printing {runs}{job}: that job {'was' if then else 'is'} still drawing from these spools, and the guard could not count what it still {needs}."
             if p['state'] in fg.BUSY else '')
-    spools += ''.join(f" The print running {runs} {needs} {g:.0f} g more of {label}'s filament than the loaded spools {hold}." for label, g in (p.get('beyond') or {}).items())
+    for clause in fg.beyond_text(p).split('; it needs ')[1:]:              # the guard's own words (backup groups, auto refill off), one sentence each
+        spools += f" The print running {runs} {needs} {clause.replace(' hold', ' ' + hold) if then else clause}."
     for key in ('reserve', 'unlearned'):
         if p.get(key): spools += f" {p[key][:1].upper()}{p[key][1:]}."
     switch = fg.switch_text(res)

@@ -41,9 +41,8 @@ def full(monkeypatch):
     """An answer carrying every key of the contract (issue 15)."""
     running(monkeypatch, blue_reads(500))
     res = fg.evaluate(BLUE, CFG, 'Benchy'); res['pid'], res['plate_no'] = 1, 1
-    res['rows'][0]['use'] = {'trays': ['C2', 'B3'], 'why': 'the smallest spool that holds it'}
     res['printer'].update(refill=True, groups=[['C2', 'C3']])
-    res['plan'] = [{'slot': 1, 'tray': 'C2'}]
+    assert res['plan'] == [{'slot': 1, 'tray': res['rows'][0]['use']['trays'][0]}]            # as the guard builds them: the first tray of the row's 'use'
     res['preflight'] = [{'kind': 'humidity', 'level': 'info', 'title': 'C3 is damp', 'detail': 'Dry it first.', 'tray': 'C3', 'link': 'https://wiki.bambulab.com/x'},
                         {'kind': 'nozzle', 'level': 'danger', 'title': 'Wrong nozzle', 'detail': 'CF needs hardened steel.', 'tray': None, 'link': None}]
     res['spools'] = [{'label': 'C2', 'name': 'PLA Basic', 'type': 'PLA', 'colour': '#0A2989', 'grams': 420.0, 'humidity': 3, 'drying': {'temp': 55, 'hours': 8}, 'days_left': 21.0, 'nozzle': None, 'switch': True},
@@ -69,7 +68,7 @@ def card_of(root, res, acts=None):
 
 
 def test_the_card_has_four_tabs_each_with_its_badge(root, monkeypatch):
-    card = card_of(root, full(monkeypatch))
+    res = full(monkeypatch); card = card_of(root, res)
     buttons = texts(card, 'Button')
     assert [b for b in buttons if b in TABS] == TABS
     t = card.t
@@ -77,7 +76,7 @@ def test_the_card_has_four_tabs_each_with_its_badge(root, monkeypatch):
     assert shown == [('✓', t['ok']), ('2', t['danger']), ('2', t['muted']), ('2', t['warn'])]     # as drawn, tab by tab, each in its tone
     marks = {key: guard_ui.badge_of(tab, card.res) for key, tab in guard_ui.TABS.items()}
     assert marks == {'check': ('✓', 'ok'), 'preflight': ('2', 'danger'), 'spools': ('2', 'muted'), 'insights': ('2', 'warn')}   # the worst level, a count, and a restock due in a week
-    assert card.tab == 'check' and 'Filament' in texts(card, 'Label') and 'Use' in texts(card, 'Label') and 'C2 + B3' in texts(card, 'Label')   # today's table, with its Use column
+    assert card.tab == 'check' and 'Filament' in texts(card, 'Label') and 'Use' in texts(card, 'Label') and ' + '.join(res['rows'][0]['use']['trays']) in texts(card, 'Label') and res['rows'][0]['use']['why'] in texts(card, 'Label')   # today's table, with its Use column
 
 
 def test_every_tab_says_nothing_to_report_without_its_data(root, monkeypatch):
@@ -214,15 +213,15 @@ def test_act_tab_copy_and_all_plates(state, monkeypatch):
 
 def test_apply_fills_send_print_job_when_it_is_open_and_says_what_it_could_not(state, monkeypatch):
     res = full(monkeypatch); guard = guard_with(); calls = []
-    res['plan'] = [{'slot': 1, 'tray': 'C2'}, {'slot': 2, 'tray': 'B3'}]
-    send = types.ModuleType('guard_send'); send.fill = lambda pid, plan: (calls.append((pid, plan)), {'filled': plan[:1], 'failed': plan[1:], 'reason': 'tray not offered'})[1]
+    send = types.ModuleType('guard_send')
+    send.fill = lambda pid, plan: (calls.append((pid, plan)), {'filled': plan, 'failed': [{'slot': 2, 'tray': 'B3'}], 'reason': 'tray not offered'})[1]
     monkeypatch.setitem(sys.modules, 'guard_send', send)
     monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {77: 1}); monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
     guard.act('apply', res); queued(guard)
-    assert calls == [(1, res['plan'])] and guard.card.shown == [('show', 77)]               # the card beside the dialog
+    assert calls == [(1, [{'slot': 1, 'tray': 'C3'}])] and guard.card.shown == [('show', 77)]               # the card beside the dialog
     text, tone = guard.card.told[-1]
-    assert 'Put into "Send print job": 1 -> C2' in text and 'pick by hand: 2 -> B3 (tray not offered)' in text and 'Send is yours to press' in text and tone == 'warn'
-    assert fg.load_state()['advice']['Benchy']['plan'] == res['plan'] and fg.load_state()['advice']['Benchy']['filled'] is True
+    assert 'Put into "Send print job": 1 -> C3' in text and 'pick by hand: 2 -> B3 (tray not offered)' in text and 'Send is yours to press' in text and tone == 'warn'
+    assert fg.load_state()['advice']['Benchy']['plan'] == [{'slot': 1, 'tray': 'C3'}] and fg.load_state()['advice']['Benchy']['filled'] is True
 
 
 def test_apply_without_the_dialog_shows_the_trays_and_presses_nothing(state, monkeypatch):
@@ -230,8 +229,17 @@ def test_apply_without_the_dialog_shows_the_trays_and_presses_nothing(state, mon
     send = types.ModuleType('guard_send'); send.fill = lambda pid, plan: calls.append(plan)
     monkeypatch.setitem(sys.modules, 'guard_send', send); monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {})
     guard.act('apply', res); queued(guard)
-    assert calls == [] and 'Pick these trays in "Send print job" (it is not open):\n1' in guard.card.told[-1][0] and '-> C2' in guard.card.told[-1][0]
+    assert calls == [] and 'Pick these trays in "Send print job" (it is not open):\n1' in guard.card.told[-1][0] and '-> C3' in guard.card.told[-1][0]
     assert fg.load_state()['advice']['Benchy']['filled'] is False
     monkeypatch.setitem(sys.modules, 'guard_send', None); monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {77: 1})     # the dialog is open, the module is not there
     guard.act('apply', res); queued(guard); assert guard.card.told[-1][0].startswith('Pick these trays in "Send print job":')
+    bare = {k: v for k, v in res.items() if k != 'plan'}; monkeypatch.setattr(fg, 'evaluate', lambda *a, **k: dict(bare))        # a check that gives no plan
     del res['plan']; guard.act('apply', res); queued(guard); assert guard.card.told[-1][0] == 'There is no recommended plan for this plate.'
+
+
+def test_the_running_prints_leftover_is_worded_as_the_guard_words_it(root, monkeypatch):
+    res = full(monkeypatch); res['printer'].update(state='RUNNING', counted=True, beyond={'C3': 40.0})
+    for extra, said in (({'groups': None}, "needs 40 g more of C3's filament than the loaded spools hold."), ({'groups': [['C3', 'C2']]}, 'needs 40 g more than C3 and the spools the AMS goes on with from it hold.'),
+                        ({'groups': [['C3', 'C2']], 'refill': False}, 'needs 40 g more than C3 holds, and AMS auto refill is off.')):
+        res['printer'].update(extra); card = card_of(root, res)
+        assert any(said in x for x in texts(card, 'Label')), extra

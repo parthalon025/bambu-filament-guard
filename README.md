@@ -112,9 +112,9 @@ When a filament falls short it is the full table, as in the picture at the top, 
 | Result | Meaning |
 |---|---|
 | Enough | One matching spool holds the need plus the reserve. |
-| Tight | One spool holds the need, without the reserve. |
-| Needs two spools | No single spool holds it; spools that AMS auto refill goes on between do together: the same product and colour, both in an AMS. AMS auto refill must be on. |
-| Not enough | The matching spools together hold less than the need, or hold it only with a spool AMS auto refill does not go on to (another product or shade, the external spool): the note names those and their amounts. |
+| Tight | One spool holds the need, without the reserve. Or no single spool holds it, and two spools AMS auto refill goes on between hold the need together, without the reserve: "tight across two spools". |
+| Needs two spools | No single spool holds it; two spools AMS auto refill goes on between hold it and the reserve together. Those are spools the printer pairs (its backup groups); a printer that does not report its groups gets the guard's guess, the same product and colour both in an AMS, and the note says so. AMS auto refill must be on. |
+| Not enough | The matching spools together hold less than the need, or hold it only with a spool AMS auto refill does not go on to (another product or shade, the external spool, a spool the printer does not pair with them): the note names those and their amounts. Also two spools that hold it together while AMS auto refill is off: the note says to turn it on, or to load a fuller spool. |
 | Not loaded | No spool of that material is loaded where the print's nozzle can reach it. |
 | Colour not loaded | The material is loaded, this colour of it is not. The nearest spool is named and counts for nothing. |
 | Unknown | The matching spool reports no remaining amount, or a print the guard could not count is drawing on it, or Bambu Studio gives no weight to the filament, or to one that can print from the same spool (a profile with density 0). Shown as one line, like "enough", unless "Warn when a spool's amount is unknown" is ticked in the icon's settings. |
