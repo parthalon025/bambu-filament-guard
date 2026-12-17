@@ -2081,7 +2081,7 @@ def test_printing_cannot_fail_on_a_name_outside_the_code_page(monkeypatch):
     Windows user named outside it the first print raised UnicodeEncodeError, the install ended with the shortcut made
     and no guard started, and the card said it could not be installed. The same through a pipe, for any command."""
     import io
-    narrow = io.TextIOWrapper(io.BytesIO(), encoding='cp1252', write_through=True)     # nothing, or a pipe, on an English Windows
+    narrow = io.TextIOWrapper(io.BytesIO(), encoding='cp1252', newline='\n', write_through=True)     # nothing, or a pipe, on an English Windows
     monkeypatch.setattr(sys, 'stdout', narrow); monkeypatch.setattr(sys, 'stderr', narrow)
     with pytest.raises(UnicodeEncodeError): print('starts automatically: C:\\Users\\Łukasz')
     fg.plain_output(); print('starts automatically: C:\\Users\\Łukasz')
