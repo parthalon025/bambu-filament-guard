@@ -1296,6 +1296,23 @@ def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_
     assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
     assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
 
+def test_a_release_is_refused_while_the_changelog_has_entries_waiting_and_a_pull_request_is_only_warned(capsys):
+    """An entry under [Unreleased] is a change no version holds, or the reason a version is not released yet. The
+    notes stopped on it wherever they were built, so such an entry failed every pull request and could not be merged to
+    hold a release back. Publishing still stops, and now shows the entry; the build of a pull request writes its notes
+    and warns. The workflow tells the two apart by the condition its publish job runs on."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('release_notes', fg.os.path.join(fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__))), '.github', 'scripts', 'release_notes.py'))
+    notes = importlib.util.module_from_spec(spec); spec.loader.exec_module(notes)
+    held = '# Changelog\n\n## [Unreleased]\n\n### Not ready\n\n- 9.9.9 waits for a correction\n\n## [9.9.9] - 2026-01-01\n\n### Fixed\n\n- a fix\n\n## [9.9.8] - 2025-12-01\n\n- older\n'
+    with pytest.raises(SystemExit) as stop: notes.section(held, '9.9.9')
+    assert '[Unreleased]' in str(stop.value) and str(stop.value).endswith('### Not ready\n\n- 9.9.9 waits for a correction') and capsys.readouterr().err == ''
+    assert notes.section(held, '9.9.9', publishing=False) == '### Fixed\n\n- a fix'
+    assert capsys.readouterr().err.startswith('::warning::CHANGELOG.md still has entries under [Unreleased]')
+    assert notes.section(held.replace('### Not ready\n\n- 9.9.9 waits for a correction\n\n', ''), '9.9.9') == '### Fixed\n\n- a fix' and capsys.readouterr().err == ''
+    flow = document('.github', 'workflows', 'release.yml'); publishing = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+    assert f'    if: {publishing}\n' in flow and f'PUBLISHING: ${{{{ {publishing} }}}}' in flow and '$([ "$PUBLISHING" = true ] || echo --not-a-release)' in flow
+
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after
     install_on. The stand-in's main loop turns, as Tk's does, until the card that ends the install is shown, and that

@@ -1,13 +1,14 @@
-"""The text of a GitHub release: python .github/scripts/release_notes.py <zip>  ->  stdout
+"""The text of a GitHub release: python .github/scripts/release_notes.py <zip> [--not-a-release]  ->  stdout
 
 The version's section of CHANGELOG.md, how to install and update, the zip's SHA-256, what the zip holds and what the
-build was run on. Stops, with the reason, on a changelog that would give the wrong notes."""
+build was run on. Stops, with the reason, on a changelog that would give the wrong notes. Entries under [Unreleased]
+stop a release and are shown; with --not-a-release, which the workflow gives on a pull request, they are a warning."""
 import os, re, sys, hashlib, platform
 here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, here)
 import filament_guard as fg
 
-def section(log, version):
+def section(log, version, publishing=True):
     """The lines under '## [version]', up to the next '## ' heading, without the link definitions a changelog ends with."""
     heads = [(m.start(), m.end(), m.group(1)) for m in re.finditer(r'^## \[([^\]]+)\][^\n]*\n', log, re.M)]
     mine = [i for i, h in enumerate(heads) if h[2] == version]
@@ -18,7 +19,10 @@ def section(log, version):
         while lines and re.match(r'\[[^\]]+\]: \S+$|\s*$', lines[-1]): lines.pop()     # the links at the foot of the file, where this is its last section
         return '\n'.join(lines).strip()
     waiting = [body(i) for i, h in enumerate(heads) if h[2].lower() == 'unreleased']
-    if any(waiting): sys.exit(f'CHANGELOG.md still has entries under [Unreleased]: they belong under [{version}], or the version is not this one')
+    if any(waiting):
+        held = f'CHANGELOG.md still has entries under [Unreleased]: they belong under [{version}], or the version is not this one, or they say why it is not released yet'
+        if publishing: sys.exit(held + ':\n\n' + '\n\n'.join(w for w in waiting if w))
+        print(f'::warning::{held}. A release would be refused.', file=sys.stderr)
     if not body(mine[0]): sys.exit(f'CHANGELOG.md has nothing under {version}')
     return body(mine[0])
 
@@ -28,7 +32,7 @@ def bundle():
     return ', '.join(l.replace('==', ' ') for l in lines)
 
 if __name__ == '__main__':
-    changes = re.sub(r'^### ', '## ', section(open(os.path.join(here, 'CHANGELOG.md'), encoding='utf-8').read(), fg.VERSION), flags=re.M)
+    changes = re.sub(r'^### ', '## ', section(open(os.path.join(here, 'CHANGELOG.md'), encoding='utf-8').read(), fg.VERSION, '--not-a-release' not in sys.argv[2:]), flags=re.M)
     name = os.path.basename(sys.argv[1])
     sys.stdout.reconfigure(encoding='utf-8', newline='\n')
     print(f"""{changes}

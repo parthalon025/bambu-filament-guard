@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Not ready
+
+- 1.5.0 is not ready to be released. A print that is running can still be counted by too small a slice after a later "Send print job", which can end in "enough" for a print that will run out; and the corrections to entered amounts, the watcher, learning and job matching from the last review are not merged yet, nor has the final review run. The release workflow publishes nothing while this entry is here; it is removed when they are done.
+
 ## [1.5.0] - 2026-11-24
 
 ### Added
