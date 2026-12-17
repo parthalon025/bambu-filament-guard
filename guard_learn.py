@@ -729,9 +729,12 @@ class Recorder:
         elif state not in fg.BUSY: self.close('failed or cancelled' if state == 'FAILED' else f'it stopped without finishing ({state})', now)
 
     def open(self, status, key, now):
-        """A job record, or None when the job's trays cannot be named: then nothing of it can be told by tray."""
-        trays = fg.trays_of(status)[0]
-        s, pairs, _ = gl.paired(status, fg.load_state().get('slices', []), [t['label'] for t in trays])
+        """A job record, or None when the job's trays cannot be named: then nothing of it can be told by tray. Not sound
+        from the start when the plate is kept in several slices that fit the job and differ (gl.versions): which of them
+        the printer runs cannot be read, and the record took the newest one's grams."""
+        trays, slices = fg.trays_of(status)[0], fg.load_state().get('slices', [])
+        s, pairs, _ = gl.paired(status, slices, [t['label'] for t in trays])
+        again = ['the plate was sliced again: which of its slices is printed cannot be told'] if len(gl.versions(status, slices)) > 1 else []
         labels = gl.mapped_labels(status)
         drawn = {l for l, _ in pairs} or ({l for l in labels if l} if labels and None not in labels else set())
         if not drawn: return None
@@ -739,7 +742,7 @@ class Recorder:
         if not parts.get('layers') or any(f['slot'] not in parts['layers'] for _, f in pairs): parts = None
         by_label = {t['label']: t for t in trays}
         return {'key': key, 'name': status.get('subtask_name') or '', 'opened': now, 'mapping': status.get('mapping'), 'profile': parts,
-                'slots': {l: [f['slot'] for m, f in pairs if m == l] for l in drawn}, 'sound': True, 'why': [], 'finished': None,
+                'slots': {l: [f['slot'] for m, f in pairs if m == l] for l in drawn}, 'sound': not again, 'why': again, 'finished': None,
                 'trays': {l: {'spool': spool(by_label[l]), 'before': None, 'start': None, 'samples': [], 'stride': 1, 'end_first': None, 'end': None,
                               'last': None, 'fed': None} for l in drawn if l in by_label and by_label[l]['grams'] is not None}}
 

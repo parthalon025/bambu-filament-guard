@@ -122,6 +122,19 @@ def test_a_print_with_objects_skipped_on_the_printer_is_not_learned_from(state):
     gn.forget(); rec = gn.Recorder('SERIAL'); run_job(rec, fault=lambda st, n, s, t: (dict(s, s_obj=[]), t))
     assert gn.load()['SERIAL']['C3']['jobs'][0]['sound']
 
+def test_a_print_of_a_plate_kept_in_two_slices_that_differ_is_not_learned_from(state):
+    """Benchy is sliced at 41 g, then again, with the same 10 layers, at 31 g, and one of the two is printed: the guard
+    keeps both slices (the job on the printer may be from the earlier one) and cannot read which the printer runs. The
+    record took the newer slice's grams, and a reading that fell 42 g for 31 g sliced was learned as the tray's rate.
+    Such a job's record is kept and not used. A plate sliced again without a change is one slice."""
+    benchy(); fg.remember_slice('Benchy', 1, {'layers': 10, 'filaments': [{'slot': 1, 'grams': 31.0}]}, kept({1: [1.0] + [3.0] * 10}))
+    rec = gn.Recorder('SERIAL'); run_job(rec)
+    job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and job['why'] == ['the plate was sliced again: which of its slices is printed cannot be told'] and 'score' not in job
+    gn.forget(); fg.update_state(lambda st: st.__setitem__('slices', [])); benchy(); benchy()
+    rec = gn.Recorder('SERIAL'); run_job(rec)
+    assert gn.load()['SERIAL']['C3']['jobs'][0]['sound']
+
 def test_a_spool_that_runs_dry_is_recorded_and_one_taken_out_half_full_is_not(state):
     benchy(); rec = gn.Recorder('SERIAL')
     gone_at_7 = from_layer(6, lambda s, t: (h2d(s['gcode_state'], s['layer_num'], None if s['layer_num'] >= 7 else 20.0), t))
