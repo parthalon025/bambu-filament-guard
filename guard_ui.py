@@ -277,7 +277,7 @@ class Card:
             p = res['printer']
             busy = ((', less what the print running there still needs' + fg.known_text(p) if p.get('counted') else ', which is printing a job the guard could not count')
                     + fg.beyond_text(p)) if p['state'] in fg.BUSY else ''
-            text = 'Ignored for this project' if res.get('ignored') else f"{len(res['rows'])} filament{'s' if len(res['rows']) != 1 else ''} against the spools on the {p.get('name') or p['model']}" + busy
+            text = 'Ignored for this plate' if res.get('ignored') else f"{len(res['rows'])} filament{'s' if len(res['rows']) != 1 else ''} against the spools on the {p.get('name') or p['model']}" + busy
             if p.get('unlearned'): text += '; what was learned could not be used'
             self._label(line, text, 'muted', 9, wrap=520, row=0, column=0)   # with a print running it is some 190 characters: unwrapped, wider than a small window
             self._button(line, 'Details', lambda: self.act('details', res), row=0, column=1, padx=(3 * SPACE, 0))
@@ -325,7 +325,7 @@ class Card:
         col = 1
         if not res['error']:
             if res.get('ignored') or (fg.SEVERITY[res['worst']] >= 2 and fg.ignore_key(res)):     # no key: a project never saved, checked from no G-code the guard knows
-                self._button(bar, 'Stop ignoring' if res.get('ignored') else 'Ignore for this project', lambda: self.act('ignore', res), row=0, column=col, padx=(0, SPACE)); col += 1
+                self._button(bar, 'Stop ignoring' if res.get('ignored') else 'Ignore for this plate', lambda: self.act('ignore', res), row=0, column=col, padx=(0, SPACE)); col += 1
             seen = set()
             for r in res['rows']:
                 for tray in r['trays']:

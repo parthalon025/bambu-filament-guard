@@ -139,6 +139,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A second click on "Amount in …" or "Weigh …" brought its open window forward, but left one that had been minimised in the taskbar: the button did nothing to see. The window is now restored as well.
 - A card larger than a small Bambu Studio window stood with its header, its ✕ and its headline off the screen: in the corner it was placed by the window's bottom right edge alone. It is now held to the work area of the screen that window is on, its top left corner first, as the card beside "Send print job" already was.
 - The line under a full card's headline (the project's title, the plate, the printer's model, the time) did not wrap: a long title made the card as wide as itself. It now wraps at the width of the card's footnote.
+- The card's button said "Ignore for this project" and the one line of an ignored finding "Ignored for this project", while an ignore holds for one plate of the project, as the footnote and the docs say. They now say "Ignore for this plate" and "Ignored for this plate".
 
 ## [1.4.0] - 2026-11-20
 

@@ -482,6 +482,17 @@ def test_an_ignored_finding_comes_back_when_it_grows_on_another_plate_or_after_a
     assert not fg.load_state()['ignored'] and guard.card.shown[-1] == ('show', 0)
 
 @pytest.mark.windows
+def test_the_card_says_that_an_ignore_is_for_this_plate(state, monkeypatch):
+    """An ignore is kept per plate of a project, as the full card's footnote and the docs say: another plate of that
+    project still warns. The button said "Ignore for this project", and the one line of an ignored finding "Ignored
+    for this project": more than the guard does."""
+    first = blue_print(monkeypatch, 60, 55); ignored = dict(first, ignored=True)
+    assert card_shown(monkeypatch, first)[1] == ['Check again', 'Ignore for this plate']
+    assert card_shown(monkeypatch, ignored, brief=8)[:2] == (['Not enough filament for this print', 'Ignored for this plate'], ['Details'])
+    labels, buttons, _ = card_shown(monkeypatch, ignored)
+    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and buttons == ['Check again', 'Stop ignoring']
+
+@pytest.mark.windows
 def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_project(state, tmp_path, monkeypatch):
     """Every project that was never saved is titled "Unsaved project": one ignored at 5 g short muted every later one.
     Such a project is told by the session folder of its G-code; without one there is nothing to keep an ignore under."""
@@ -493,7 +504,7 @@ def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_proje
     loose = blue_print(monkeypatch, 60, 55, 'Unsaved project')                                             # no G-code the guard knows (check --popup)
     assert fg.ignore_key(loose) is None and card_for(loose) == 'full'
     guard = guard_with(); guard.act('ignore', loose); assert list(fg.load_state()['ignored']) == [str(monday)]   # nothing to keep it under
-    assert 'Ignore for this project' not in card_shown(monkeypatch, loose)[1] and 'Ignore for this project' in card_shown(monkeypatch, first)[1]
+    assert 'Ignore for this plate' not in card_shown(monkeypatch, loose)[1] and 'Ignore for this plate' in card_shown(monkeypatch, first)[1]
 
 @pytest.mark.windows
 def test_an_ignore_kept_by_an_earlier_version_counts_as_lapsed(state, monkeypatch):
@@ -1887,7 +1898,7 @@ def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
     for theme in ('light', 'dark'):
         buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button']
-        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this project']
+        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this plate']
         assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
     assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
 

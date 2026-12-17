@@ -1391,7 +1391,7 @@ class Watcher:
 
 SEND_MOST = 30                                            # the plates of a project checked again when "Send print job" opens: the ones sliced last
 WEIGH_MOVED = 2.0                                         # grams a tray's reading may have moved since its card for a weigh-in to be kept against it
-IGNORE_DAYS, IGNORE_GROWTH = 7, 5.0                       # "Ignore for this project" ends after as many days, or with a filament as many grams further short
+IGNORE_DAYS, IGNORE_GROWTH = 7, 5.0                       # "Ignore for this plate" ends after as many days, or with a filament as many grams further short
 UNSAVED = 'Unsaved project'                               # what project_title calls every project that was never saved
 
 def plate_key(res):
@@ -1404,7 +1404,7 @@ def written(path):
     except OSError: return 0.0
 
 def ignore_key(res):
-    """(project, plate) under which "Ignore for this project" is kept for an answer, both as the state file names them;
+    """(project, plate) under which "Ignore for this plate" is kept for an answer, both as the state file names them;
     None when there is nothing to tell the project by. A project that was never saved shares its title with every other
     such project (one ignored at 5 g short muted them all): it is told by the session folder of its G-code, and not at
     all when the answer comes from no temporary G-code (`check --popup`)."""
