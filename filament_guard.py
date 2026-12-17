@@ -84,6 +84,12 @@ DEFAULTS = {
     # yet followed a real print. Off, no answer is looser than the fixed reserve and 1.3.0's rules give.
     'measured_reserve': False,
     'empty_spool_g': 250,        # the empty spool's weight the amount window starts with: the last one entered there (a Bambu spool: about 250 g)
+    # Pre-flight (guard_preflight.py): a moisture-sensitive filament (PETG, PA, PC, TPU, PVA ...) in an AMS at or above this
+    # humidity is flagged, with the spool's own drying temperature and time. The percentage is what the AMS reports where it
+    # has a sensor for one; otherwise its 1-5 level (5 = driest, as Bambu Studio reads it) at or below humidity_warn_level.
+    # Defaults of the guard's own, not Bambu's: the owner's H2D read 39 % (level 2) in an AMS holding PETG.
+    'humidity_warn_pct': 30,
+    'humidity_warn_level': 2,
 }
 SEVERITY = {'OK': 0, 'UNKNOWN': 1, 'TIGHT': 2, 'SPLIT': 3, 'SHORT': 4, 'MISSING': 4, 'COLOUR': 4}
 BUSY = ('RUNNING', 'PAUSE', 'PREPARE')                    # a job is on the printer: it draws, or is about to draw, on the spools
@@ -100,7 +106,8 @@ ON_OFF = (lambda v: type(v) is bool), 'true or false'
 SETTINGS = {'margin_pct': number(0, 1000), 'spool_reserve_pct': number(0, 100), 'colour_tolerance': number(0, 765),
             'popup_on': ((lambda v: type(v) is list and all(type(s) is str and s.upper() in SEVERITY and s.upper() != 'OK' for s in v)),   # in any case of letters; read in capitals
                          'a list of ' + ', '.join(f'"{s}"' for s in SEVERITY if s != 'OK')),
-            'ok_seconds': number(0, 3600), 'at_send': ON_OFF, 'poll_seconds': number(0.2, 30), 'learn': ON_OFF, 'measured_reserve': ON_OFF, 'empty_spool_g': number(0, 5000)}
+            'ok_seconds': number(0, 3600), 'at_send': ON_OFF, 'poll_seconds': number(0.2, 30), 'learn': ON_OFF, 'measured_reserve': ON_OFF, 'empty_spool_g': number(0, 5000),
+            'humidity_warn_pct': number(0, 100), 'humidity_warn_level': number(1, 5)}
 
 def shown(value):
     """A value of config.json as it is written there, cut short."""
@@ -411,6 +418,13 @@ def parse_plate(text):
     def numbers(key):
         try: return [float(v) for v in (header(key) or '').split(',') if v.strip()]
         except ValueError: return []
+    def figures(key):                              # a list of numbers of the settings block, None for what is not one
+        out = []
+        for v in setting(key):
+            try: out.append(float(v))
+            except ValueError: out.append(None)
+        return out
+    temps = figures('nozzle_temperature')          # the nozzle temperature each slot prints at
     lengths, densities = numbers('total filament length [mm]'), numbers('filament_density')    # for each filament in use, like the totals; for each slot
     if len(lengths) != len(weights): lengths = []
     filaments = []
@@ -423,11 +437,14 @@ def parse_plate(text):
             grams = None
         filaments.append({'slot': slot, 'type': at(types, slot, '?'), 'fid': at(fids, slot), 'colour': at(colours, slot, '#808080')[:7].upper(),
                           'name': re.sub(r'\s*@.*$', '', at(names, slot)), 'grams': grams,
-                          'nozzle': {'1': 'left', '2': 'right'}.get(at(nozzle_of, slot)), 'density': at(densities, slot, None)})
+                          'nozzle': {'1': 'left', '2': 'right'}.get(at(nozzle_of, slot)), 'density': at(densities, slot, None),
+                          'temp': (lambda t: int(t) if t is not None and t == int(t) else t)(at(temps, slot, None))})
     time_line = re.search(r'total estimated time: ([^;\n]+)', head)
     layers = header('total layer number')
     return {'printer_model': (setting('printer_model') or [''])[0], 'time': time_line.group(1).strip() if time_line else '',
-            'layers': int(layers) if layers and layers.isdigit() else None, 'filaments': filaments}
+            'layers': int(layers) if layers and layers.isdigit() else None, 'filaments': filaments,
+            # the nozzles the slice was made for, in filament_map's order (1 = left, 2 = right on two nozzles)
+            'nozzle_diameters': [d for d in figures('nozzle_diameter') if d is not None], 'nozzle_types': setting('nozzle_type')}
 
 def plates_of_file(path):
     """[(label, plate)] of a .gcode file or of every sliced plate in a .gcode.3mf; the plate is None for a plate of a 3MF
@@ -1161,7 +1178,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
         res['error'] = str(e) if isinstance(e, PrinterError) else f'{e.__class__.__name__}: {e}'
         return res
     try:
-        import guard_ledger
+        import guard_ledger, guard_preflight
         trays, _ = trays_of(status)
         guard_ledger.apply(trays, printer['serial'], has_spools(status))   # spools the printer cannot measure get the amount entered for them
         # The answer is for the moment this print could start: what the print running now still needs is not there for
@@ -1185,6 +1202,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
         credit(trays, owed, learned, running, taken=guard_ledger.taken_off(status, state, printer['serial']), gone=gone)
         rows = [assess(f, trays, cfg, times) for f in plate['filaments']]
         share_spools(rows, plate['filaments'], trays, cfg, times)
+        preflight = guard_preflight.check(status, plate, trays, cfg)   # before the print: damp filament, nozzle, temperature, abrasives, errors
         if counted is False: uncounted(rows, guard_ledger.drawn_on(status))
         if cfg.get('learn') and not unlearned:
             reserve = guard_learn.reserve_words(printer['serial'], rows, history, cfg) or None
@@ -1199,6 +1217,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
                       'beyond': {t['label']: t['beyond'] for t in trays + gone if round(t.get('beyond') or 0)}, 'reserve': reserve, 'unlearned': unlearned,
                       'switch': sorted({t['label'].rstrip('0123456789') for t in trays if t.get('switch')})}
     res['rows'] = rows
+    res['preflight'] = preflight
     res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='OK')
     return res
 
@@ -1261,6 +1280,7 @@ def report_text(res):
     for r in res['rows']:
         lines.append(f"  {r['slot']:>2} {r['type']:<8} {r['colour']} {r['name'][:22]:<22} needs {need_text(r):>9}   {tray_text(r):<10} has {has_text(r):<22} {STATUS_WORD[r['status']]}"
                      + (f"  ({r['note']})" if r['note'] else ''))
+    for f in res.get('preflight') or []: lines.append(f"  {f['level'].upper():<6} {f['title']}: {f['detail']}")
     return '\n'.join(lines)
 
 def exit_code(res):

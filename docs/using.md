@@ -8,6 +8,7 @@ What the guard does from the moment a plate is sliced, what its card and icon sh
 - [The card](#the-card)
 - [The icon and its settings](#the-icon-and-its-settings)
 - [What the results mean](#what-the-results-mean)
+- [Before you print](#before-you-print)
 
 ## How it works
 
@@ -83,3 +84,17 @@ A spool matches a filament when it is the same material, on the nozzle that prin
 ### The reserve
 
 The AMS's figure is an estimate: it counts what it has fed, so its error grows as the spool empties. On 2026-11-19 a 1 kg spool reported at 105 g ran dry after 84-85 g, one gram before the end of a print that needed 85.3 g. So "enough" asks for the need plus the larger of 10 % of the need (`margin_pct`) and 3 % of a spool's full weight (`spool_reserve_pct`: 30 g on a 1 kg spool). The spool is the largest of those the filament could be printed from, whichever of them is the fullest: with a 250 g and a 1 kg spool of one filament loaded, the 3 % is 30 g. A spool whose full weight the printer does not report counts as a 1 kg spool here, and so does a spool whose amount you entered by hand, unless you entered more than 1 kg: that amount rests on a kitchen scale and a typed empty-spool weight. Below the reserve the result is "tight", and the full card shows. An experimental setting, off unless you turn it on, measures the reserve from the guard's own past forecasts instead (see [Learning, the measured reserve](learning.md#the-measured-reserve)).
+
+## Before you print
+
+Beside "is there enough", the guard reads what the printer already reports and lists what a print could fail on. It shows nothing when nothing is wrong, and nothing where the printer does not say.
+
+| Finding | Level | When |
+| --- | --- | --- |
+| Damp filament | warning | A moisture-sensitive filament (PETG, PA, PC, TPU, PVA, PET-CF, PA-CF and the like) that this print could use sits in an AMS at or above `humidity_warn_pct` (30 %). Where the AMS reports only its 1-5 level (5 is driest), level `humidity_warn_level` (2) or lower. The spool's own drying temperature and time are given when it has them. |
+| Nozzle diameter | danger | The slice's nozzle diameter differs from the nozzle fitted, for each nozzle the print uses. |
+| Abrasive filament | danger | Carbon- or glass-fibre filament (CF, GF) on a nozzle that is not hardened. Hardened steel and tungsten carbide count as hardened; a nozzle whose type the printer does not report is not judged. |
+| Temperature | warning | The slice's nozzle temperature is outside the `nozzle_temp_min` to `nozzle_temp_max` of a spool the filament could be printed from. |
+| Printer errors | by their level | Each active HMS error: fatal and serious are danger, common a warning, with its code and the link to Bambu's wiki. The AMS's come first. |
+
+The two thresholds are in `config.json` like the others. The guard only reads the printer: it never starts a drying cycle, so drying is yours to start. The codes and types are read as Bambu Studio reads them.
