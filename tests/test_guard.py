@@ -1710,8 +1710,9 @@ def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2))); res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
     edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
     for theme in ('light', 'dark'):
-        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button']
-        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this project']
+        tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar: they have no border
+        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button' and w.k['text'] not in tabs]
+        assert [w.k['text'] for w in buttons] == ['Apply recommended', 'Copy', 'Check all plates', 'Check again', 'Ignore for this project']
         assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
     assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
 

@@ -322,9 +322,9 @@ def test_check_says_when_a_plate_of_the_file_is_not_complete(state, tmp_path, mo
     assert [(label, plate and plate['filaments'][0]['grams']) for label, plate in fg.plates_of_file(path)] == [('plate 1', 400.0), ('plate 2', None), ('plate 3', 400.0)]
     code, out = checked(capsys, path)
     assert code == 3 and [line for line in out.splitlines() if not line.startswith('   ')] == [
-        'Enough filament for this print: Brackets.gcode.3mf plate 1', '  Bambu Lab H2D, IDLE',
+        'Enough filament for this print: Brackets.gcode.3mf plate 1', '  Bambu Lab H2D, IDLE', '  trays to pick: filament 1 C3',
         'Filament could not be checked: Brackets.gcode.3mf plate 2', '  the G-code of this plate is not complete in the file',
-        'Enough filament for this print: Brackets.gcode.3mf plate 3', '  Bambu Lab H2D, IDLE',
+        'Enough filament for this print: Brackets.gcode.3mf plate 3', '  Bambu Lab H2D, IDLE', '  trays to pick: filament 1 C3',
         'Filament could not be checked: Brackets.gcode.3mf all plates together', '  the G-code of plate 2 is not complete in the file: what all plates need together cannot be told']
     code, out = checked(capsys, path, '--json')
     assert code == 3 and [bool(r['error']) for r in json.loads(out)] == [False, True, False, True]

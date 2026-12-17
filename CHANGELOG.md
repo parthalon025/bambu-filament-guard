@@ -10,6 +10,19 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Insights. Each answer carries an `insights` part, for the card's Insights tab and `--json`: how much of the plate is purge and which filament changes make most of it; for each loaded spool, the grams a week its prints drew in the last 30 days and the days until it is empty (from 2 prints; with learning on); the filament changes that go through each inlet of a Filament Track Switch; and what the printer reports about itself (a nozzle's wear, a firmware update waiting).
 - `check FILE --all` checks all plates of a file together, as one, and gives only that answer. `filament_guard.check_all(path, cfg)` is the same for the card.
 - A slice's profile keeps its filament changes (which filament replaced which, at which layer, and what it purged).
+- The full card has tabs: Check (today's table, with a "Use" column of the trays to pick), Before you print, Spools and Insights, each with a count or the colour of its worst level, and remembers the last one used. Buttons: "Apply recommended" (re-checks the plate, puts the recommended trays into an open "Send print job" or shows them, and notes that the advice was taken; it never presses Send), "Copy" (the answer, or the restock list on Insights) and "Check all plates".
+- An extension API for the card: `guard_ui.register_tab`, `guard_ui.register_button`, `filament_guard.register_action` and the module list `guard_ui.EXTENSIONS`, so that a module adds a tab and a button without editing `Card.show`. The card's own tabs and buttons use it.
+- A test that no hex colour stands in `guard_ui.py` outside `THEMES`; new tokens for the tabs and their marks.
+
+- The guard reads from the printer whether AMS auto refill is on ("AMS filament backup" in Bambu Studio's AMS settings) and which spools it goes on between when one runs out, its backup groups. A printer that does not report its groups gets the guard's own match, as before, and the note says that is a guess.
+- The answer names the tray to pick at "Send print job" for each filament that has enough: the spool with the least on it that holds the need and the reserve, so that near-empty spools get used up and the full ones keep for larger prints; where two spools are needed, the lower one first, which the AMS empties before it goes on to the fuller one. `check` lists them last ("trays to pick: filament 1 B4, then C2"); `--json` has them as `plan`, and each row's `use` says why.
+
+### Changed
+
+- Two spools count together only where the printer pairs them. "Needs two spools" was given across two spools of one product and colour that the printer does not go on between; that is now "not enough", and the note names the other spool and its amount.
+- With AMS auto refill off, a filament that needs two spools is "not enough", and the note says to turn it on or to load a fuller spool. It read "needs two spools: AMS auto refill must be on", and the print would have stopped when the first spool ran out.
+- The reserve is asked of two spools' total as of one spool. 70 g across two spools for a 50 g need, with a 30 g reserve, read "needs two spools"; it is now "tight across two spools", with what is to spare.
+- What the running print needs beyond its tray comes off the spools the printer pairs with that tray, in the order it lists them, and off none while auto refill is off: the card then says the print needs that much more than its tray holds, and that auto refill is off. It came off the fullest spool of the same filament, which the AMS may not go on to. Amounts entered by hand are counted down the same way.
 
 ## [1.5.0] - 2026-11-24
 
