@@ -132,18 +132,24 @@ def apply(trays, serial, complete=True):
     fg.update_state(change)
     return trays
 
-def enter(serial, tray, grams):
+def enter(serial, tray, grams, source=None):
     """Records grams for tray ({'label', 'type', 'colour'}); None removes the entry. The amount is what is on the spool
     now. The job the printer shows then has not been taken off it ('job' is not set): if that job has started, what it
-    still needs of the tray comes off at the next look (catch_up); if not, the whole job comes off when it starts."""
+    still needs of the tray comes off at the next look (catch_up); if not, the whole job comes off when it starts.
+    source: where the amount came from, when it was not typed by hand: 'tag' for a reading off a spool's own OpenTag3D
+    tag (guard_tag). It is kept on the entry so the card can say which, and is left off a typed amount, whose entries
+    keep the shape they had before tags existed."""
     def change(state):
         book = state.setdefault('spools', {}).setdefault(serial, {})
         if not book: state.setdefault('jobs', {}).pop(serial, None); state.get('ended', {}).pop(serial, None)   # the first entry: the next sighting of the printer is the baseline
         if grams is None: book.pop(tray['label'], None)
-        else: book[tray['label']] = {'type': tray['type'].upper(), 'colour': tray['colour'], 'grams': float(grams), 'first': float(grams), 'at': time.time()}
+        else:
+            book[tray['label']] = {'type': tray['type'].upper(), 'colour': tray['colour'], 'grams': float(grams), 'first': float(grams), 'at': time.time()}
+            if source: book[tray['label']]['source'] = source
     fg.update_state(change)
     if grams is None: fg.forget_copy(fg.os.path.join(fg.STATE_DIR, 'state.json'))
-    fg.log(f"{tray['label']}: amount " + ('removed' if grams is None else f'entered, {float(grams):.0f} g'))
+    how = {'tag': ' read from its tag'}.get(source, '')
+    fg.log(f"{tray['label']}: amount " + ('removed' if grams is None else f'entered{how}, {float(grams):.0f} g'))
 
 def job_key(status):
     return [str(status.get('task_id') or status.get('subtask_id') or status.get('job_id') or ''), status.get('subtask_name') or '']
