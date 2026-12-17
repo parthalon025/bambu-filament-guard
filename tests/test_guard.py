@@ -1562,12 +1562,12 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
     assert counted() == 280.0
     w = amount_asked(monkeypatch, row, res=res)
     assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
-    w.save(); assert w.acts == [] and w.closed() and counted() == 280.0                      # as it opened: closed, and nothing entered
+    w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0     # as it opened: closed, and nothing entered
     watch.look(dict(H2D_JOB, layer_num=120)); assert counted() == 280.0                      # nor is the running print taken off a second time
     w = amount_asked(monkeypatch, row, res=res); w.spool.set('250'); w.save()               # one field changed: that is an amount
     assert w.acts == [('amount', (row, 230.0)), ('spool', 250.0)] and w.closed()
     w = amount_asked(monkeypatch, row, res=res); w.scale.set('481'); w.scale.set('480'); w.save()
-    assert w.acts == [] and w.closed()                                                       # changed and put back is untouched too
+    assert w.acts == [('recheck', None)] and w.closed()                                      # changed and put back is untouched too
     fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('stale', True))      # out of date: no figure to start from, and nothing to save unseen
     w = amount_asked(monkeypatch, dict(row, grams=None, stale=1e6), res=res)
     assert (w.scale.get(), w.result['text']) == ('', '') and list(w.buttons) == ['Save', 'Forget this amount']
@@ -1576,6 +1576,23 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
         monkeypatch.setattr(fg, 'load_state', nothing)                                       # no entry, or a state file that cannot be read: empty, not the card's old figure
         assert amount_asked(monkeypatch, row, res=res).scale.get() == ''
     assert amount_asked(monkeypatch, row).scale.get() == ''                                  # nor without a printer to look it up for
+
+@pytest.mark.windows
+def test_an_amount_window_saved_as_it_opened_has_its_plate_checked_again(state, monkeypatch):
+    """Save with both fields as they opened closed the window and did nothing else. The window had shown what the guard
+    counts now, 280 g; the card it came from, made before a print, went on saying "400 g" and its result. Nothing is
+    entered still, and the guard is asked to check the plate again: the card then shows what is counted now."""
+    import guard_ledger as gl
+    running(monkeypatch, {'gcode_state': 'IDLE', 'ams': {'ams': []}, 'vt_tray': {'tray_type': 'PETG', 'tray_color': '101010FF', 'remain': -1}})
+    gl.enter('SERIAL', {'label': 'Ext', 'type': 'PETG', 'colour': '#101010'}, 400)
+    res = fg.evaluate(fg.parse_plate(gcode(weights='10', used='2', colours='#0A2989;#101010;#C12E1F')), CFG, 'Benchy')
+    assert fg.has_text(res['rows'][0]) == '400 g'
+    fg.update_state(lambda st: st['spools']['SERIAL']['Ext'].__setitem__('grams', 280.0))    # a print was counted since the card was made
+    guard = guard_with(); w = amount_asked(monkeypatch, res['rows'][0]['trays'][0], act=guard.act, res=res)
+    assert (w.scale.get(), w.result['text']) == ('480', '280 g of filament')
+    w.save(); assert w.closed() and w.acts == [('recheck', None)]
+    guard.todo.get(timeout=5)()
+    assert guard.card.shown == [('show', 0)] and fg.has_text(guard.card.res['rows'][0]) == '280 g' and fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 280.0
 
 def c3_reads(grams, tag='A' * 32, colour='0A2989', state='IDLE'):
     """The H2D with one blue PLA spool in C3, tagged, at this reading; another tag or colour is another spool."""

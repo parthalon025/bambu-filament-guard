@@ -413,7 +413,8 @@ class Card:
             return True
         def accept(*_):
             if waits: return                                                # Return in a field, or on the button, does not ask whether the button can be pressed
-            if opened[0] and (scale.get(), spool.get()) == opened: d.destroy(); return
+            if opened[0] and (scale.get(), spool.get()) == opened:          # nothing entered, and the plate checked again: the card is older than the figure this window showed
+                d.destroy(); self.act('recheck', res); return
             grams, why = fg.filament_on(scale.get(), spool.get())
             if grams is None: wrong.configure(text=why); return
             doubt = fg.weigh_doubt(grams, tray['reading']) if weigh else ''
