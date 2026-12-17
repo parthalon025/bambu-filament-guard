@@ -85,7 +85,8 @@ parts = seen('packaged-card-warning', (400, 200))
 labels, buttons = texts(parts, 'Label'), texts(parts, 'Button')
 print('packaged-card-warning holds: ' + ascii(labels) + ' and the buttons ' + ascii(buttons))
 assert 'Not enough filament for this print' in labels and 'Not enough' in labels and 'Enough' in labels and '86.3 g' in labels, 'the warning card lacks its headline or its rows'
-assert buttons == ['\u2715', 'Check again', 'Ignore for this plate', 'Amount in Ext\u2026', 'Weigh C3\u2026'], 'the warning card lacks a button'
+assert buttons == ['\u2715', 'Check', 'Before you print', 'Spools', 'Insights',              # the tabs, then the bar
+                   'Copy', 'Check all plates', 'Check again', 'Ignore for this plate', 'Amount in Ext\u2026', 'Weigh C3\u2026'], 'the warning card lacks a button'
 swatches = [str(p.cget('bg')).upper() for p in parts if p.winfo_class() == 'Frame' and str(p.cget('width')) == '18']
 assert swatches == ['#0A2989', '#C12E1F'], f'the rows have the swatches {swatches}'
 assert told == ['asked'], f'the card that offers a weigh-in told the guard {told}'
