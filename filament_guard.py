@@ -1282,7 +1282,7 @@ def plate_number(gcode_path):
     """The number of a temporary G-code, counted from 1 (the name counts from 0). It tells the plates of one copy of
     Bambu Studio apart, and is not the plate's number in its project: the name's number is one count over every plate
     that copy has sliced since it started, of any project (GLOBAL_PLATE_INDEX in PartPlate::get_tmp_gcode_path, which
-    the temporary project files count too). Terra_Pot's two plates were 1 and 2 on 2026-12-14, and the plate of Modu_Pot
+    the temporary project files count too). One project's two plates were 1 and 2 on 2026-12-14, and the plate of another
     sliced next, its plate 5, was 3. The printer names the file it prints by the project's plate (guard_ledger.job_plate)."""
     m = temp_name(gcode_path)
     return int(m.group(2)) + 1 if m else None

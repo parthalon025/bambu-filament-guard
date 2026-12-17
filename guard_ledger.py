@@ -202,7 +202,7 @@ def fits(s, name, layers, labels=None):
     Studio names a job "<project>", "<project>_<plate name>", or "<project>_plate_2" for a plate without a name. The
     plate the printer names (job_plate) is not asked: s['plate'] is the number of Bambu Studio's temporary file
     (fg.plate_number), which counts every plate that copy of Bambu Studio has sliced since it started, of any project.
-    On 2026-12-16 the plate of Shoe_Rack named after its plate 1 printed as plate_1, and the guard kept the project's
+    On 2026-12-16 the plate of a five-plate project named after its plate 1 printed as plate_1, and the guard kept the project's
     slices as plates 2 and 3: up to then the job matched neither."""
     if not (name == s['title'] or name.startswith(s['title'] + '_')): return False
     if layers and s.get('layers') and int(layers) != int(s['layers']): return False

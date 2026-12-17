@@ -46,45 +46,45 @@ def test_two_plates_that_fit_a_job_alike_are_told_apart_by_the_last_send(state):
     assert gl.owed(dict(job, total_layer_num=4), slices) == ({}, False)                   # no slice of that layer count: not guessed
     assert gl.job_plate({'gcode_file': 'Benchy.gcode.3mf'}) is None and gl.job_plate({}) is None
 
-SHOE_RACK = 'Shoe_Rack_-_Shelf_with_wall_mount_complete_5_level'
-SHOE_PLATES = {2: 801.3, 3: 358.18}           # the two slices of it in the owner's state file on 2026-12-16, by the guard's plate numbers
+SHELF = 'Shelf_with_wall_mount_5_level'
+SHELF_PLATES = {2: 801.3, 3: 358.18}           # the two slices of it in the state file on 2026-12-16, by the guard's plate numbers
 
-def shoe_rack(**more):
-    """The owner's H2D as it reported itself on 2026-12-16: a job of the five-plate project Shoe_Rack, named after the
-    project's plate 1 ("Shoe Rack & Wall Shelf - Uzziel3D"), printing /data/Metadata/plate_1.gcode, 625 layers, from B2."""
+def shelf_job(**more):
+    """An H2D as it reported itself on 2026-12-16: a job of a five-plate project, named after the
+    project's plate 1 ("Shelf and mount"), printing /data/Metadata/plate_1.gcode, 625 layers, from B2."""
     b2 = {'id': '1', 'tray_type': 'PETG', 'tray_color': '000000FF', 'tray_info_idx': 'GFG00', 'remain_g': 1000, 'tray_weight': '1000'}
-    return dict({'gcode_state': 'RUNNING', 'subtask_name': SHOE_RACK + '_Shoe Rack & Wall Shelf - Uzziel3D', 'task_id': '1579074086', 'layer_num': 1,
+    return dict({'gcode_state': 'RUNNING', 'subtask_name': SHELF + '_Shelf and mount', 'task_id': '1000000001', 'layer_num': 1,
                  'total_layer_num': 625, 'gcode_file': '/data/Metadata/plate_1.gcode', 'mapping': [257], 'ams': {'ams': [{'id': '1', 'tray': [b2]}]}}, **more)
 
-def shoe_plate(no, grams=None):
-    return {'layers': 625, 'filaments': [{'slot': 1, 'grams': grams or SHOE_PLATES[no], 'type': 'PETG', 'colour': '#000000', 'fid': 'GFG00', 'nozzle': None}]}
+def shelf_plate(no, grams=None):
+    return {'layers': 625, 'filaments': [{'slot': 1, 'grams': grams or SHELF_PLATES[no], 'type': 'PETG', 'colour': '#000000', 'fid': 'GFG00', 'nozzle': None}]}
 
-def slice_shoe_rack(no, grams=None):
-    plate = shoe_plate(no, grams)
-    fg.remember_slice(SHOE_RACK, no, plate, kept({1: [0.0] + [plate['filaments'][0]['grams'] / 625] * 625}))
+def slice_shelf(no, grams=None):
+    plate = shelf_plate(no, grams)
+    fg.remember_slice(SHELF, no, plate, kept({1: [0.0] + [plate['filaments'][0]['grams'] / 625] * 625}))
 
 def test_a_job_is_matched_to_its_slice_whatever_plate_the_printer_names(state):
-    """2026-12-16: the H2D prints the plate of Shoe_Rack named after the project's plate 1, and reports
+    """2026-12-16: the H2D prints the plate of a five-plate project named after the project's plate 1, and reports
     /data/Metadata/plate_1.gcode. The guard keeps two slices of the project, which it numbered 2 and 3: those are Bambu
     Studio's numbers for its temporary files, counted over every plate it has sliced since it started, not the plate's.
     Both have 625 layers and one filament. The job matched neither: the running print was not counted, and learning
     kept nothing of it. Now it fits both. Until a "Send print job" tells them apart the running print is counted by the
     one that needs most, and which of them it is, is not guessed; the plates offered at the latest send that offered
     either decide. A job that neither fits (another layer count, two filaments) is still not counted."""
-    for no in (2, 3): slice_shoe_rack(no)
-    job, slices = shoe_rack(), fg.load_state()['slices']
+    for no in (2, 3): slice_shelf(no)
+    job, slices = shelf_job(), fg.load_state()['slices']
     assert gl.owed(job, slices) == ({'B2': pytest.approx(801.3, abs=0.1)}, True) and gl.draws(job, slices, ['B2']) == ({'B2': pytest.approx(801.3, abs=0.1)}, set())
     assert gl.match_slice(job['subtask_name'], 625, slices, ['B2']) is None and gl.paired(job, slices, ['B2']) == (None, [], {'B2'})
     watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(job); watch.see(job)       # followed: the log says why, once
     assert (state / 'guard.log').read_text().count(f'job "{job["subtask_name"]}" (plate 1, 625 layers, 1 filament) is matched to no slice: it fits these alike, '
                                                    'and no "Send print job" told them apart: plate 3, 625 layers, 358 g; plate 2, 625 layers, 801 g') == 1
-    gl.note_send([(SHOE_RACK, 2, shoe_plate(2)), (SHOE_RACK, 3, shoe_plate(3))], now=100.0)    # both could go: still alike
+    gl.note_send([(SHELF, 2, shelf_plate(2)), (SHELF, 3, shelf_plate(3))], now=100.0)    # both could go: still alike
     assert gl.paired(job, fg.load_state()['slices'], ['B2'])[0] is None
-    gl.note_send([(SHOE_RACK, 3, shoe_plate(3))], now=200.0)                                    # sent from a Bambu Studio that had sliced plate 3 alone
+    gl.note_send([(SHELF, 3, shelf_plate(3))], now=200.0)                                    # sent from a Bambu Studio that had sliced plate 3 alone
     slices = fg.load_state()['slices']
     assert gl.paired(job, slices, ['B2'])[0]['plate'] == 3 and gl.owed(job, slices) == ({'B2': pytest.approx(358.18, abs=0.1)}, True)
     assert gl.draws(job, slices, ['B2']) == ({'B2': pytest.approx(358.18, abs=0.1)}, set())
-    gl.note_send([(SHOE_RACK, 2, shoe_plate(2))], now=300.0)                                    # then plate 2 was sent: the last send wins
+    gl.note_send([(SHELF, 2, shelf_plate(2))], now=300.0)                                    # then plate 2 was sent: the last send wins
     assert gl.paired(job, fg.load_state()['slices'], ['B2'])[0]['plate'] == 2
     assert gl.owed(dict(job, total_layer_num=600), slices) == ({}, False)                       # what no slice fits is not guessed
     assert gl.owed(dict(job, mapping=[257, 256]), slices) == ({}, False)
@@ -93,11 +93,11 @@ def test_a_send_counts_for_the_slice_it_offered_also_when_remembered_after_it(st
     """Bambu Studio slices a plate and opens "Send print job" at once; the guard remembers the slice once its check and
     its per-layer profile are done, after the dialog has opened. And a plate sliced again after it was sent is told from
     the slice that was sent by its grams."""
-    gl.note_send([(SHOE_RACK, 3, shoe_plate(3))], now=100.0)
-    for no in (2, 3): slice_shoe_rack(no)
-    job = shoe_rack()
+    gl.note_send([(SHELF, 3, shelf_plate(3))], now=100.0)
+    for no in (2, 3): slice_shelf(no)
+    job = shelf_job()
     assert gl.paired(job, fg.load_state()['slices'], ['B2'])[0]['plate'] == 3
-    slice_shoe_rack(3, 300.0)                                                                   # plate 3 sliced again, for the next run
+    slice_shelf(3, 300.0)                                                                   # plate 3 sliced again, for the next run
     s, pairs, _ = gl.paired(job, fg.load_state()['slices'], ['B2'])
     assert s['filaments'][0]['grams'] == 358.18 and gl.owed(job, fg.load_state()['slices']) == ({'B2': pytest.approx(358.18, abs=0.1)}, True)
 

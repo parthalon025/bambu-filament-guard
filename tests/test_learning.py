@@ -76,19 +76,19 @@ def test_a_whole_print_is_recorded_tray_by_tray(state):
     assert job['sliced'] == {'from': 1, 'to': None, 'printed': pytest.approx(40.0), 'purge': 0.0} and job['layer0'] == pytest.approx(1.0)
 
 def test_a_job_is_recorded_from_its_slice_whatever_plate_the_printer_names(state):
-    """Modu_Pot, 2026-12-14: the guard kept its slice as plate 3, a number Bambu Studio gives its temporary file, and the
+    """2026-12-14: the guard kept its slice as plate 3, a number Bambu Studio gives its temporary file, and the
     printer named the job's file another plate. Nothing matched it, and learning kept only how low C3 fed: no record of
     the print, and nothing in the log. The job is now matched by its project, layers and filaments, and recorded."""
-    fg.remember_slice('Modu_Pot', 3, {'layers': 10, 'filaments': [{'slot': 7, 'grams': 41.0}]}, kept({7: [1.0] + [4.0] * 10}))
-    modu_pot = lambda state, layer, status, t: (dict(status, subtask_name='Modu_Pot_140mm', gcode_file='/data/Metadata/plate_1.gcode'), t)
-    run_job(gn.Recorder('SERIAL'), fault=modu_pot)
+    fg.remember_slice('Pot', 3, {'layers': 10, 'filaments': [{'slot': 7, 'grams': 41.0}]}, kept({7: [1.0] + [4.0] * 10}))
+    pot_job = lambda state, layer, status, t: (dict(status, subtask_name='Pot_140mm', gcode_file='/data/Metadata/plate_1.gcode'), t)
+    run_job(gn.Recorder('SERIAL'), fault=pot_job)
     job = gn.load()['SERIAL']['C3']['jobs'][0]
-    assert job['job'] == 'Modu_Pot_140mm' and job['sound'] and job['whole'] and job['sliced']['printed'] == pytest.approx(40.0) and job['score']
+    assert job['job'] == 'Pot_140mm' and job['sound'] and job['whole'] and job['sliced']['printed'] == pytest.approx(40.0) and job['score']
     assert 'matched to no slice' not in (state / 'guard.log').read_text()
-    gn.forget(); taller = lambda state, layer, status, t: (dict(modu_pot(state, layer, status, t)[0], total_layer_num=12), t)
+    gn.forget(); taller = lambda state, layer, status, t: (dict(pot_job(state, layer, status, t)[0], total_layer_num=12), t)
     run_job(gn.Recorder('SERIAL'), fault=taller, task='32')                                   # a job of 12 layers: no slice fits it
     assert 'jobs' not in gn.load()['SERIAL']['C3'] and (state / 'guard.log').read_text().count(
-        'job "Modu_Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Modu_Pot" fits it: plate 3, 10 layers, 41 g; '
+        'job "Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Pot" fits it: plate 3, 10 layers, 41 g; '
         'learning records only how low its trays fed') == 1
 
 def test_the_end_reading_is_the_one_a_minute_after_the_print_finished(state):
