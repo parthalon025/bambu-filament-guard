@@ -2688,3 +2688,17 @@ def test_printing_cannot_fail_on_a_name_outside_the_code_page(monkeypatch):
     assert narrow.buffer.getvalue().endswith(b'starts automatically: C:\\Users\\?ukasz\n')
     monkeypatch.setattr(sys, 'stdout', None); monkeypatch.setattr(sys, 'stderr', None)   # pythonw
     fg.plain_output(); print('Принтер'); assert sys.stdout is not None and sys.stdout is sys.stderr
+
+
+def test_unreleased_entries_stop_only_the_build_that_publishes():
+    """A feature branch adds its changelog entry under [Unreleased]; its pull request's build publishes nothing and goes
+    on. The run that publishes stops on them, as before, and the workflow asks for leniency on pull requests alone."""
+    import importlib.util, os
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location('release_notes', os.path.join(here, '.github', 'scripts', 'release_notes.py'))
+    notes = importlib.util.module_from_spec(spec); spec.loader.exec_module(notes)
+    log = '# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A tab.\n\n## [9.9.9] - 2026-12-17\n\n### Fixed\n\n- A bug.\n'
+    with pytest.raises(SystemExit, match='Unreleased'): notes.section(log, '9.9.9')
+    assert notes.section(log, '9.9.9', pull_request=True) == '### Fixed\n\n- A bug.'
+    flow = open(os.path.join(here, '.github', 'workflows', 'release.yml'), encoding='utf-8').read()
+    assert "github.event_name == 'pull_request' && '--pull-request'" in flow
