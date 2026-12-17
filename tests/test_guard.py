@@ -3,6 +3,7 @@ import io
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -37,9 +38,11 @@ ENOUGH = {'gcode_state': 'IDLE', 'ams': {'ams': [{'id': '0', 'tray': [{'id': '0'
 def tk_stand_in(monkeypatch):
     """Puts a stand-in in tkinter's place (there is none where no screen is) and returns the widgets made on it, in
     order: each keeps what it was made and configured with (k) and the keys bound to it (keys). A window is 300 by
-    100 pixels on a screen at 100 %, and keeps where it was put (k['geometry'])."""
+    100 pixels on a screen at 100 %, and keeps where it was put (k['geometry']). Text measures 0 pixels, and no font
+    family is installed: the card takes the last of each in FAMILY."""
     made = []
     class Widget:
+        tk = types.SimpleNamespace(call=lambda *a: 0, splitlist=lambda value: ())
         def __init__(self, *a, **k): self.k, self.keys, self.parent = dict(k), {}, (a[0] if a else None); made.append(self)
         def configure(self, **k): self.k.update(k)
         def bind(self, key, then): self.keys[key] = then
@@ -59,13 +62,14 @@ def tk_stand_in(monkeypatch):
         def set(self, value): self.value = value; [w() for w in self.watch]
         def trace_add(self, how, then): self.watch.append(then)
     monkeypatch.setitem(sys.modules, 'tkinter', type(sys)('tkinter'))
-    for name in ('Toplevel', 'Frame', 'Label', 'Button', 'Entry'): setattr(sys.modules['tkinter'], name, type(name, (Widget,), {}))
+    for name in ('Toplevel', 'Frame', 'Label', 'Button', 'Entry', 'PhotoImage'): setattr(sys.modules['tkinter'], name, type(name, (Widget,), {}))
     sys.modules['tkinter'].StringVar = Var
     return made
 
 def card_shown(monkeypatch, res, brief=0):
     """The card guard_ui makes for an answer, on the stand-in for tkinter: (the texts of its labels, the texts of its
-    buttons, what happened in order: 'placed' when the card was put on the screen, and each thing it told the guard)."""
+    buttons, what happened in order: 'placed' when the card was put on the screen, and each thing it told the guard).
+    A painted picture with no words on it (a mark, a swatch, a meter) is no text of the card."""
     import guard_ui
     made, order = tk_stand_in(monkeypatch), []
     def opened(card, pid=None, beside=None, hold=False):
@@ -73,7 +77,7 @@ def card_shown(monkeypatch, res, brief=0):
         return card.win
     monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_place', lambda card: order.append('placed'))
     guard_ui.Card(None, act=lambda name, res, arg=None: order.append((name, arg))).show(res, brief)
-    return [w.k['text'] for w in made if type(w).__name__ == 'Label'], [w.k['text'] for w in made if type(w).__name__ == 'Button'], order
+    return [w.k['text'] for w in made if type(w).__name__ == 'Label' and (w.k['text'] or 'drawn' not in w.__dict__)], [w.k['text'] for w in made if type(w).__name__ == 'Button'], order
 
 def amount_window(monkeypatch, tray, weigh=False):
     """The window guard_ui opens for a tray's amount, on the stand-in for tkinter, starting from an empty spool of 200 g:
@@ -214,7 +218,7 @@ def test_a_card_held_while_bambu_studio_is_minimised_counts_its_seconds_from_whe
     monkeypatch.setattr(guard_ui, 'visible', lambda hwnd: True)
     def opened(card, pid=None, beside=None, hold=False):
         card.win, card.owner, card.held, card.closes_after = Win(), 1234, False, 0; return card.win
-    monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_label', lambda *a, **k: None)
+    monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_banner', lambda *a, **k: None)
     monkeypatch.setattr(guard_ui.Card, '_attach', lambda card: card._shown())             # on screen: no window here to move
     card = guard_ui.Card(None)
     win = card.line(f'Bambu Filament Guard {fg.VERSION} is watching for sliced plates', 'ok', 8, hold=True)
@@ -487,11 +491,14 @@ def test_the_card_says_that_an_ignore_is_for_this_plate(state, monkeypatch):
     """An ignore is kept per plate of a project, as the full card's footnote and the docs say: another plate of that
     project still warns. The button said "Ignore for this project", and the one line of an ignored finding "Ignored
     for this project": more than the guard does."""
+    import guard_ui
     first = blue_print(monkeypatch, 60, 55); ignored = dict(first, ignored=True)
-    assert card_shown(monkeypatch, first)[1] == ['Check again', 'Ignore for this plate']
+    tabs = {tab['label'] for tab in guard_ui.TABS.values()}                              # the tabs are no buttons of the bar
+    bar = lambda buttons: [b for b in buttons if b not in tabs]
+    assert bar(card_shown(monkeypatch, first)[1]) == ['Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
     assert card_shown(monkeypatch, ignored, brief=8)[:2] == (['Not enough filament for this print', 'Ignored for this plate'], ['Details'])
     labels, buttons, _ = card_shown(monkeypatch, ignored)
-    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and buttons == ['Check again', 'Stop ignoring']
+    assert ' Ignored for this plate of the project: it shows as one line for 7 days from then, unless ' in labels[-1] and bar(buttons) == ['Copy', 'Check all plates', 'Check again', 'Stop ignoring']
 
 @pytest.mark.windows
 def test_an_ignore_in_a_project_never_saved_does_not_reach_another_unsaved_project(state, tmp_path, monkeypatch):
@@ -897,7 +904,8 @@ def test_a_note_can_ask_with_buttons(monkeypatch):
     monkeypatch.setattr(guard_ui.Card, '_open', opened); monkeypatch.setattr(guard_ui.Card, '_place', lambda card: None)
     guard_ui.Card(None).note('Forget what was learned?', [(None, 'It is set aside.')], buttons=[('Forget', lambda: did.append('forget')), ('Keep', lambda: did.append('keep'))])
     buttons = {w.k['text']: w.k['command'] for w in made if type(w).__name__ == 'Button'}
-    assert list(buttons) == ['Forget', 'Keep'] and [w.k['text'] for w in made if type(w).__name__ == 'Label'] == ['Forget what was learned?', '–  It is set aside.']
+    assert list(buttons) == ['Forget', 'Keep'] and [w.k['text'] for w in made if type(w).__name__ == 'Label' and w.k['text']] == ['Forget what was learned?', 'It is set aside.']
+    assert [w.drawn for w in made if w.__dict__.get('drawn', ('',))[0] == 'mark'] == [('mark', 'info', 'muted'), ('mark', 'dash', 'muted')]   # the line's mark is drawn: a dash
     buttons['Keep'](); buttons['Forget'](); assert did == ['keep', 'forget']
 
 @pytest.mark.windows
@@ -1292,26 +1300,9 @@ def test_the_zip_holds_every_file_its_readme_links_to_and_the_release_notes_say_
     place the README and README.txt give: inside your user folder, where no other account can change what is started
     at each logon."""
     links = {link.split('#')[0] for link in fg.re.findall(r'\]\((?!https?:|#)([^)]+)\)', document('README.md'))}
-    copied = fg.re.search(r"for name in \(('README\.md'[^)]*)\)", document('build.py')).group(1)
+    copied = fg.re.search(r"for name in \(([^)]*'README\.md'[^)]*)\)", document('build.py')).group(1)   # wherever README.md stands in the tuple
     assert 'CONTRIBUTING.md' in links and [link for link in sorted(links) if not link.startswith('docs/') and f"'{link}'" not in copied] == []
     assert 'inside your user folder' in document('.github', 'scripts', 'release_notes.py').split('## Install, without Python')[1].split('## Updating')[0]
-
-def test_a_release_is_refused_while_the_changelog_has_entries_waiting_and_a_pull_request_is_only_warned(capsys):
-    """An entry under [Unreleased] is a change no version holds, or the reason a version is not released yet. The
-    notes stopped on it wherever they were built, so such an entry failed every pull request and could not be merged to
-    hold a release back. Publishing still stops, and now shows the entry; the build of a pull request writes its notes
-    and warns. The workflow tells the two apart by the condition its publish job runs on."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('release_notes', fg.os.path.join(fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__))), '.github', 'scripts', 'release_notes.py'))
-    notes = importlib.util.module_from_spec(spec); spec.loader.exec_module(notes)
-    held = '# Changelog\n\n## [Unreleased]\n\n### Not ready\n\n- 9.9.9 waits for a correction\n\n## [9.9.9] - 2026-01-01\n\n### Fixed\n\n- a fix\n\n## [9.9.8] - 2025-12-01\n\n- older\n'
-    with pytest.raises(SystemExit) as stop: notes.section(held, '9.9.9')
-    assert '[Unreleased]' in str(stop.value) and str(stop.value).endswith('### Not ready\n\n- 9.9.9 waits for a correction') and capsys.readouterr().err == ''
-    assert notes.section(held, '9.9.9', publishing=False) == '### Fixed\n\n- a fix'
-    assert capsys.readouterr().err.startswith('::warning::CHANGELOG.md still has entries under [Unreleased]')
-    assert notes.section(held.replace('### Not ready\n\n- 9.9.9 waits for a correction\n\n', ''), '9.9.9') == '### Fixed\n\n- a fix' and capsys.readouterr().err == ''
-    flow = document('.github', 'workflows', 'release.yml'); publishing = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
-    assert f'    if: {publishing}\n' in flow and f'PUBLISHING: ${{{{ {publishing} }}}}' in flow and '$([ "$PUBLISHING" = true ] || echo --not-a-release)' in flow
 
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after
@@ -2029,17 +2020,17 @@ def test_the_weigh_in_window_stays_open_until_the_printer_was_asked_and_says_a_r
     w = amount_asked(monkeypatch, c3, True, act=guard.act, card=guard.card, res=res); save = next(x for x in w.made if type(x).__name__ == 'Button')
     assert 'Before Save the spool must be back in its tray and read by the printer' in ' '.join(w.texts())
     now[0] = on_the_scale; w.scale.set('342'); w.save()                                      # 92 g on a spool of 250 g, which is not back in C3
-    assert not w.closed() and (save.k['text'], save.k['state']) == ('Asking the printer…', 'disabled')
+    assert not w.closed() and (save.k['text'], save.look['off']) == ('Asking the printer…', True)       # done with, in the muted look: Tk's disabled state greys its picture out
     w.save(); save.keys['<Return>'](None); assert [name for name, _ in w.acts] == ['weigh']  # asked once, however often Save is pressed meanwhile
     guard.todo.get(timeout=5)()
-    assert not w.closed() and (w.scale.get(), save.k['text'], save.k['state']) == ('342', 'Save', 'normal') and (cards, again) == ([], [])
+    assert not w.closed() and (w.scale.get(), save.k['text'], save.look['off']) == ('342', 'Save', False) and (cards, again) == ([], [])
     assert w.wrong['text'] == 'C3 no longer holds the spool that card showed: weigh-in not saved. Put the spool back in its tray and, once the printer has read it, save again.'
     now[0] = blue_reads(110); assert offered()                                               # refused: the offer was not used, and a new card makes it again
     for status, why in ((dict(blue_reads(110), gcode_state='RUNNING'), "The Bambu Lab H2D is printing, and C3's reading is moving: weigh-in not saved. Weigh the spool from a new check when the print is over."),
                         (blue_reads(118), 'C3 read 110 g on that card and reads 118 g now: weigh-in not saved. Check again, then weigh from the new card.'),
                         (fg.PrinterError('printer did not report its status'), 'The printer could not be asked what C3 reads now (printer did not report its status): weigh-in not saved. Save again in a moment.')):
         now[0] = status; w.save(); guard.todo.get(timeout=5)()
-        assert w.wrong['text'] == why and not w.closed() and (w.scale.get(), save.k['state']) == ('342', 'normal')
+        assert w.wrong['text'] == why and not w.closed() and (w.scale.get(), save.look['off']) == ('342', False)
     now[0] = blue_reads(110); w.save(); assert w.wrong['text'] == '' and not w.closed()
     guard.todo.get(timeout=5)()                                                              # the spool is back: kept, the window closes, the plate is checked again
     assert w.closed() and again == ['Benchy'] and [name for name, _ in w.acts] == ['weigh'] * 5 + ['spool'] and cards == []
@@ -2165,7 +2156,7 @@ def test_a_colour_tk_cannot_take_gives_a_neutral_swatch(state, monkeypatch):
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
     for colours, squares in (('#0A2989;#FFFFFF;#C12E1F', ['#0A2989', '#C12E1F']), ('#12345;#FFFFFF;sunset', [guard_ui.THEMES['light']['raised']] * 2), (';;#C12E1FFF', [guard_ui.THEMES['light']['raised'], '#C12E1F'])):
         res = fg.evaluate(fg.parse_plate(gcode(colours=colours)), CFG, 'Benchy')
-        assert [w.k['bg'] for w in card_widgets(monkeypatch, res, theme='light') if type(w).__name__ == 'Frame' and w.k.get('width') == 18] == squares, colours
+        assert [w.drawn[1] for w in card_widgets(monkeypatch, res, theme='light') if w.__dict__.get('drawn', ('',))[0] == 'swatch'] == squares, colours
 
 @pytest.mark.windows
 def test_the_one_line_cards_text_wraps_like_the_others(state, monkeypatch):
@@ -2180,12 +2171,14 @@ def test_the_one_line_cards_text_wraps_like_the_others(state, monkeypatch):
 def test_the_line_under_a_full_cards_headline_wraps_like_its_footnote(state, monkeypatch):
     """The line under the headline (the project's title, the plate, the printer's model, the time) had no wrap: the
     title is as long as the file's name, and a long one made the card as wide as it, past a small window. It wraps
-    at the footnote's width."""
+    at the footnote's width, less the banner's mark beside it."""
+    import guard_ui
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
     title = ' '.join(['A bracket for the shelf in the hall, second try with the thicker walls and the holes moved 3 mm to the left'] * 2)
     res = dict(fg.evaluate(fg.parse_plate(gcode()), CFG, title), plate_no=2)
     under, footnote = [w for w in card_widgets(monkeypatch, res) if type(w).__name__ == 'Label' and (title in w.k['text'] or w.k['text'].startswith('Spools as the'))]
-    assert under.k['text'].startswith(title + ' · plate 2 · Bambu Lab H2D') and (under.k['wraplength'], footnote.k['wraplength']) == (620, 620)
+    banner = guard_ui.WRAP - guard_ui.SIZE['mark'] - 2 * guard_ui.PAD['md']                 # in the banner, beside the mark: the card no wider than the footnote
+    assert under.k['text'].startswith(title + ' · plate 2 · Bambu Lab H2D') and (under.k['wraplength'], footnote.k['wraplength']) == (banner, guard_ui.WRAP)
 
 @pytest.mark.windows
 def test_the_footnote_says_whose_the_amounts_are_for_the_rows_shown(state, monkeypatch):
@@ -2253,17 +2246,21 @@ def test_an_ampersand_in_a_projects_title_shows_as_one_in_the_icons_menu(state, 
 @pytest.mark.windows
 def test_buttons_have_a_border_from_the_theme(state, monkeypatch):
     """In the light theme a button's background is 1.11 to 1 against the card's surface (1.21 to 1 in the dark one), and
-    buttons had no border: they read as plain text. One pixel of the theme's own border colour, in both themes: a
-    frame of that colour around the button, because Windows draws a flat button no highlight ring (the release
-    workflow looks at the real picture)."""
+    buttons had no border: they read as plain text. A secondary button is drawn with one pixel of the theme's border
+    colour around its fill, in both themes (Windows draws a flat button no highlight ring; the release workflow looks at
+    the real picture). The card's one primary button, "Apply recommended", and the amount window's Save are filled with
+    the accent instead."""
     import guard_ui
     running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2))); res = fg.evaluate(fg.parse_plate(gcode()), CFG, 'Benchy')
-    edged = lambda w: (type(w.parent).__name__, w.parent.k.get('bg'), w.k.get('highlightthickness'))
+    look = lambda w: (w.drawn[1], w.fill, w.edge)
     for theme in ('light', 'dark'):
-        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button']
-        assert [w.k['text'] for w in buttons] == ['Check again', 'Ignore for this plate']
-        assert {edged(w) for w in buttons} == {('Frame', guard_ui.THEMES[theme]['border'], 0)}
-    assert {edged(w) for w in amount_asked(monkeypatch, EXT).made if type(w).__name__ == 'Button'} == {('Frame', guard_ui.THEMES['dark']['border'], 0)}
+        t, tabs = guard_ui.THEMES[theme], {tab['label'] for tab in guard_ui.TABS.values()}   # the tabs are no buttons of the bar: they have no border
+        buttons = [w for w in card_widgets(monkeypatch, res, theme=theme) if type(w).__name__ == 'Button' and w.k['text'] not in tabs]
+        assert [w.k['text'] for w in buttons] == ['Apply recommended', 'Copy', 'Check all plates', 'Check again', 'Ignore for this plate']
+        assert [look(w) for w in buttons] == [('primary', t['accent'], None)] + [('secondary', t['raised'], t['border'])] * 4
+    tray = dict(EXT, grams=300.0, entered=1e6)
+    assert [look(w) for w in amount_asked(monkeypatch, tray).made if type(w).__name__ == 'Button'] == [('primary', guard_ui.THEMES['dark']['accent'], None),
+                                                                                                     ('secondary', guard_ui.THEMES['dark']['raised'], guard_ui.THEMES['dark']['border'])]
 
 @pytest.mark.windows
 def test_the_icon_is_stopped_whatever_ends_the_cards_loop(state):
@@ -2705,3 +2702,17 @@ def test_printing_cannot_fail_on_a_name_outside_the_code_page(monkeypatch):
     assert narrow.buffer.getvalue().endswith(b'starts automatically: C:\\Users\\?ukasz\n')
     monkeypatch.setattr(sys, 'stdout', None); monkeypatch.setattr(sys, 'stderr', None)   # pythonw
     fg.plain_output(); print('Принтер'); assert sys.stdout is not None and sys.stdout is sys.stderr
+
+
+def test_unreleased_entries_stop_only_the_build_that_publishes():
+    """A feature branch adds its changelog entry under [Unreleased]; its pull request's build publishes nothing and goes
+    on. The run that publishes stops on them, as before, and the workflow asks for leniency on pull requests alone."""
+    import importlib.util, os
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location('release_notes', os.path.join(here, '.github', 'scripts', 'release_notes.py'))
+    notes = importlib.util.module_from_spec(spec); spec.loader.exec_module(notes)
+    log = '# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A tab.\n\n## [9.9.9] - 2026-12-17\n\n### Fixed\n\n- A bug.\n'
+    with pytest.raises(SystemExit, match='Unreleased'): notes.section(log, '9.9.9')
+    assert notes.section(log, '9.9.9', pull_request=True) == '### Fixed\n\n- A bug.'
+    flow = open(os.path.join(here, '.github', 'workflows', 'release.yml'), encoding='utf-8').read()
+    assert "github.event_name == 'pull_request' && '--pull-request'" in flow

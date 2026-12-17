@@ -1,4 +1,5 @@
 """What the tests share: G-code, trays and statuses as the guard reads them, and fakes of the card and the printer."""
+import copy
 import math
 
 import filament_guard as fg
@@ -125,3 +126,29 @@ H2D_SWITCH = {'device': {'extruder': {'info': [{'id': 0, 'snow': 65535, 'spre': 
                          'fila_switch': {'in': [-1, -1], 'info': 0, 'out': [0, 1], 'stat': 0}},
               'ams': {'ams': [{'id': '1', 'info': '51001E03', 'tray': [{'id': '1', 'tray_type': 'PETG', 'tray_color': '000000FF', 'tray_info_idx': 'GFG00', 'remain_g': 1000, 'tray_weight': '1000'}]},
                               {'id': '2', 'info': '50001E03', 'tray': [{'id': '1', 'tray_type': 'PLA', 'tray_color': 'FFFFFFFF', 'tray_info_idx': 'GFA00', 'remain_g': 388, 'tray_weight': '1000'}]}]}}
+
+def ams_tray(slot, typ, colour, fid, grams, name):
+    """A tray as the H2D reports it: slot from 0, colour RRGGBB, grams None for a spool without a tag."""
+    return {'id': str(slot), 'tray_type': typ, 'tray_color': colour + 'FF', 'tray_info_idx': fid, 'tray_sub_brands': name,
+            'remain': -1 if grams is None else round(grams / 10), 'remain_g': -1 if grams is None else grams, 'tray_weight': '0' if grams is None else '1000'}
+
+# The owner's H2D as it reported itself at the end of a print, 2026-12-16 (one read_status): AMS auto refill on, by both
+# bit 10 of home_flag and bit 18 of cfg; bit 25 of fun2 0, so each extruder's filam_bak lists the backup groups, and
+# both are empty: no two spools of one filament are loaded. Both AMS are behind the Filament Track Switch.
+H2D_LIVE = {'gcode_state': 'FINISH', 'home_flag': -1067102832, 'cfg': '490340FBA1B', 'fun': '4027FF1AFFF9CB3', 'fun2': '1001A131F7', 'aux': '22D01004', 'stat': '780248000',
+            'device': {'extruder': {'info': [{'id': 0, 'filam_bak': [], 'snow': 65535, 'spre': 515, 'info': 1032}, {'id': 1, 'filam_bak': [], 'snow': 65279, 'spre': 256, 'info': 1048}]},
+                       'fila_switch': {'in': [-1, -1], 'info': 0, 'out': [0, 1], 'stat': 0}},
+            'ams': {'ams': [{'id': '1', 'info': '51001E03', 'tray': [ams_tray(0, 'PLA', '43403D', 'GFA02', 1000, 'PLA Metal'), ams_tray(1, 'PETG', '000000', 'GFG00', 1000, 'PETG Basic'),
+                                                                     ams_tray(2, 'PLA', '000000', 'GFA00', 973, 'PLA Basic'), ams_tray(3, 'PLA', 'AA6443', 'GFA02', 1000, 'PLA Metal')]},
+                            {'id': '2', 'info': '50001E03', 'tray': [ams_tray(0, 'PLA', '68724D', 'GFA01', 453, 'PLA Matte'), ams_tray(1, 'PLA', 'FFFFFF', 'GFA00', 388, 'PLA Basic'),
+                                                                     ams_tray(2, 'PLA', '61C680', 'GFA01', 558, 'PLA Matte'), ams_tray(3, 'PLA', 'DCF478', 'GFL04', None, '')]}]},
+            'vir_slot': [{'id': '254', 'tray_type': '', 'tray_color': '00000000', 'remain_g': 0, 'tray_weight': '0'},
+                         {'id': '255', 'tray_type': '', 'tray_color': '00000000', 'remain_g': 0, 'tray_weight': '0'}]}
+
+def h2d_live(*groups, b4=None, extruder=0, **top):
+    """H2D_LIVE, copied, with the backup groups the printer would list: each group a bit mask in an extruder's filam_bak
+    (bit AMS id * 4 + tray: B4 is 7, C2 9). b4: grams of a white PLA Basic put in B4, the twin of C2. top: other keys."""
+    status = copy.deepcopy(H2D_LIVE)
+    status['device']['extruder']['info'][extruder]['filam_bak'] = list(groups)
+    if b4 is not None: status['ams']['ams'][0]['tray'][3] = ams_tray(3, 'PLA', 'FFFFFF', 'GFA00', b4, 'PLA Basic')
+    return dict(status, **top)
