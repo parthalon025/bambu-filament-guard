@@ -149,6 +149,83 @@ def test_a_record_or_a_run_dry_that_cannot_be_written_now_is_written_at_the_next
     [dry] = gn.load()['SERIAL']['C3']['dry']
     assert (dry['reading'], dry['layer']) == (20.0, 7) and rec.job['trays']['C3']['gone'] and rec.job['why'] == ['C3 ran dry']
 
+def looks(rec, steps, t=0.0, tag=TAG, task='31'):
+    """Feeds the recorder looks of Benchy 3 seconds apart, 30 at its end: (state, layer, what C3 reads or None for an
+    empty tray)."""
+    for state_, layer, g in steps:
+        t += 30 if state_ == 'FINISH' else 3; status = h2d(state_, layer, g, task)
+        if g is not None: tray_c3(status)['tray_uuid'] = tag
+        rec.look(status, t)
+    return t
+
+def test_a_low_spool_lifted_out_and_put_back_is_no_run_dry(state):
+    """The print is paused at layer 5 and C3's spool, reading 30 g, is lifted out for six seconds (a tangle) and put
+    back: the same tag. Two empty looks and a low reading made it a run-dry at 30 g, which then counted every tray of
+    the printer 30 g lower, though the same spool fed on down to 10 g. Once its reading falls again the run-dry is
+    taken back. A spool without a tag is not told from another like it: its run-dry stays."""
+    benchy()
+    start = [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0)] + [('RUNNING', n, 50.0 - 4 * n) for n in range(1, 6)]            # 46 g at layer 1, 30 g at layer 5
+    lifted = [('PAUSE', 5, None), ('PAUSE', 5, None)]
+    rec = gn.Recorder('SERIAL'); t = looks(rec, start + lifted)
+    assert [d['reading'] for d in gn.load()['SERIAL']['C3']['dry']] == [30.0]                                       # empty in two looks, reading 30 g: taken for a run-dry
+    t = looks(rec, [('PAUSE', 5, 30.0), ('RUNNING', 5, 30.0)], t)
+    assert len(gn.load()['SERIAL']['C3']['dry']) == 1                                                             # back in the tray, not yet seen to feed
+    t = looks(rec, [('RUNNING', n, 50.0 - 4 * n) for n in range(6, 11)] + [('FINISH', 10, 10.0)] * 3, t)
+    h = gn.load()['SERIAL']['C3']
+    assert h.get('dry') == [] and [s['reading'] for s in h['seen']] == [14.0] and not h['jobs'][0]['sound']
+    assert h['jobs'][0]['why'] == ['C3: its spool was lifted out and put back'] and gn.estimates({'C3': h})['trays']['C3']['a'] is None
+    assert 'C3: the spool that read 30 g when the tray emptied is in it again and feeding: not a run-dry, taken back' in (state / 'guard.log').read_text()
+    gn.forget(); rec = gn.Recorder('SERIAL')
+    looks(rec, start + lifted + [('PAUSE', 5, 30.0)] + [('RUNNING', n, 50.0 - 4 * n) for n in range(6, 11)] + [('FINISH', 10, 10.0)] * 3, tag='0' * 32)
+    assert [d['reading'] for d in gn.load()['SERIAL']['C3']['dry']] == [30.0]                                       # no tag: it may be another spool of the same kind
+
+def test_a_run_dry_seen_after_a_gap_in_following_is_not_recorded_with_the_reading_from_before_it(state):
+    """C3 reads 43 g at layer 2 when the computer goes to sleep. The print goes on, the spool runs out at layer 9 at a
+    reading nobody saw, and on waking the tray is empty in two looks: 43 g, three hours old, was recorded as what the
+    tray read when its spool ran out, and counted every tray of the printer 43 g lower. So was a reading a minute old
+    after a link that dropped. Only a reading from the look before the tray was first seen empty is one."""
+    benchy()
+    for gap, said in ((3 * 3600.0, True), (60.0, False)):
+        gn.forget(); rec = gn.Recorder('SERIAL')
+        t = looks(rec, [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0), ('RUNNING', 1, 46.0), ('RUNNING', 2, 43.0)])
+        looks(rec, [('PAUSE', 9, None), ('PAUSE', 9, None), ('PAUSE', 9, None)], t + gap)
+        assert gn.load().get('SERIAL', {}).get('C3', {}).get('dry', []) == [] and rec.job['why'][-1] == 'C3 emptied' and ('not followed for 180 minutes' in rec.job['why']) == said
+        assert 'C3 emptied during "Benchy" at layer 9, but its last reading, 43 g, was not from the look before: a run-dry of which nothing is learned' in (state / 'guard.log').read_text()
+
+def test_a_run_dry_in_a_print_not_followed_all_the_way_is_not_recorded_and_a_true_one_after_a_take_back_is(state):
+    """A gap in following earlier in the job: what the tray did meanwhile was not seen (a spool swapped, a pause), and
+    its run-dry, though read in the look before, is not learned from. And a spool lifted out, put back and then run
+    dry in earnest at 2 g is recorded with that reading: the take-back leaves the tray open to a run-dry."""
+    benchy(); rec = gn.Recorder('SERIAL')
+    t = looks(rec, [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0), ('RUNNING', 1, 46.0)])
+    looks(rec, [('RUNNING', n, 50.0 - 4 * n) for n in range(4, 6)] + [('PAUSE', 5, None), ('PAUSE', 5, None)], t + 3600)
+    assert gn.load().get('SERIAL', {}).get('C3', {}).get('dry', []) == [] and rec.job['why'] == ['not followed for 60 minutes', 'C3 emptied']
+    assert 'C3 emptied during "Benchy" at layer 5, but the print was not followed all the way: a run-dry of which nothing is learned' in (state / 'guard.log').read_text()
+    gn.forget(); rec = gn.Recorder('SERIAL')
+    t = looks(rec, [('PREPARE', 27, 48.0), ('RUNNING', 0, 48.0)] + [('RUNNING', n, 50.0 - 4 * n) for n in range(1, 6)] + [('PAUSE', 5, None), ('PAUSE', 5, None), ('PAUSE', 5, 30.0)])
+    looks(rec, [('RUNNING', n, 62.0 - 6 * n) for n in range(6, 11)] + [('PAUSE', 10, None), ('PAUSE', 10, None)], t)
+    assert [(d['reading'], d['layer']) for d in gn.load()['SERIAL']['C3']['dry']] == [(2.0, 10)] and rec.job['why'] == ['C3: its spool was lifted out and put back', 'C3 ran dry']
+
+def test_a_run_dry_that_was_none_can_be_taken_back_and_the_rest_stays(state, monkeypatch, capsys):
+    """A low spool swapped by hand while the print drew on it is a run-dry to the guard, and the reading at empty of
+    every tray of the printer: `learned --forget-dry C3` takes the tray's latest run-dry back, and nothing else."""
+    monkeypatch.setattr(fg, 'bs_conf', lambda: (_ for _ in ()).throw(OSError('no Bambu Studio here')))
+    at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
+    gn.keep('S1', 'C3', 'dry', dict(empty_at(4.0), at=at - 86400)); gn.keep('S1', 'C3', 'dry', dict(empty_at(30.0, spool='S9'), at=at, job='Benchy')); gn.keep('S1', 'C3', 'jobs', whole(500.0, 400.0))
+    b1 = lambda: gn.corrections('S1', [tray('B1', 300, weight=1000)], gn.load()).get('B1', {}).get('credited')
+    assert b1() == pytest.approx(300 - 30)                                                    # a tray that never ran dry, counted by the false one
+    assert fg.main(['learned', '--forget-dry', 'C3']) == 0
+    assert capsys.readouterr().out == 'the run-dry of C3 on S1 of 19 Nov, reading 30 g in "Benchy", is forgotten\n'
+    h = gn.load()['S1']['C3']
+    assert [d['reading'] for d in h['dry']] == [4.0] and len(h['jobs']) == 1 and b1() == pytest.approx(300 - 4)
+    assert 'the run-dry of C3 on S1 of 19 Nov, reading 30 g in "Benchy", is forgotten' in (state / 'guard.log').read_text()
+    gn.keep('S2', 'C3', 'dry', empty_at(9.0))                                                 # which printer's: as for --forget
+    assert fg.main(['learned', '--forget-dry', 'C3']) == 1 and 'C3 is a tray of more than one printer: name one with --printer (S1, S2)' in capsys.readouterr().out
+    assert fg.main(['learned', '--forget-dry', 'C3', '--printer', 'S2']) == 0 and gn.load()['S2']['C3']['dry'] == [] and len(gn.load()['S1']['C3']['dry']) == 1
+    for args, why in ((['C3', '--printer', 'S2'], 'no run-dry of C3 is kept on S2'), (['A1'], 'no run-dry of A1 is kept')):
+        capsys.readouterr(); assert fg.main(['learned', '--forget-dry'] + args) == 1 and capsys.readouterr().out == why + '\n'
+    with pytest.raises(SystemExit): fg.main(['learned', '--forget-weigh', 'C3', '--forget-dry', 'C3'])
+
 def test_each_number_is_used_only_past_its_threshold():
     at = time.mktime((2026, 11, 19, 14, 0, 0, 0, 0, -1))
     assert not gn.rules({})['dry']['used'] and gn.rules({'dry': [{'at': at, 'reading': 20.0}]})['dry']['value'] == 20.0         # dry: from the first

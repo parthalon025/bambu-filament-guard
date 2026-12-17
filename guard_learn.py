@@ -226,7 +226,7 @@ def whose(history, label, printer, names, kind=None):
     `printer` names (its serial, or its model as names maps serials to models), or the only one there is. ValueError, in
     words, when there is none, or more than one and none is named."""
     mine = [s for s, trays in history.items() if (trays.get(label, {}).get(kind) if kind else label in trays) and (printer is None or printer in (s, names.get(s)))]
-    if not mine: raise ValueError((f'no weigh-in of {label} is kept' if kind == 'weighs' else f'nothing is learned of a tray {label}') + (f' on {printer}' if printer else ''))
+    if not mine: raise ValueError({'weighs': f'no weigh-in of {label} is kept', 'dry': f'no run-dry of {label} is kept'}.get(kind, f'nothing is learned of a tray {label}') + (f' on {printer}' if printer else ''))
     if len(mine) > 1: raise ValueError(f"{label} is a tray of more than one printer: name one with --printer ({', '.join(names.get(s, s) for s in mine)})")
     return mine[0]
 
@@ -267,6 +267,18 @@ def forget_weigh(label, printer=None, names=None):
         w = history[serial][label]['weighs'].pop()
         save(history)
     what = f"the weigh-in of {label} on {names.get(serial, serial)} of {day(w['at'])}, {w['weight']:.0f} g on a spool that read {w['reading']:.0f} g,"
+    fg.log(f'{what} is forgotten')
+    return what
+
+def forget_dry(label, printer=None, names=None):
+    """Takes back the latest run-dry of a tray, as forget_weigh does a weigh-in: one that was none (a low spool swapped by
+    hand while the print drew on it) is the reading at empty of every tray of the printer for as long as it is kept."""
+    with fg.state_lock():
+        history, names = load(), names or {}
+        serial = whose(history, label, printer, names, 'dry')
+        d = history[serial][label]['dry'].pop()
+        save(history)
+    what = f"the run-dry of {label} on {names.get(serial, serial)} of {day(d['at'])}, reading {d['reading']:.0f} g" + (f" in \"{d['job']}\"" if d.get('job') else '') + ','
     fg.log(f'{what} is forgotten')
     return what
 
@@ -673,7 +685,7 @@ class Recorder:
         if self.job is None and state in fg.BUSY: self.job = self.open(status, key, now)
         job = self.job
         if job is None: return
-        if last and now - last[0] > gl.GAP: self.unsound(f'not followed for {(now - last[0]) / 60:.0f} minutes')
+        if last and now - last[0] > gl.GAP: job['gap'] = True; self.unsound(f'not followed for {(now - last[0]) / 60:.0f} minutes')
         if status.get('mapping') != job['mapping'] and not job.get('remapped'):        # an AMS that refills from another tray may do this: the trace shows it
             job['remapped'] = [layer, status.get('mapping')]; self.unsound(f'its trays changed at layer {layer}')
         stepped = last and last[1] in fg.BUSY and state in ('RUNNING', 'PAUSE') and layer == last[2] + 1 and now - last[0] <= SAMPLE_SPAN
@@ -681,7 +693,8 @@ class Recorder:
             t = trays.get(label)
             if t is None:
                 if label not in empty or state not in ('RUNNING', 'PAUSE') or tr.get('gone'): continue
-                if not tr.get('empty'): tr['empty'] = layer; continue           # the first look that shows it empty: one more to be sure
+                if not tr.get('empty'):                                         # the first look that shows it empty: one more to be sure
+                    tr['empty'], tr['fresh'] = layer, bool(last and tr.get('read') == (last[0], last[2]) and now - last[0] <= SAMPLE_SPAN and 0 <= layer - last[2] <= 1); continue
                 tr['gone'] = True
                 try: self.gone(label, tr, tr['empty'], now, status)
                 except OSError: tr['gone'] = False; raise                       # learned.json could not be written now: the next look records it
@@ -693,7 +706,10 @@ class Recorder:
             if tr['last'] is not None and g > tr['last']: self.unsound(f'{label} read {tr["last"]:.0f} g, then {g:.0f} g')
             if g <= 0: self.unsound(f'{label} read 0 g' + (f' (it read {tr["last"]:.0f} g before)' if tr['last'] is not None else ''))
             if tr['last'] is not None and g < tr['last'] and same_spool(tr['spool'], spool(t)): tr['fed'] = tr['last'] if tr.get('fed') is None else min(tr['fed'], tr['last'])
-            tr['last'] = g
+            if tr.get('dry') and tr['spool'].get('id') and spool(t).get('id') == tr['spool']['id']:    # by the tag only: a spool without one is not told from another like it
+                if tr.get('back') is None: tr['back'] = g
+                elif g < tr['back']: self.back(label, tr)
+            tr['last'], tr['read'] = g, (now, layer)
             if tr['before'] is None and layer < 1 and state in fg.BUSY: tr['before'] = g
             if stepped:
                 if layer == 1: tr['start'] = g
@@ -740,7 +756,10 @@ class Recorder:
 
     def gone(self, label, tr, layer, now, status):
         """A tray the job draws on was reported empty in two looks in a row while the job ran (from `layer`): a run-dry when
-        its last reading was low enough and the profile has the print drawing on it then; else its spool was taken out."""
+        its last reading was low enough and the profile has the print drawing on it then; else its spool was taken out.
+        Recorded only with the reading the tray had as it emptied: from the look before the first that showed it empty,
+        in a job followed without a gap. A reading from before the computer slept is what the tray read hours and many
+        grams earlier, and went into every tray of the printer as its reading at empty."""
         reading, job = tr['last'], self.job
         if reading is None: return
         if not job['profile']:                                         # what the print draws on, and when, cannot be told
@@ -751,11 +770,29 @@ class Recorder:
             fg.log(f'{label}: a spool reading {reading:.0f} g was taken out during "{job["name"]}" at layer {layer}'
                    + ('' if feeding else ', where the print was not drawing on it') + ': not a run-dry, nothing learned from it')
             self.unsound(f'{label}: its spool was taken out'); return
+        if not tr.get('fresh') or job.get('gap'):
+            fg.log(f'{label} emptied during "{job["name"]}" at layer {layer}, but ' + ('the print was not followed all the way' if tr.get('fresh') else f'its last reading, {reading:.0f} g, was not from the look before')
+                   + ': a run-dry of which nothing is learned')
+            self.unsound(f'{label} emptied'); return
         needed = sum(self.given(job, label, layer))
-        keep(self.serial, label, 'dry', {'at': now, 'job': job['name'], 'reading': reading, 'layer': layer, 'needed': needed, 'spool': tr['spool'],
-                                         'print_error': status.get('print_error'), 'hms': status.get('hms')})
+        event = {'at': now, 'job': job['name'], 'reading': reading, 'layer': layer, 'needed': needed, 'spool': tr['spool'], 'print_error': status.get('print_error'), 'hms': status.get('hms')}
+        keep(self.serial, label, 'dry', event)
+        tr['dry'], tr['back'] = event, None
         fg.log(f'{label} ran dry at layer {layer} of "{job["name"]}" reading {reading:.0f} g; the job still needed {needed:.1f} g of it')
         self.unsound(f'{label} ran dry')
+
+    def back(self, label, tr):
+        """Takes back the run-dry this job noted for a tray: the spool it held then, by its tag, is in it again and its
+        reading falls, so it was lifted out and put back, not run dry. The tray may run dry later in the job."""
+        event = tr['dry']
+        with fg.state_lock():
+            history = load()
+            dries = history.get(self.serial, {}).get(label, {}).get('dry', [])
+            kept = [d for d in dries if (d.get('at'), d.get('reading'), d.get('job')) != (event['at'], event['reading'], event['job'])]
+            if len(kept) < len(dries): dries[:] = kept; save(history)
+        tr.update(dry=None, back=None, gone=False)
+        self.job['why'] = [f'{label}: its spool was lifted out and put back' if w == f'{label} ran dry' else w for w in self.job['why']]
+        fg.log(f'{label}: the spool that read {event["reading"]:.0f} g when the tray emptied is in it again and feeding: not a run-dry, taken back')
 
     @staticmethod
     def fed_at(tr):
