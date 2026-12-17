@@ -66,7 +66,7 @@ A wrong weight does harm: for a spool near empty it is kept as what the tray rea
 
 ## On a simulated printer
 
-A simulation checks this arithmetic against gauges invented for it, not against a real printer: four trays whose spools hold their tag's weight less an offset, with a gauge that falls a set amount per gram fed, and prints of 5 to 250 g or printing a spool down, through the guard's own recorder and check. Before each print a spool that reads less than the print needs is swapped, and a spool is weighed when the card asks. Each filament of each print is then answered twice on the same history: by 1.3.0's rules alone, and by the guard.
+A simulation checks this arithmetic against gauges invented for it, not against a real printer: four trays whose spools hold their tag's weight less an offset, with a gauge that falls a set amount per gram fed and reads in whole grams (a printer that reports a percentage only is not simulated: see [Known limits](limits.md)), and prints of 5 to 250 g or printing a spool down, through the guard's own recorder and check. Before each print a spool that reads less than the print needs is swapped, and a spool is weighed when the card asks. It asked in none of these runs: a weigh-in is offered only where one made before keeps a check short (see [Weigh-ins](#weigh-ins)), so what a tray reads at empty was learned from run-dries alone. Each filament of each print is then answered twice on the same history: by 1.3.0's rules alone, and by the guard.
 
 `python tests/test_simulation.py` runs it and prints the two tables below: nine scenarios, 5 seeds (1889 to 1893) of 300 prints each, once with the settings as they come and once with the measured reserve turned on. "Enough, then ran dry" counts the "enough" answers after which the print would have run out. "Fitted, but warned" is the share of the prints that would have fitted that were called tight or not enough.
 
@@ -74,15 +74,15 @@ With the settings as they come:
 
 | Scenario | "Enough", then ran dry: 1.3.0's rules | the guard | Looser than 1.3.0's rules | Fitted, but warned: 1.3.0's rules | the guard |
 |---|---|---|---|---|---|
-| a true gauge | 0 of 1720 | 0 of 1690 | 0 of 1934 | 10.1 % | 11.7 % |
-| reads 20 g at empty | 0 of 1620 | 0 of 1568 | 0 of 1903 | 8.8 % | 11.7 % |
-| counts 0.97 g per gram fed | 0 of 1612 | 0 of 1588 | 0 of 1928 | 9.0 % | 10.3 % |
-| spools that differ (8 g) and prints that vary (3 %) | 0 of 1718 | 0 of 1657 | 0 of 1937 | 9.9 % | 13.1 % |
-| the gauge changes halfway (to 0.95) | 0 of 1681 | 0 of 1646 | 0 of 1942 | 9.0 % | 10.9 % |
-| one false run-dry | 0 of 1715 | 0 of 1640 | 0 of 1950 | 11.5 % | 15.3 % |
-| four trays: true, 20 g at empty, 0.97, spools that differ | 0 of 1690 | 0 of 1641 | 0 of 1959 | 9.6 % | 12.2 % |
-| spools read 25 g more at empty from halfway | 0 of 1714 | 0 of 1682 | 0 of 1962 | 8.5 % | 10.2 % |
-| one tray whose spools are 0 to 50 g short | 1 of 1741 | 1 of 1681 | 0 of 1967 | 9.4 % | 12.5 % |
+| a true gauge | 0 of 1721 | 0 of 1689 | 0 of 1934 | 10.0 % | 11.7 % |
+| reads 20 g at empty | 0 of 1620 | 0 of 1566 | 0 of 1903 | 8.8 % | 11.8 % |
+| counts 0.97 g per gram fed | 0 of 1612 | 0 of 1585 | 0 of 1928 | 9.0 % | 10.5 % |
+| spools that differ (8 g) and prints that vary (3 %) | 0 of 1718 | 0 of 1660 | 0 of 1937 | 9.9 % | 12.9 % |
+| the gauge changes halfway (to 0.95) | 0 of 1682 | 0 of 1642 | 0 of 1942 | 8.9 % | 11.1 % |
+| one false run-dry | 0 of 1716 | 0 of 1644 | 0 of 1950 | 11.4 % | 15.1 % |
+| four trays: true, 20 g at empty, 0.97, spools that differ | 0 of 1694 | 0 of 1622 | 0 of 1959 | 9.4 % | 13.3 % |
+| spools read 25 g more at empty from halfway | 0 of 1715 | 0 of 1673 | 0 of 1962 | 8.4 % | 10.7 % |
+| one tray whose spools are 0 to 50 g short | 1 of 1741 | 1 of 1643 | 0 of 1967 | 9.4 % | 14.5 % |
 
 No answer is looser than 1.3.0's rules give, in any scenario. The price is more warnings on prints that would have fitted: a tray is counted with the stricter of the guard's own estimate and 1.3.0's rules. The one "enough" that ran dry is 1.3.0's own answer too: the fourth tray read 69 g with 28 g left, on a spool 41 g short of its tag, and the fixed reserve of 30 g does not cover that before a run-dry has been seen in the tray.
 
@@ -90,23 +90,23 @@ With the measured reserve on:
 
 | Scenario | Loosened to "enough" | of which ran dry | "Enough", then ran dry: 1.3.0's rules | the guard | Fitted, but warned: 1.3.0's rules | the guard | Measured reserve from print |
 |---|---|---|---|---|---|---|---|
-| a true gauge | 64 | 0 | 0 of 1720 | 0 of 1776 | 10.1 % | 7.2 % | 104 |
-| reads 20 g at empty | 35 | 0 | 0 of 1620 | 0 of 1640 | 8.8 % | 7.7 % | 54 |
-| counts 0.97 g per gram fed | 55 | 0 | 0 of 1612 | 0 of 1662 | 9.0 % | 6.2 % | 49 |
-| spools that differ (8 g) and prints that vary (3 %) | 28 | 0 | 0 of 1718 | 0 of 1731 | 9.9 % | 9.2 % | 104 |
-| the gauge changes halfway (to 0.95) | 29 | 0 | 0 of 1681 | 0 of 1694 | 9.0 % | 8.3 % | 104 |
-| one false run-dry | 38 | 0 | 0 of 1715 | 0 of 1731 | 11.5 % | 10.6 % | 84 |
-| four trays: true, 20 g at empty, 0.97, spools that differ | 42 | 0 | 0 of 1690 | 0 of 1717 | 9.6 % | 8.2 % | 72 |
-| spools read 25 g more at empty from halfway | 40 | 2 | 0 of 1714 | 2 of 1746 | 8.5 % | 6.9 % | 104 |
-| one tray whose spools are 0 to 50 g short | 40 | 1 | 1 of 1741 | 2 of 1761 | 9.4 % | 8.4 % | 82 |
+| a true gauge | 2 | 0 | 0 of 1721 | 0 of 1697 | 10.0 % | 11.3 % | 255 (2 of 5 seeds) |
+| reads 20 g at empty | 32 | 0 | 0 of 1620 | 0 of 1632 | 8.8 % | 8.1 % | 61 |
+| counts 0.97 g per gram fed | 46 | 0 | 0 of 1612 | 0 of 1650 | 9.0 % | 6.8 % | 57 |
+| spools that differ (8 g) and prints that vary (3 %) | 5 | 0 | 0 of 1718 | 0 of 1679 | 9.9 % | 11.9 % | 194 (3 of 5 seeds) |
+| the gauge changes halfway (to 0.95) | 7 | 0 | 0 of 1682 | 0 of 1657 | 8.9 % | 10.3 % | 236 (4 of 5 seeds) |
+| one false run-dry | 1 | 0 | 0 of 1716 | 0 of 1651 | 11.4 % | 14.8 % | 232 (2 of 5 seeds) |
+| four trays: true, 20 g at empty, 0.97, spools that differ | 25 | 0 | 0 of 1694 | 0 of 1672 | 9.4 % | 10.6 % | 84 |
+| spools read 25 g more at empty from halfway | 10 | 0 | 0 of 1715 | 0 of 1702 | 8.4 % | 9.1 % | 188 |
+| one tray whose spools are 0 to 50 g short | 8 | 0 | 1 of 1741 | 1 of 1669 | 9.4 % | 13.2 % | 143 |
 
-"Loosened to enough" counts the answers the measured reserve changed: "enough" where 1.3.0's rules said tight or worse. A reserve that is too small shows there; most "enough" answers are far from empty and say nothing of it. In the first seven scenarios 291 answers were loosened and none ran dry, and fewer prints that would have fitted were warned about than by 1.3.0's rules.
+"Loosened to enough" counts the answers the measured reserve changed: "enough" where 1.3.0's rules said tight or worse. A reserve that is too small shows there; most "enough" answers are far from empty and say nothing of it. In the first seven scenarios 118 answers were loosened and none ran dry. The last column is the print from which the measured reserve was in use: the median of the seeds that earned it in 300 prints, with their number where not all five did. It needs readings at empty of different spools that repeat within a tray, and those are run-dries here, which a true gauge and a fixed reserve make rare: where spools read 20 g at empty or the gauge counts 0.97 it was in use from print 61 and 57, and fewer prints that would have fitted were warned about than by 1.3.0's rules; in the other scenarios it came late or not at all, and until it is earned the check is the one with the setting off, warnings included.
 
-The last two scenarios are the two cases described under [What the measured reserve cannot see](#what-the-measured-reserve-cannot-see), and the measured reserve fails in both here as well. Where spools read 25 g more at empty from print 151 on, 2 of the 30 answers loosened from then on ran dry; 1.3.0's rules, and the guard with the setting off, had none. In one of the two a tray read 50 g with 24 g left: it was counted as 47 g, the reserve was 5 g, and the print took 36 g. Where the fourth tray's spools are anything from 0 to 50 g short of their tag, 1 of the 11 answers loosened on that tray ran dry.
+The last two scenarios are the two cases described under [What the measured reserve cannot see](#what-the-measured-reserve-cannot-see). Neither shows in these runs, and that says little: where spools read 25 g more at empty from print 151 on, the reserve was earned at print 188 in the median and 10 answers were loosened, all after the change; where the fourth tray's spools are anything from 0 to 50 g short of their tag, 8 were loosened, 6 of them on that tray. None of the 18 ran dry. The review's runs, with more answers loosened, are what the two cases rest on, and nothing in this version removes them.
 
-rho and pre were in use from the second or third print. What a tray reads at empty was known from the 2nd to the 63rd print (the 24th in the median run), from the first run-dry or weigh-in near empty. The bound the margin rests on existed from the 8th to the 11th print (9 scored prints); the measured reserve itself, with the setting on, from the print in the last column (the median of the 5 seeds).
+rho and pre were in use from the second or third print. What a tray reads at empty was known from the 2nd to the 115th print (the 24th in the median run), from the first run-dry. The bound the margin rests on existed from the 8th to the 11th print (9 scored prints); the measured reserve itself, with the setting on, from the print in the last column.
 
-The tests run a shorter form of the same: 70 prints of every scenario with the settings as they come, where no answer may be looser than 1.3.0's rules give; and 150 prints of the first seven with the measured reserve on, where at most one in ten of the loosened answers may run dry.
+The tests run a shorter form of the same: 70 prints of every scenario with the settings as they come, where no answer may be looser than 1.3.0's rules give and no weigh-in may be offered; and 200 prints of the first seven with the measured reserve on, where at most one in ten of the loosened answers may run dry, and nothing may be loosened in the two that do not earn the reserve in 200 prints. A third test makes the guard blind to what trays read at empty, on spools that read 20 g at empty: 4 of the 13 answers its measured reserve loosens run dry, which the count over the loosened answers shows and the count over all "enough" answers (4 of 181) hides.
 
 Two things the simulation found while 1.4.0 was written are fixed in what is described above. With only the largest of a few readings at empty, spools that differ ran dry after "enough" (3 of 755 answers with the measured reserve in use, where 1.3.0 had none). And once a reading at empty was known, a gauge that changed to count short was no longer counted lower for it (3 of 597). Those runs were made then, and are not repeated here.
 
