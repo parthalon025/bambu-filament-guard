@@ -37,7 +37,7 @@ jobs:
       - run: python build.py
       - id: version
         run: echo "version=$(python -c 'import filament_guard; print(filament_guard.VERSION)')" >> "$GITHUB_OUTPUT"
-      - name: The zip, unpacked into a folder with a space and letters outside the ANSI code page in its name, opens the guard's own card
+      - name: The zip, unpacked into a folder with a space and letters outside the ANSI code page in its name, opens the guard's own cards
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
