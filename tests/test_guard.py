@@ -1144,6 +1144,24 @@ def test_install_brings_the_settings_over_from_the_folder_of_the_copy_installed_
     (old / 'config.json').write_text('{"spool_reserve_pct": 2}'); install_on(monkeypatch, shortcut=str(old))
     assert fg.install() == (True, []) and fg.load_config()['spool_reserve_pct'] == 5         # settings are there now: not again
 
+UPDATING = ["Quit the old guard from its icon's menu, or leave it running: the new Install.cmd stops it.", 'Do not run the old Uninstall.cmd.',
+            'Unzip the new version into a new folder inside your user folder and open its Install.cmd.', 'Delete the old folder.',
+            "If the old Uninstall.cmd was run first and the old copy is 1.4.0 or earlier, copy config.json from the old folder's app\\ into %LOCALAPPDATA%\\BambuFilamentGuard before you open Install.cmd."]
+
+def test_the_readme_the_zip_and_the_release_notes_give_the_same_steps_for_an_update():
+    """README "Updating" offered the old Uninstall.cmd as a way to stop the old copy; the release notes of the same zip
+    forbade it, since it is the one path on which the settings of 1.4.0 stay behind without a word, and README.txt
+    in the zip said nothing of updating. The three now give one procedure in the same sentences, read here as
+    written (code marks, the numbers of a list and line breaks apart)."""
+    import ast
+    root = fg.os.path.dirname(fg.os.path.dirname(fg.os.path.abspath(__file__)))
+    read = lambda *path: open(fg.os.path.join(root, *path), encoding='utf-8').read()
+    plain = lambda text: ' '.join(fg.re.sub(r'(?m)^\d+\. ', '', text.replace('`', '')).split())
+    zipped = ' '.join(n.value for n in ast.walk(ast.parse(read('build.py'))) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    texts = {'README.md': plain(read('README.md')), 'README.txt': plain(zipped), 'release notes': plain(read('.github', 'scripts', 'release_notes.py').replace('\\\\', '\\'))}
+    assert {name: [step for step in UPDATING if step not in text] for name, text in texts.items()} == {name: [] for name in texts}
+    assert not any('Uninstall.cmd` in its folder stops it too' in text or 'Uninstall.cmd in its folder stops it too' in text for text in texts.values())
+
 def set_up(monkeypatch, mutex=7, shown=None):
     """setup() on stand-ins for Tk and for the mutex it holds while it installs (None: another setup holds it), after
     install_on. The stand-in's main loop turns, as Tk's does, until the card that ends the install is shown, and that

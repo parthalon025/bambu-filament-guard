@@ -90,13 +90,15 @@ Either way, the guard starts with Windows and waits. Its icon, a spool, is in th
 
 ### Updating
 
-1. Stop the old copy first: Quit in its icon's menu. (`Uninstall.cmd` in its folder stops it too.)
-2. Unzip the new version: into a new folder, or over the old one once the old copy has stopped.
-3. Open the new `Install.cmd`.
+1. Quit the old guard from its icon's menu, or leave it running: the new `Install.cmd` stops it. Do not run the old `Uninstall.cmd`.
+2. Unzip the new version into a new folder inside your user folder and open its `Install.cmd`.
+3. Delete the old folder.
+
+If the old `Uninstall.cmd` was run first and the old copy is 1.4.0 or earlier, copy `config.json` from the old folder's `app\` into `%LOCALAPPDATA%\BambuFilamentGuard` before you open `Install.cmd`.
 
 From source: `python filament_guard.py stop`, update the files, then `python filament_guard.py install`.
 
-Your settings, the amounts you entered and what was learned are kept. From 1.5.0 they are all in `%LOCALAPPDATA%\BambuFilamentGuard\`, not in the guard's folder. Up to 1.4.0 the settings were in the guard's own folder (`app\config.json`; from source, beside the script). `Install.cmd` brings that file over, and says so on its card, when it can tell where the old copy is: you quit it rather than uninstalled it, so its Startup shortcut still points there, or you unzipped over its folder. Otherwise copy `config.json` from the old folder to `%LOCALAPPDATA%\BambuFilamentGuard\` before you delete the old folder.
+Your settings, the amounts you entered and what was learned are kept. From 1.5.0 they are all in `%LOCALAPPDATA%\BambuFilamentGuard\`, not in the guard's folder. Up to 1.4.0 the settings were in the guard's own folder (`app\config.json`; from source, beside the script). `Install.cmd` brings that file over, when there are no settings in the new place yet, and says so on its card. It finds the old folder through the old copy's Startup shortcut, which the old `Uninstall.cmd` removes: that is why it must not be run first.
 
 Do not run the `Uninstall.cmd` of a copy of 1.4.0 or earlier once the new one is installed: it removes the new copy's shortcut and stops the new guard. Delete the old folder instead. From 1.5.0, `Uninstall.cmd` removes the shortcut and stops the guard only where they are its own folder's, and names what it left alone.
 
