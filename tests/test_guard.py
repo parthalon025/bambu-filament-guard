@@ -1564,8 +1564,8 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
     assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
     w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0     # as it opened: closed, and nothing entered
     watch.look(dict(H2D_JOB, layer_num=120)); assert counted() == 280.0                      # nor is the running print taken off a second time
-    w = amount_asked(monkeypatch, row, res=res); w.spool.set('250'); w.save()               # one field changed: that is an amount
-    assert w.acts == [('amount', (row, 230.0)), ('spool', 250.0)] and w.closed()
+    w = amount_asked(monkeypatch, row, res=res); w.scale.set('500'); w.save()               # the scale's field changed: that is an amount
+    assert w.acts == [('amount', (row, 300.0)), ('spool', 200.0)] and w.closed()
     w = amount_asked(monkeypatch, row, res=res); w.scale.set('481'); w.scale.set('480'); w.save()
     assert w.acts == [('recheck', None)] and w.closed()                                      # changed and put back is untouched too
     fg.update_state(lambda st: st['spools']['SERIAL']['C3'].__setitem__('stale', True))      # out of date: no figure to start from, and nothing to save unseen
@@ -1576,6 +1576,26 @@ def test_the_amount_window_starts_from_what_the_guard_counts_now_and_saved_untou
         monkeypatch.setattr(fg, 'load_state', nothing)                                       # no entry, or a state file that cannot be read: empty, not the card's old figure
         assert amount_asked(monkeypatch, row, res=res).scale.get() == ''
     assert amount_asked(monkeypatch, row).scale.get() == ''                                  # nor without a printer to look it up for
+
+@pytest.mark.windows
+def test_an_empty_spools_weight_changed_beside_the_guards_own_figure_enters_no_amount(state, monkeypatch):
+    """The window opens with the guard's own figure in the scale's field: what it counts, 280 g, plus the empty spool's
+    weight of last time. With that weight alone changed, 200 to 250 g, Save entered 230 g as weighed: the count moved
+    by the difference, and nothing had been on a scale. While the scale's field is as it opened no amount is entered:
+    the result line says so before Save, the weight is kept for the next window, and the plate is checked again."""
+    import guard_ledger as gl
+    c3 = dict(EXT, label='C3'); res = {'printer': {'serial': 'SERIAL'}}; gl.enter('SERIAL', c3, 280); row = dict(c3, grams=280.0, entered=time.time())
+    counted = lambda: fg.load_state()['spools']['SERIAL']['C3']['grams']
+    w = amount_asked(monkeypatch, row, res=res); assert (w.scale.get(), w.spool.get(), w.result['text']) == ('480', '200', '280 g of filament')
+    w.spool.set('250'); assert w.result['text'] == '280 g of filament as counted: only the empty spool, 250 g, is kept'
+    w.save(); assert w.acts == [('spool', 250.0), ('recheck', None)] and w.closed() and counted() == 280.0
+    for nothing in ('', '0'):                                                                # the filament weighed alone, of a figure that was not weighed: nothing to keep
+        w = amount_asked(monkeypatch, row, res=res); w.spool.set(nothing); assert w.result['text'] == '280 g of filament as counted: no amount is entered'
+        w.save(); assert w.acts == [('recheck', None)] and w.closed() and counted() == 280.0
+    w = amount_asked(monkeypatch, row, res=res); w.spool.set('heavy'); w.save()
+    assert not w.closed() and w.acts == [] and w.wrong['text'] == 'The empty spool: a number of grams between 0 and 5000.'
+    w.spool.set('250'); w.scale.set('500'); assert (w.wrong['text'], w.result['text']) == ('', '250 g of filament')
+    w.save(); assert w.acts == [('amount', (row, 250.0)), ('spool', 250.0)] and w.closed()   # the scale's field changed: that is an amount
 
 @pytest.mark.windows
 def test_an_amount_window_saved_as_it_opened_has_its_plate_checked_again(state, monkeypatch):

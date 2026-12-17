@@ -381,19 +381,22 @@ class Card:
         now = None if weigh else counted_now(res, tray)
         scale, spool = tk.StringVar(value='' if now is None else f'{now + last:.0f}'), tk.StringVar(value=f'{last:g}')
         opened = (scale.get(), spool.get())                                 # with a figure of the guard's own in it: saved as it opened, it is no amount anyone entered
+        own = lambda: bool(opened[0]) and scale.get() == opened[0]          # nor while the scale's field is as it opened: nothing was weighed, whatever the empty spool's field holds by then
         def field(row, text, var):
             self._label(d, text, size=9, row=row, column=0, padx=(0, 2 * SPACE))
             e = tk.Entry(d, textvariable=var, width=10, bg=t['raised'], fg=t['text'], insertbackground=t['text'], relief='flat', font=('Segoe UI', 11),
                          highlightthickness=1, highlightbackground=t['border'], highlightcolor=t['ok'])
             e.grid(row=row, column=1, sticky='w', ipady=SPACE // 2, pady=(0, SPACE)); return e
         entry, empty = field(2, 'On the scale, in grams', scale), field(3, 'Empty spool, in grams', spool)
-        result = self._label(d, '', size=10, bold=True, row=4, column=0, columnspan=3)
+        result = self._label(d, '', size=10, bold=True, wrap=420, row=4, column=0, columnspan=3)
         wrong = self._label(d, '', 'danger', 9, wrap=420, row=5, column=0, columnspan=3)
         doubted = []                                                        # a weigh-in far from the reading has had its line shown: Save again saves it
         def tare(): return fg.typed_grams(spool.get()) if spool.get().strip() else 0
         def show(*_):
             grams, _why = fg.filament_on(scale.get(), spool.get())
-            result.configure(text='' if grams is None else f'{grams:.0f} g of filament' + ('' if tare() else ': nothing taken off for the spool'))
+            if own() and spool.get() != opened[1]:                          # the empty spool's weight alone changed: what Save will do with it
+                result.configure(text=f'{now:.0f} g of filament as counted: ' + (f'only the empty spool, {tare():g} g, is kept' if 0 < (tare() or 0) <= 5000 else 'no amount is entered'))
+            else: result.configure(text='' if grams is None else f'{grams:.0f} g of filament' + ('' if tare() else ': nothing taken off for the spool'))
             wrong.configure(text=''); del doubted[:]                        # a number changed: asked anew
         scale.trace_add('write', show); spool.trace_add('write', show); show()
         def unsaved(e): return f'Not saved: {e if isinstance(e, fg.StateBusy) else e.__class__.__name__}. Save again in a moment.'
@@ -413,8 +416,12 @@ class Card:
             return True
         def accept(*_):
             if waits: return                                                # Return in a field, or on the button, does not ask whether the button can be pressed
-            if opened[0] and (scale.get(), spool.get()) == opened:          # nothing entered, and the plate checked again: the card is older than the figure this window showed
-                d.destroy(); self.act('recheck', res); return
+            if own():                                                       # nothing entered, and the plate checked again: the card is older than the figure this window showed.
+                spool_g = tare() if spool.get() != opened[1] else 0         # The empty spool's weight changed beside it is kept for the next window, and no more: 250 changed to
+                if spool_g is None or not 0 <= spool_g <= 5000: wrong.configure(text=fg.filament_on(scale.get(), spool.get())[1]); return   # 212 g was entered as 38 g more filament, weighed now
+                d.destroy()
+                if spool_g: self.act('spool', res, spool_g)
+                self.act('recheck', res); return
             grams, why = fg.filament_on(scale.get(), spool.get())
             if grams is None: wrong.configure(text=why); return
             doubt = fg.weigh_doubt(grams, tray['reading']) if weigh else ''

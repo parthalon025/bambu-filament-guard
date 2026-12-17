@@ -135,6 +135,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - With the measured reserve turned on and not yet earned, the card called a reserve that past prints had raised "the fixed one": 44 g on a row whose note said "past prints put the figure up to 44 g out". It now names the filaments whose reserve is larger than the fixed one, as it does with the setting off, before it says what the measured reserve still lacks.
 - A weigh-in the guard refused (the spool still on the scale when Save was pressed, the reading moved, the printer not answering) had closed its window, with the weight typed, and its card sent on to a new check whose card did not offer the weigh-in again for a week. The weigh-in window now says to put the spool back in its tray before Save and stays open while the printer is asked, Save saying so; a refusal is its red line, with the weight still there, and does not count as the week's offer.
 - Save in the amount window with both fields as they opened closed it and left the card as it was: the window had shown 280 g, the card went on saying "400 g". The plate is now checked again, so the card shows what the guard counts; nothing is entered, as before.
+- In an amount window that opened with what the guard counts, changing the empty spool's weight alone entered the difference as weighed: 250 g changed to 212 g put 38 g more on the spool. While the scale's field is as it opened no amount is entered now: the result line says so, and the weight is kept for the next window.
 
 ## [1.4.0] - 2026-11-20
 
