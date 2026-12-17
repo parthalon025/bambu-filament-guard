@@ -359,7 +359,7 @@ def test_compare_nozzles_on_the_card_runs_in_the_background_and_shows_its_table(
     guard.todo.get(timeout=5)()                                                                        # what is done, on the card's thread
     assert [r['nozzle'] for r in res['nozzles']['rows']] == ['0.4', '0.6', '0.8', '0.4'] and studio.order == [('0.4', 4), ('0.6', 4), ('0.8', 4), ('saved', 4)]
     assert guard.card.drawn == ['nozzles', 'nozzles'] and gn.can_compare(res) and guard.todo.empty()
-    assert 'Rack, plate 2: nozzle sizes compared: 0.4 now 1h 0m 100 g, 0.6 45m 110 g, 0.8 50m 130 g, as saved 54m 95 g' in (state / 'guard.log').read_text()
+    assert 'Rack, plate 4: nozzle sizes compared: 0.4 now 1h 0m 100 g, 0.6 45m 110 g, 0.8 50m 130 g, as saved 54m 95 g' in (state / 'guard.log').read_text()
 
 @pytest.mark.windows
 def test_a_comparison_done_after_the_card_moved_on_waits_with_its_answer(state, tmp_path, studio, monkeypatch):
