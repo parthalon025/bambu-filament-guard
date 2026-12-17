@@ -143,6 +143,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - With a `BambuStudio.conf` that is JSON of another shape, a slice went unchecked with only a line in the log: the look that names the printer on the "Checking…" line raised an error it did not list. It now ends as "Filament could not be checked", with the reason.
 - When the guard that already ran did not stop within the minute, the install card was headed "Bambu Filament Guard did not start", though one runs, and `install` took a state file held by another program for a missing Bambu Studio. The card now says that the guard that ran before is still the one that runs, and `install` names the error that kept it from listing the printers.
 - While Bambu Studio's configuration could not be read, as when Bambu Studio is writing it, a look for one printer's address threw away the addresses kept for the other printers, and each was listened for again at its next check. What is kept for the others now stays until the configuration reads again.
+- "Start automatically" in the icon's menu was ticked whenever a Startup shortcut existed, also one that starts another copy of the guard in another folder. It is ticked only when the shortcut starts this copy.
 
 ## [1.4.0] - 2026-11-20
 

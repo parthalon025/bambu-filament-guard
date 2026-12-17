@@ -2319,6 +2319,22 @@ def test_the_menus_start_automatically_leaves_the_shortcut_of_another_copy_alone
     assert not lnk.exists() and guard.card.shown == [] and made == []                         # this copy's own: removed, as before
     guard.toggle_autostart(); assert made == [1] and guard.card.shown == []                   # and none there: made
 
+@pytest.mark.windows
+def test_the_menu_ticks_start_automatically_only_for_a_shortcut_that_starts_this_copy(state, tmp_path, monkeypatch):
+    """The tick stood whenever a Startup shortcut existed: also for one that starts another copy of the guard, in another
+    folder, of which the same menu item then says that it was left alone. It stands for this copy's own shortcut. The
+    menu asks at every change of the icon, so the shortcut is read again only when its file has changed."""
+    lnk, points, read = tmp_path / 'Bambu Filament Guard.lnk', [str(tmp_path / 'new' / 'app')], []
+    monkeypatch.setattr(fg, 'STARTUP_LNK', str(lnk)); monkeypatch.setattr(fg, 'shortcut_folder', lambda: (read.append(1), points[0])[1])
+    guard = guard_with(); settings = next(i.action for i in icon_menu(monkeypatch, guard).items if i.text == 'Settings')
+    item = next(i for i in settings.items if i.text == 'Start automatically'); ticked = lambda: item.how['checked'](item)
+    assert ticked() is False and read == []                                                   # no shortcut
+    lnk.write_text('another copy'); assert ticked() is False                                  # one that starts another copy
+    points[0] = fg.HERE; lnk.write_text('this copy, made anew'); assert ticked() is True
+    assert [ticked() for _ in range(5)] == [True] * 5 and len(read) == 2                      # read once for each shortcut file
+    points[0] = ''; lnk.write_text('one that cannot be read'); assert ticked() is False
+    lnk.unlink(); assert ticked() is False
+
 def test_what_is_kept_for_the_other_printers_stays_while_bambu_studios_configuration_cannot_be_read(state, monkeypatch):
     """Which serials are printers is read from Bambu Studio's configuration at every look for an address. While that
     could not be read (Bambu Studio writing it at that moment), the printer asked for was taken for the only one: the

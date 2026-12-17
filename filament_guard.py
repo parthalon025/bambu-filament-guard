@@ -2038,6 +2038,18 @@ def autostart():
     points = shortcut_folder()
     return True if here(points) else points
 
+_STARTS = [None, False]                                   # the Startup shortcut's file as it was when last read, and whether it starts this copy
+
+def starts_here():
+    """Does the Startup shortcut start this copy? For the tick at "Start automatically" in the icon's menu, which stood
+    for any shortcut, another copy's too. The menu asks at every change of the icon, on the guard's own thread, so
+    the shortcut is read again only when its file has changed."""
+    try: st = os.stat(STARTUP_LNK)
+    except OSError: return False
+    mark = (STARTUP_LNK, st.st_mtime_ns, st.st_size)
+    if _STARTS[0] != mark: _STARTS[:] = [mark, autostart() is True]
+    return _STARTS[1]
+
 def is_running():
     import ctypes
     h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, MUTEX)                # SYNCHRONIZE
