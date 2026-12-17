@@ -191,19 +191,22 @@ def weigh_doubt(grams, reading):
     if apart <= guard_learn.DRY_MOST: return ''
     return f'{grams:.0f} g weighed, {reading:.0f} g read by the printer: {apart:.0f} g apart. Save again if the weight is right.'
 
+class SettingsUnreadable(OSError):
+    """config.json holds what cannot be read as settings (written by hand, with a comma too many): no setting is saved
+    over it. The message says where reading stopped."""
+
 def save_config(cfg, key=None):
     """Sets one setting (key) in config.json to what cfg has for it; without a key, every setting cfg has. The file is
     read again and that key alone changed in it: the guard's own copy is as old as its start, and writing that would
     undo what was edited by hand since. Only what differs from DEFAULTS is in the file (a full copy would pin today's
     defaults for good), so a setting back at its default leaves it. The new file is written beside the old one, flushed
     to the disk and put in place by a replace: a guard ended meanwhile leaves the settings as they were, not an empty
-    file. A file that cannot be read (written by hand, with a comma too many) is copied to config.json.unreadable
-    first: what was written in it can then be put right, where the saved setting alone would have taken its place."""
+    file. A file that cannot be read (written by hand, with a comma too many) is not written over: SettingsUnreadable.
+    Replaced by the one setting saved, with a copy kept beside it, it read well at the next start, and nothing then
+    said that what was written in it by hand (a margin of 25, a printer's address) was no longer in use."""
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     held, why = config_held()
-    if why:
-        with open(CONFIG, 'rb') as f, open(CONFIG + '.unreadable', 'wb') as copy: copy.write(f.read())
-        log('config.json could not be read: copied to config.json.unreadable before a setting was saved')
+    if why: raise SettingsUnreadable(f'config.json cannot be read ({why}), and is not written over: what was written in it by hand would be lost')
     for k in ([key] if key else [k for k in DEFAULTS if k in cfg]):
         if cfg[k] == DEFAULTS[k]: held.pop(k, None)
         else: held[k] = cfg[k]
@@ -1833,6 +1836,9 @@ class Guard:
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
         try: self.keep(key, value)
+        except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
+            log(f'setting {key} = {value}: not kept, {e}: in force until the guard stops')
+            self.say('This setting was not kept', [(False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
         except OSError as e:
             log(f'setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): in force until the guard stops')
             self.say('This setting was not kept', [(False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),

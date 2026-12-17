@@ -1079,6 +1079,31 @@ def test_the_guard_says_at_its_start_that_its_settings_cannot_be_read(state, mon
     assert line.startswith('config.json cannot be read (') and 'line 1 column 1' in line and line.endswith('): the defaults are in use.')
 
 @pytest.mark.windows
+def test_a_setting_is_not_saved_over_settings_that_cannot_be_read(state, monkeypatch):
+    """The guard runs with a margin of 25 and a printer's address from config.json. The file is edited by hand while it
+    runs, and a comma too many is left. The amount window, keeping another empty spool's weight, then replaced the
+    file by that one key, with no card: at the next start the margin was 10 and the address gone, and nothing said so.
+    The file is left as it is. The amount is stored and the weight not kept, with one line in the log; a setting
+    changed in the menu is in force, and a card says that it was not kept, names the file and where reading stopped."""
+    (state / 'config.json').write_text('{"margin_pct": 25, "printers": {"SERIAL": {"ip": "192.0.2.50"}}}')
+    guard = fg.Guard(fg.load_config(), type('Root', (), {'quit': None})(), standing=False); monkeypatch.setattr(guard, 'recheck', lambda res, beside=None: None)
+    edited = '{"margin_pct": 30, "printers": {"SERIAL": {"ip": "192.0.2.60"}},}'; (state / 'config.json').write_text(edited)
+    with pytest.raises(ValueError) as why: fg.json.loads(edited)
+    w = amount_asked(monkeypatch, EXT, act=guard.act, card=guard.card, res={'printer': {'serial': 'SERIAL'}})
+    w.scale.set('640'); w.spool.set('212'); w.save()
+    assert w.closed() and fg.load_state()['spools']['SERIAL']['Ext']['grams'] == 428.0 and guard.card.empty_spool == 212.0   # the amount is stored
+    assert (state / 'config.json').read_text() == edited and not (state / 'config.json.unreadable').exists()
+    log = (state / 'guard.log').read_text()
+    assert log.count('empty spool') == 1 and "the empty spool's weight, 212 g, could not be kept in config.json (SettingsUnreadable): it is used until the guard stops" in log
+    guard.card = Card(); guard.set_option('ok_seconds', 0)
+    assert guard.cfg['ok_seconds'] == 0 and guard.card.shown == [('note', 'This setting was not kept')] and (state / 'config.json').read_text() == edited
+    assert guard.card.said == [f'config.json cannot be read ({why.value}), and is not written over: what was written in it by hand would be lost.',
+                               f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {fg.CONFIG}']
+    assert 'line 1 column ' in guard.card.said[0] and f'setting ok_seconds = 0: not kept, config.json cannot be read ({why.value})' in (state / 'guard.log').read_text()
+    cfg = fg.load_config()                                                               # the next start: said again, on its first card
+    assert fg.settings_note(cfg)[1][0] == (False, f'config.json cannot be read ({why.value}): the defaults are in use.')
+
+@pytest.mark.windows
 def test_a_setting_changed_from_the_menu_leaves_what_was_edited_by_hand_meanwhile(state):
     """The menu's click saves its one setting: a margin written into config.json since the guard started stays."""
     (state / 'config.json').write_text('{"learn": false}'); guard = guard_with(fg.load_config())

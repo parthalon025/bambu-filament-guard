@@ -90,19 +90,27 @@ def test_settings_written_with_a_byte_order_mark_are_read(state):
     cfg = fg.load_config()
     assert (cfg['margin_pct'], cfg['popup_on']) == (25, ['SHORT', 'UNKNOWN']) and '_wrong' not in cfg
 
-def test_settings_the_guard_cannot_read_are_kept_when_a_setting_is_saved(state):
+def test_settings_the_guard_cannot_read_are_not_written_over_when_a_setting_is_saved(state):
     """A trailing comma left by hand, or a file in UTF-16 (PowerShell's ">"): the guard says that the defaults are in
-    use, and the next setting saved (a menu click, another empty spool in the amount window) does not cost what was
-    written: the file is copied to config.json.unreadable first. It was replaced by the one key saved, with no copy."""
+    use. The next setting saved (a menu click, another empty spool in the amount window) took the file's place, first
+    with no copy, then with one beside it: at the next start the file read well again, so nothing was said, and the
+    margin of 25 written by hand was 10. Nothing is saved over such a file: saving raises, the file is as it was, and
+    the next start still says that it cannot be read, and where."""
     for written in (b'{"margin_pct": 25, "printers": {"SERIAL": {"ip": "192.0.2.50"}},}', '{"margin_pct": 25}'.encode('utf-16')):
         (state / 'config.json').write_bytes(written)
         cfg = fg.load_config()
         assert cfg['margin_pct'] == 10 and len(cfg['_wrong']) == 1 and cfg['_wrong'][0].startswith('config.json cannot be read (') and cfg['_wrong'][0].endswith('): the defaults are in use')
-        cfg['empty_spool_g'] = 212.0; fg.save_config(cfg, 'empty_spool_g')
-        assert (state / 'config.json.unreadable').read_bytes() == written and json.load(open(fg.CONFIG)) == {'empty_spool_g': 212.0}
+        cfg['empty_spool_g'] = 212.0
+        with pytest.raises(OSError) as e: fg.save_config(cfg, 'empty_spool_g')
+        assert isinstance(e.value, fg.SettingsUnreadable) and str(e.value).startswith('config.json cannot be read (') and str(e.value).endswith('), and is not written over: what was written in it by hand would be lost')
+        assert (state / 'config.json').read_bytes() == written and sorted(os.listdir(state)) == ['config.json', 'guard.log']   # as it was, and nothing beside it
+        assert fg.load_config()['_wrong'] == cfg['_wrong']                               # the next start says so again
     text = '{"margin_pct": 25, "ok_seconds": 0,}'; (state / 'config.json').write_text(text)
     assert fg.load_config()['_wrong'] == [f'config.json cannot be read ({why_not_json(text)}): the defaults are in use'] and ': line ' in why_not_json(text)   # the place is named
-    assert 'config.json could not be read: copied to config.json.unreadable before a setting was saved' in (state / 'guard.log').read_text()
+    with pytest.raises(fg.SettingsUnreadable) as e: fg.save_config(dict(fg.DEFAULTS, ok_seconds=3), 'ok_seconds')
+    assert why_not_json(text) in str(e.value)                                            # and by the refusal too
+    (state / 'config.json').write_text('{"margin_pct": 25, "ok_seconds": 0}')            # put right: the setting is saved into it
+    fg.save_config(dict(fg.DEFAULTS, ok_seconds=3), 'ok_seconds'); assert json.load(open(fg.CONFIG)) == {'margin_pct': 25, 'ok_seconds': 3}
 
 def test_a_setting_saved_leaves_what_was_edited_by_hand_since_the_guard_started(state):
     """The guard reads config.json when it starts. A setting changed from its menu was written from that copy: a
