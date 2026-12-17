@@ -1940,12 +1940,7 @@ class Guard:
         self.card.tell('Restock list copied.' if tab == 'insights' else 'Answer copied.')
 
     def all_plates(self, res):
-        """Checks the plates of the project together (guard_insights.check_all(path, cfg)); says so when that is not there yet."""
-        try:
-            import guard_insights
-            check_all = guard_insights.check_all
-        except (ImportError, AttributeError):
-            self.card.tell('Checking all plates is not available in this version.', 'warn'); return
+        """Checks the plates of the project together (check_all, as `check --all` does)."""
         path = newest_gcode(res.get('pid'))
         if not path: self.card.tell('No sliced plate found.', 'warn'); return
         self.card.tell('Checking all plates…')
