@@ -905,6 +905,21 @@ def test_no_weigh_in_is_offered_that_cannot_settle_what_two_filaments_need_of_th
     two = rows(45.0)                                          # 91 g together and a reserve of 5 g: the spool's reading would do
     assert [(r['status'], r['together'], r['reserve']) for r in two] == [('SHORT', 91.0, 5.0)] * 2 and gn.weigh_offer('S', two, MEASURED, now=1e6)['label'] == 'C3'
 
+def test_a_weigh_in_is_offered_only_where_leaving_the_earlier_one_out_counts_the_spool_higher(state, monkeypatch):
+    """A weigh-in is for a spool an earlier weigh-in counts lower than it reads. The offer asked only whether the spool,
+    counted without that weigh-in, would hold the row's need and reserve: a spool never weighed passed that as soon as
+    its row was not enough for another reason, and the useless offer used up the week's and the day's. One rule now:
+    the spool is counted higher with the earlier weigh-in left out, and then holds what the row was judged by."""
+    history, row = weighed_before(held_less=0); gn.save(history)                               # C3 never weighed: 110 g, counted as 105.8 g by what its tray reads at empty
+    assert (row['status'], row['measured'], row['need'], row['reserve']) == ('OK', True, 86.3, 5.0) and row['best'] == pytest.approx(105.8, abs=0.05)
+    assert gn.weigh_offer('S', [dict(row, status='TIGHT')], MEASURED, now=1e6) is None         # not enough for whatever other reason: nothing a scale can change
+    history, row = weighed_before(); gn.save(history)                                          # weighed before, and counted 30 g lower since
+    assert row['status'] == 'SHORT' and gn.weigh_offer('S', [row], MEASURED, now=1e6)['label'] == 'C3'
+    running(monkeypatch, blue_reads(110)); gn.save({'SERIAL': {'C3': weighed_history(held_less=0)}})
+    blue = lambda slot, grams: dict(BLUE['filaments'][0], slot=slot, grams=grams)
+    res = fg.evaluate(dict(BLUE, filaments=[blue(1, 50.0), blue(2, 58.0)]), MEASURED, 'Benchy')   # two filaments of one spool that was never weighed
+    assert [(r['status'], r['need'], r['together']) for r in res['rows']] == [('SHORT', 51.0, 109.0), ('SHORT', 59.0, 109.0)] and 'weigh' not in res
+
 def test_a_note_of_offered_weigh_ins_the_guard_did_not_write_costs_no_check(state, monkeypatch):
     """'weigh_asked' in state.json in another shape than the guard writes (a hand edit, a damaged file): with the settings
     as they come every check of that printer ended as "the report could not be worked out", with no rows, until the
