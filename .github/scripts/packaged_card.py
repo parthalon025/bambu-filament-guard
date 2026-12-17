@@ -8,9 +8,9 @@ import os, sys
 home = os.path.dirname(os.path.abspath(sys.executable))
 import tkinter, _tkinter, six, pystray, paho.mqtt.client as mqtt
 from PIL import Image, ImageGrab
-import filament_guard as fg, guard_ui, guard_ledger, guard_learn, guard_stats
+import filament_guard as fg, guard_ui, guard_ledger, guard_learn, guard_stats, guard_insights
 
-for m in (tkinter, _tkinter, six, pystray, mqtt, Image, fg, guard_ui, guard_ledger, guard_learn, guard_stats):
+for m in (tkinter, _tkinter, six, pystray, mqtt, Image, fg, guard_ui, guard_ledger, guard_learn, guard_stats, guard_insights):
     assert os.path.abspath(m.__file__).startswith(home), f'{m.__name__} came from {m.__file__}, not from {home}'
 for name in ('Install.cmd', 'Uninstall.cmd', 'README.txt'):
     data = open(os.path.join(home, name), 'rb').read()

@@ -127,6 +127,7 @@ The card's buttons, the icon's menu and settings, how spools are matched and how
 python filament_guard.py status       # running? where is the log?
 python filament_guard.py check        # the newest slice of the running Bambu Studio, as text
 python filament_guard.py check FILE.gcode.3mf --times 9   # nine prints of a sliced file
+python filament_guard.py check FILE.gcode.3mf --all       # only all its plates together, as one ("Print all plates")
 python filament_guard.py trays        # the spools each printer reports
 python filament_guard.py learned      # what was learned from previous prints, per tray; --forget [TRAY] starts again,
                                       # --forget-weigh TRAY takes back that tray's latest weigh-in
@@ -134,7 +135,7 @@ python filament_guard.py selftest     # can the guard read this Bambu Studio and
 python filament_guard.py uninstall    # remove the shortcut and stop
 ```
 
-`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
+`check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. `--all` gives only the last of them. With `--json`, each answer has an `insights` part: the plate's purge, when each spool runs out, the swaps through a track switch, and what the printer reports about itself. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
 
 | Exit code | Meaning |
 |---|---|

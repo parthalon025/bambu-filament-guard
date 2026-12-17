@@ -10,7 +10,8 @@ short. The card comes back beside the "Send print job" dialog while a warning st
   filament_guard.py uninstall          remove the shortcut and stop
   filament_guard.py status | stop      is the guard running / stop it
   filament_guard.py check [FILE]       check one file now: .gcode or .gcode.3mf; no FILE = the newest slice of the
-                                       running Bambu Studio. Options: --times N (N prints of it), --popup, --json.
+                                       running Bambu Studio. Options: --times N (N prints of it), --popup, --json,
+                                       --all (FILE's plates together, as one: "Print all plates").
                                        A file with several plates: each plate, then all its plates together.
                                        Exit code 0 enough, 1 tight / unknown, 2 short, 3 not checked (also a file
                                        or a command line that cannot be read: one line says why).
@@ -503,7 +504,8 @@ PROFILE_TOLERANCE = (0.02, 0.002)            # grams, and share of the total: ho
 
 def layer_profile(stream, plate, why=None):
     """{'layers': {slot: [grams in layer 0, layer 1, ..., the last layer]}, 'purge': {slot: [of those, the purge]},
-    'pushed': {slot: [of the purge, the nozzle's content charged to this filament (+) or taken off it (-)]}} for each
+    'pushed': {slot: [of the purge, the nozzle's content charged to this filament (+) or taken off it (-)]},
+    'changes': [[slot it replaced, slot loaded, nozzle (0 right or only, 1 left), layer, grams the loaded filament purged]]} for each
     filament of the plate, from its whole G-code (a 100 MB file in about two seconds), or None when the G-code is not
     understood; why, a list, then gets the reasons. The printed grams are layers less purge. A layer starts at "M73 L<n>", the number the printer reports as
     layer_num; layer 0 is what comes before. "T<n>" selects slot n + 1 (T255 and above are not filaments).
@@ -594,7 +596,7 @@ def layer_profile(stream, plate, why=None):
         if max(out_of, into) > min(len(density), len(diameter)): continue
         volume = min(holds[z] if z < len(holds) else 0.0, purge_mm * area(into))
         pushed[out_of, n] = pushed.get((out_of, n), 0.0) + volume; pushed[into, n] = pushed.get((into, n), 0.0) - volume
-    out, off = {'layers': {}, 'purge': {}, 'pushed': {}}, []
+    out, off, scale = {'layers': {}, 'purge': {}, 'pushed': {}}, [], {}
     for f in plate['filaments']:
         slot, total = f['slot'], f['grams']
         per_mm3 = density[slot - 1] / 1000
@@ -606,6 +608,8 @@ def layer_profile(stream, plate, why=None):
         out['layers'][slot] = [(p + q) * total / counted for p, q in zip(printed, purge)]
         out['purge'][slot] = [q * total / counted for q in purge]
         out['pushed'][slot] = [pushed.get((slot, n), 0.0) * per_mm3 * total / counted for n in range(last + 1)]
+        scale[slot] = per_mm3 * total / counted
+    out['changes'] = [[out_of, into, z, n, purge_mm * area(into) * scale[into]] for out_of, into, z, n, purge_mm in changes if into in scale and max(out_of, into) <= min(len(density), len(diameter))]
     if off:                                            # the accounting of another Bambu Studio version would show here, with a number
         for reason in off: refuse(reason)
         return None
@@ -1141,9 +1145,11 @@ def mark_looked(serial):
         if time.time() - load_state().get('looked', {}).get(serial, 0) > 60: update_state(lambda st: st.setdefault('looked', {}).__setitem__(serial, time.time()))
     except OSError: pass
 
-def evaluate(plate, cfg, title='', times=1, seen=None):
+def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
     """{'title', 'model', 'time', 'times', 'plate', 'printer', 'rows', 'worst', 'error'}: the whole answer for one sliced plate.
-    seen: a dict that carries the printers' status from one call to the next, for several plates checked in one go."""
+    seen: a dict that carries the printers' status from one call to the next, for several plates checked in one go.
+    profile: the plate's per-layer profile where the caller has it (layer_profile); else the remembered slice's. The
+    answer's 'insights' is guard_insights.of's (see there for its shape)."""
     res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'OK', 'error': None}
     if all(f['grams'] is None for f in plate['filaments']):  # no row to judge: the worst of none once read "Enough filament", exit code 0
         res['error'] = 'this plate uses no filament the guard can weigh'
@@ -1219,6 +1225,14 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
     res['rows'] = rows
     res['preflight'] = preflight
     res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='OK')
+    try:                                     # the insights are extra: whatever goes wrong in them, the check stands
+        import guard_insights
+        history = None
+        if cfg.get('learn'):
+            import guard_learn
+            history = guard_learn.load().get(printer['serial'])
+        res['insights'] = guard_insights.of(plate, status, trays, profile, history, title=title)
+    except Exception as e: log(f'insights: {e.__class__.__name__}: {e}')
     return res
 
 def headline(res):
@@ -1334,9 +1348,11 @@ def profile_name(title, plate_no, plate):
 
 def load_profile(entry, part='layers'):
     """One part of a remembered slice's profile (see layer_profile), by slot: 'layers' [grams by layer], 'purge' or
-    'pushed'. None: it has none, or the file is gone."""
+    'pushed'; 'changes' is the list of filament changes, as layer_profile gives it. None: it has none, or the file is gone."""
     if not entry or not entry.get('profile'): return None
-    try: return {int(k): v for k, v in read_json(os.path.join(STATE_DIR, 'profiles', os.path.basename(entry['profile'])), {})[part].items()}
+    try:
+        kept = read_json(os.path.join(STATE_DIR, 'profiles', os.path.basename(entry['profile'])), {})[part]
+        return kept if isinstance(kept, list) else {int(k): v for k, v in kept.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError): return None
 
 def remember_slice(title, plate_no, plate, profile=None):
@@ -1356,7 +1372,8 @@ def remember_slice(title, plate_no, plate, profile=None):
     with state_lock():
         if name:
             try:
-                kept = {part: {str(s): [round(g, 4) for g in grams] for s, grams in by_slot.items()} for part, by_slot in profile.items()}
+                kept = {part: ([[a, b, z, n, round(g, 4)] for a, b, z, n, g in by_slot] if part == 'changes' else {str(s): [round(g, 4) for g in grams] for s, grams in by_slot.items()})
+                        for part, by_slot in profile.items()}
                 write_json(os.path.join(folder, name), kept, separators=(',', ':'))
             except OSError as e:                                     # another program holding the old file: the slice counts, without a profile
                 log(f'{title}, plate {plate_no}: its per-layer profile could not be kept ({e.__class__.__name__}): a print of it is not counted while it runs'); name = None
@@ -2238,17 +2255,31 @@ def number_of_prints(text):
     if n < 1: raise argparse.ArgumentTypeError(f'{text!r} is not a number of prints (1 or more)')
     return n
 
+def unread(title, why, times=1):
+    """An answer that is only a reason: nothing could be checked."""
+    return {'title': title, 'model': '', 'time': '', 'times': times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why}
+
+def check_all(path, cfg, times=1, seen=None, found=None):
+    """The answer for all plates of a sliced file together, for "Print all plates": the plates' grams added up
+    (plates_together) and checked once, as one plate. found: plates_of_file(path), when the caller has read it. A file
+    that cannot be read, or has a plate whose G-code is not complete, gives an answer with the reason as its 'error'."""
+    title = os.path.basename(path) + ' all plates together'
+    try: found = found or plates_of_file(path)
+    except (OSError, ValueError) as e: return unread(title, f'{path}: {e}', times)
+    cut = [label for label, plate in found if not plate]
+    if cut: return unread(title, f"the G-code of {', '.join(cut)} is not complete in the file: what all plates need together cannot be told", times)
+    return evaluate(plates_together([plate for _, plate in found]), cfg, title, times, seen)
+
 def check(a, cfg):
     """The `check` command: the answer for each plate of a file (and for all its plates together), or for the newest
     slice, as text or as JSON. Returns the exit code: the worst of the answers, 3 with one line of why (with --json,
     {"error": ...}) when there is nothing to check."""
     def not_checked(why): print(json.dumps({'error': why}) if a.json else why); return 3
-    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why}
-    cut = []                                                 # the plates of the file whose G-code is not complete
+    if a.all and not a.file: return not_checked('--all needs the file whose plates it adds up')
     if a.file:
         try: found = plates_of_file(a.file)
         except (OSError, ValueError) as e: return not_checked(f'{a.file}: {e}')
-        plates, cut = [(os.path.basename(a.file) + (' ' + label if label else ''), plate) for label, plate in found], [label for label, plate in found if not plate]
+        plates = [(os.path.basename(a.file) + (' ' + label if label else ''), plate) for label, plate in found]
     else:
         newest = newest_gcode()
         if not newest: return not_checked('no sliced plate found: slice in Bambu Studio first, or name a .gcode / .gcode.3mf file')
@@ -2258,14 +2289,11 @@ def check(a, cfg):
         if not plate: return not_checked('Bambu Studio is still writing its newest slice')
         plates = [(project_title(newest), plate)]
     seen = {}
-    results = [evaluate(plate, cfg, title, a.times, seen) if plate else unread(title, 'the G-code of this plate is not complete in the file') for title, plate in plates]
+    results = [] if a.all else [evaluate(plate, cfg, title, a.times, seen) if plate else unread(title, 'the G-code of this plate is not complete in the file', a.times) for title, plate in plates]
     # "Print all plates" needs the sum: each plate alone can fit a spool that does not hold them all, and exit code 0
     # for such a file once sent a script on. The same reading of the printer serves every answer (seen). A plate
     # that could not be read has no part in the sum, so there is none.
-    if len(plates) > 1:
-        together = os.path.basename(a.file) + ' all plates together'
-        results.append(unread(together, f"the G-code of {', '.join(cut)} is not complete in the file: what all plates need together cannot be told") if cut
-                       else evaluate(plates_together([plate for _, plate in plates]), cfg, together, a.times, seen))
+    if len(plates) > 1 or a.all: results.append(check_all(a.file, cfg, a.times, seen, found))
     if not a.file: results[0]['pid'], results[0]['plate_no'] = studio_pid(newest), plate_number(newest)
     print(json.dumps(results, indent=1) if a.json else '\n'.join(report_text(r) for r in results))
     if a.popup:
@@ -2289,6 +2317,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0]); sub = ap.add_subparsers(dest='cmd')
     c = sub.add_parser('check'); c.add_argument('file', nargs='?'); c.add_argument('--times', type=number_of_prints, default=1)
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')
+    c.add_argument('--all', action='store_true', help='only all plates of the file together, as one ("Print all plates")')
     sub.add_parser('watch').add_argument('--no-start-line', action='store_true')
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')

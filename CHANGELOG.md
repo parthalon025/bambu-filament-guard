@@ -7,6 +7,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ### Added
 
 - Pre-flight checks: besides "is there enough", the guard reads what the printer already reports and says so on the answer (`preflight`, and a line each in `check`'s text). It warns of moisture-sensitive filament (PETG, PA, PC, TPU, PVA, PET-CF and the like) in an AMS at or above 30 % humidity (`humidity_warn_pct`; where the AMS gives only its 1-5 level, level 2 or lower, `humidity_warn_level`), with the spool's own drying temperature and time. It calls it danger when the slice was made for another nozzle diameter than the one fitted (per nozzle on the H2D), and when carbon- or glass-fibre filament is to print on a nozzle that is not hardened. It warns when the slice's nozzle temperature is outside the spool's range, and lists the printer's active errors (HMS) with their code and Bambu's wiki link, the AMS's first. Nothing is shown where nothing is wrong or where the printer does not say. The guard only reads: it never starts a drying cycle.
+- Insights. Each answer carries an `insights` part, for the card's Insights tab and `--json`: how much of the plate is purge and which filament changes make most of it; for each loaded spool, the grams a week its prints drew in the last 30 days and the days until it is empty (from 2 prints; with learning on); the filament changes that go through each inlet of a Filament Track Switch; and what the printer reports about itself (a nozzle's wear, a firmware update waiting).
+- `check FILE --all` checks all plates of a file together, as one, and gives only that answer. `filament_guard.check_all(path, cfg)` is the same for the card.
+- A slice's profile keeps its filament changes (which filament replaced which, at which layer, and what it purged).
 
 ## [1.5.0] - 2026-11-24
 
