@@ -1130,7 +1130,9 @@ def mark_looked(serial):
 def evaluate(plate, cfg, title='', times=1, seen=None):
     """{'title', 'model', 'time', 'times', 'plate', 'printer', 'rows', 'worst', 'error'}: the whole answer for one sliced plate.
     seen: a dict that carries the printers' status from one call to the next, for several plates checked in one go."""
-    res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'OK', 'error': None}
+    # The worst result is "unknown" until every row is judged: an answer that ends in an error carried "OK" into
+    # `check --json`, "enough" from a check that never happened to a script that reads that field alone.
+    res = {'title': title, 'model': plate['printer_model'], 'time': plate['time'], 'times': times, 'plate': plate, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': None}
     if all(f['grams'] is None for f in plate['filaments']):  # no row to judge: the worst of none once read "Enough filament", exit code 0
         res['error'] = 'this plate uses no filament the guard can weigh'
         return res
@@ -1202,7 +1204,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None):
                       'beyond': {t['label']: t['beyond'] for t in trays + gone if round(t.get('beyond') or 0)}, 'reserve': reserve, 'unlearned': unlearned,
                       'switch': sorted({t['label'].rstrip('0123456789') for t in trays if t.get('switch')})}
     res['rows'] = rows
-    res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='OK')
+    res['worst'] = max((r['status'] for r in rows), key=SEVERITY.get, default='UNKNOWN')
     return res
 
 def headline(res):
@@ -1669,7 +1671,7 @@ class Guard:
     def not_read(path, why):
         """The answer for a sliced plate whose G-code could not be read: one that could not be checked, which is not a
         fine one (rank), with nothing of the plate in it but where it is."""
-        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why,
+        return {'title': project_title(path), 'model': '', 'time': '', 'times': 1, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why,
                 'pid': studio_pid(path), 'plate_no': plate_number(path), 'gcode': path, 'at': time.time()}
 
     def recheck(self, res, beside=None):
@@ -2233,7 +2235,7 @@ def check(a, cfg):
     slice, as text or as JSON. Returns the exit code: the worst of the answers, 3 with one line of why (with --json,
     {"error": ...}) when there is nothing to check."""
     def not_checked(why): print(json.dumps({'error': why}) if a.json else why); return 3
-    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'OK', 'error': why}
+    def unread(title, why): return {'title': title, 'model': '', 'time': '', 'times': a.times, 'plate': None, 'printer': None, 'rows': [], 'worst': 'UNKNOWN', 'error': why}
     cut = []                                                 # the plates of the file whose G-code is not complete
     if a.file:
         try: found = plates_of_file(a.file)

@@ -136,6 +136,8 @@ python filament_guard.py uninstall    # remove the shortcut and stop
 
 `check` exits with a code a script can gate on: `--json` prints the full answer; `--popup` also shows the card. For a file with several plates it answers for each plate and then for all plates together, which is what "Print all plates" needs; the exit code is the worst of those answers. When there is nothing to answer for (no slice, a file that cannot be read, an error inside the check), it prints one line that says why, as `{"error": "…"}` with `--json`, and exits with 3.
 
+With `--json`, read each answer's `error` first: it is `null` for an answer that was checked, and the reason for one that could not be. `worst` is the worst result among the answer's filaments: `OK`, `UNKNOWN`, `TIGHT`, `SPLIT`, `SHORT`, `MISSING` or `COLOUR`. An answer with an error never carries `OK` there: its `worst` is `UNKNOWN`.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Enough |

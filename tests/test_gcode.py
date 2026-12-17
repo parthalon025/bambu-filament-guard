@@ -330,6 +330,23 @@ def test_check_says_when_a_plate_of_the_file_is_not_complete(state, tmp_path, mo
     assert code == 3 and [bool(r['error']) for r in json.loads(out)] == [False, True, False, True]
     assert checked(capsys, exported(tmp_path, [gcode(complete=False)])) == (3, 'Filament could not be checked: Brackets.gcode.3mf plate 1\n  the G-code of this plate is not complete in the file')
 
+def test_an_answer_that_could_not_be_checked_never_carries_enough_as_its_worst_result(state, tmp_path, monkeypatch, capsys):
+    """An answer with an error carried "worst": "OK" in `check --json`: a plate whose G-code is not complete, all plates
+    together beside it, a printer that does not answer, a report that cannot be worked out, a slice that cannot be
+    read. A script that reads worst == "OK" was told "enough" by a check that never happened. Such an answer's worst
+    is "UNKNOWN"; its exit code, 3, and its headline are what they were."""
+    path = exported(tmp_path, [gcode(weights='400.00', used='1'), gcode(weights='400.00', used='1', complete=False)]); running(monkeypatch, blue_reads(1000))
+    code, out = checked(capsys, path, '--json')
+    assert code == 3 and [(bool(r['error']), r['worst']) for r in json.loads(out)] == [(False, 'OK'), (True, 'UNKNOWN'), (True, 'UNKNOWN')]
+    def silent(*a, **k): raise fg.PrinterError('the printer did not answer')
+    def odd(status): raise KeyError('tray')
+    unchecked = [fg.evaluate(fg.parse_plate(no_weight(weights='0.00', used='1')), CFG, 'Vase'), fg.Guard.not_read(str(tmp_path / '.1.0.gcode'), 'cut short')]
+    with monkeypatch.context() as m: m.setattr(fg, 'trays_of', odd); unchecked.append(fg.evaluate(fg.parse_plate(gcode()), CFG, 'Vase'))
+    monkeypatch.setattr(fg, 'read_status', silent); unchecked.append(fg.evaluate(fg.parse_plate(gcode()), CFG, 'Vase'))
+    assert [r['error'] for r in unchecked] == ['this plate uses no filament the guard can weigh', 'cut short', "the Bambu Lab H2D's report could not be worked out (KeyError: 'tray')",
+                                               'the printer did not answer']
+    assert [(r['worst'], fg.exit_code(r), fg.headline(r)) for r in unchecked] == [('UNKNOWN', 3, 'Filament could not be checked')] * 4
+
 def test_a_long_line_costs_the_profile_no_more_than_its_length():
     """The custom G-code of a shared project goes into the slice as it is. One move line of 60,000 characters with no
     E, or with an E that no number follows, took the pattern two to five seconds, and four times that at twice the
