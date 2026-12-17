@@ -2,11 +2,13 @@
 
 For the release workflow, on a Windows runner with no Bambu Studio and no printer: what Install.cmd runs (setup) makes
 the Startup shortcut and starts the guard; the guard runs from this folder and says so in its log; the self-test ends
-in lines; what Uninstall.cmd runs removes the shortcut and stops the guard. The tests reach none of it: they stand in
-for PowerShell, the named mutex, Tk and the icon. Prints what each step said, and the guard's log; fails on the first
+in lines; the guard, stopped, starts again when its Startup shortcut is opened, as Windows opens it at logon; what
+Uninstall.cmd runs removes the shortcut and stops the guard. The tests reach none of it: they stand in
+for the shortcut, the named mutex, Tk and the icon. Prints what each step said, and the guard's log; fails on the first
 thing that is not so."""
 import os, sys, time, subprocess
 
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')              # the folder is named outside the runner's code page on purpose
 folder = os.path.abspath(sys.argv[1])
 py, pyw, app = os.path.join(folder, 'python.exe'), os.path.join(folder, 'pythonw.exe'), os.path.join(folder, 'app', 'filament_guard.py')
 state = os.path.join(os.environ['LOCALAPPDATA'], 'BambuFilamentGuard')
@@ -45,6 +47,10 @@ try:
     if 'Traceback' in text or code not in (0, 1): stop_at('the self-test did not end in lines')
 finally:
     setup.kill()
+if 'stopped' not in said('stop')[1]: stop_at('the guard did not stop when asked')
+os.startfile(lnk)                                              # what Windows does with the Startup folder at logon: the shortcut itself must start this copy
+wait('the guard runs when its Startup shortcut is opened', lambda: 'watcher running' in said('status')[1], 120)
+wait('the guard started by the shortcut says in its log that it watches', lambda: log().count('watching for sliced plates') >= 2, 30)
 code, text = said('uninstall')
 if 'shortcut removed' not in text or 'stopped' not in text: stop_at('uninstall did not remove this copy')
 wait('the guard has stopped', lambda: 'watcher not running' in said('status')[1], 60)
