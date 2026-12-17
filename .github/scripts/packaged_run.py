@@ -7,6 +7,7 @@ for PowerShell, the named mutex, Tk and the icon. Prints what each step said, an
 thing that is not so."""
 import os, sys, time, subprocess
 
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')              # the folder is named outside the runner's code page on purpose
 folder = os.path.abspath(sys.argv[1])
 py, pyw, app = os.path.join(folder, 'python.exe'), os.path.join(folder, 'pythonw.exe'), os.path.join(folder, 'app', 'filament_guard.py')
 state = os.path.join(os.environ['LOCALAPPDATA'], 'BambuFilamentGuard')

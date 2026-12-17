@@ -5,6 +5,7 @@ pystray, Pillow, paho-mqtt, and the guard's own modules), all of it from that fo
 Python, and that it opens the guard's own card on this screen. --help, which the workflow ran before, imports none of
 them. Saves a picture of the card and prints what it found."""
 import os, sys
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')              # the folder is named outside the runner's code page on purpose
 home = os.path.dirname(os.path.abspath(sys.executable))
 import tkinter, _tkinter, six, pystray, paho.mqtt.client as mqtt
 from PIL import Image, ImageGrab
