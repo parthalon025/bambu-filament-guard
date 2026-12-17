@@ -138,6 +138,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - In an amount window that opened with what the guard counts, changing the empty spool's weight alone entered the difference as weighed: 250 g changed to 212 g put 38 g more on the spool. While the scale's field is as it opened no amount is entered now: the result line says so, and the weight is kept for the next window.
 - A second click on "Amount in …" or "Weigh …" brought its open window forward, but left one that had been minimised in the taskbar: the button did nothing to see. The window is now restored as well.
 - A card larger than a small Bambu Studio window stood with its header, its ✕ and its headline off the screen: in the corner it was placed by the window's bottom right edge alone. It is now held to the work area of the screen that window is on, its top left corner first, as the card beside "Send print job" already was.
+- The line under a full card's headline (the project's title, the plate, the printer's model, the time) did not wrap: a long title made the card as wide as itself. It now wraps at the width of the card's footnote.
 
 ## [1.4.0] - 2026-11-20
 

@@ -289,7 +289,7 @@ class Card:
         else:
             sub = ' · '.join(x for x in (res['title'] + (f" × {res['times']}" if res['times'] != 1 else ''), f"plate {res['plate_no']}" if res.get('plate_no') else '',
                                          res['model'], f"prints in {res['time']}" if res['time'] and res['times'] == 1 else '') if x)
-            self._label(w, sub, 'muted', 9, row=2, column=0, pady=(0, 2 * SPACE))
+            self._label(w, sub, 'muted', 9, wrap=620, row=2, column=0, pady=(0, 2 * SPACE))      # the title is as long as its file's name: unwrapped, it made the card that wide
             table = tk.Frame(w, bg=t['surface']); table.grid(row=3, column=0, sticky='w')
             for col, head_text in enumerate(('', 'Filament', 'Needs', 'Spool', 'Has', 'Result')):
                 self._label(table, head_text, 'muted', 9, row=0, column=col, padx=(0, 3 * SPACE), pady=(0, SPACE))

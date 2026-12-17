@@ -1803,6 +1803,17 @@ def test_the_one_line_cards_text_wraps_like_the_others(state, monkeypatch):
     assert text.k['text'].endswith('which is printing a job the guard could not count') and text.k['wraplength'] == 520
 
 @pytest.mark.windows
+def test_the_line_under_a_full_cards_headline_wraps_like_its_footnote(state, monkeypatch):
+    """The line under the headline (the project's title, the plate, the printer's model, the time) had no wrap: the
+    title is as long as the file's name, and a long one made the card as wide as it, past a small window. It wraps
+    at the footnote's width."""
+    running(monkeypatch, spools((BLUE_PLA, 500), (RED_PLA, 2)))
+    title = ' '.join(['A bracket for the shelf in the hall, second try with the thicker walls and the holes moved 3 mm to the left'] * 2)
+    res = dict(fg.evaluate(fg.parse_plate(gcode()), CFG, title), plate_no=2)
+    under, footnote = [w for w in card_widgets(monkeypatch, res) if type(w).__name__ == 'Label' and (title in w.k['text'] or w.k['text'].startswith('Spools as the'))]
+    assert under.k['text'].startswith(title + ' · plate 2 · Bambu Lab H2D') and (under.k['wraplength'], footnote.k['wraplength']) == (620, 620)
+
+@pytest.mark.windows
 def test_the_footnote_says_whose_the_amounts_are_for_the_rows_shown(state, monkeypatch):
     """"The amounts are the AMS's estimate" stood under every table: also under an amount entered by hand, and for a
     printer that has no AMS."""
