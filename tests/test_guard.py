@@ -1462,7 +1462,7 @@ def test_install_says_which_guard_runs_when_the_one_that_ran_does_not_go(state, 
     exits 1, as it does when no guard runs at its end."""
     (state / 'guard.pid').write_text('4242\nC:\\old\\app\n'); clock, started = old_guard(monkeypatch, state, None)
     ours, said = fg.install()
-    assert (ours, started) == (False, []) and clock[0] >= 60.0 and not (state / 'stop').exists()
+    assert (ours, len(started)) == (False, 1) and clock[0] >= 60.0 and not (state / 'stop').exists()
     assert said == [(False, "The guard that was already running (from C:\\old\\app) has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again.")]
     (state / 'stop').unlink(missing_ok=True); old_guard(monkeypatch, state, None)
     assert fg.main(['install']) == 1 and 'has not stopped' in capsys.readouterr().out

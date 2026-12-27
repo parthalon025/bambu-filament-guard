@@ -3,16 +3,17 @@
 The listener (filament_guard.listen) holds an Updater and looks at it every two seconds. Once a day it asks GitHub for
 this repository's latest published release. A newer one is downloaded, held against the SHA-256 GitHub gives for it,
 unpacked into the state folder and started there once ("starts"), to see that its Tk and its icon load. When Bambu
-Studio is closed and no guard runs, that unpacked copy is given the word ("swap <folder>") and the listener ends.
-The unpacked copy puts a whole copy of itself beside the installed folder, exchanges the two by renaming, and starts the
-new listener. Where that does not come up, it exchanges them back, starts the old one and notes the version as failed:
-it is not tried again. The installed folder keeps its name, so that the Startup shortcut and Windows Firewall's rule
+Studio is closed and no guard runs, that unpacked copy is given the word ("swap <folder>"). It puts a whole copy of
+itself beside the installed folder, asks the listener to stop, exchanges the two folders by renaming, and starts the new
+listener. Where that does not come up, it exchanges them back, starts the old one and notes the version as failed: it
+is not tried again. Until the new listener runs, the Startup shortcut points at the exchange itself, which takes itself
+up again after a power cut. The installed folder keeps its name, so that the Startup shortcut and Windows Firewall's rule
 for its Python go on holding.
 
 What it trusts is GitHub over HTTPS: the checksum shows that the file is the one published there, not who published it
 (SECURITY.md). It sends GitHub nothing but the request. A guard run from source is never changed: its card says once that
 there is a new version. "auto_update" in config.json, a tick in the icon's menu, turns all of it off."""
-import hashlib, io, json, os, re, shutil, subprocess, threading, time, urllib.request, zipfile
+import contextlib, filecmp, hashlib, io, json, os, re, shutil, subprocess, threading, time, urllib.request, zipfile
 import filament_guard as fg
 
 REPOSITORY = 'parthalon025/bambu-filament-guard'
@@ -93,14 +94,20 @@ def starts():
 
 # ---------------------------------------------------------------- what is kept
 def kept():
-    path = os.path.join(fg.STATE_DIR, 'update.json')
-    try: held = json.load(open(path, encoding='utf-8'))
-    except (OSError, ValueError): held = {}
-    return held if isinstance(held, dict) else {}
+    """update.json: 'looked', when GitHub was last asked; 'latest', what it named; 'error' and 'hourly', what went wrong and
+    whether that is worth another try within the day; 'failed', the versions that did not start here; 'trying', the one
+    being put in place; 'installed' and 'told', the one that was, and the one the card has told of."""
+    try: return fg.read_json(os.path.join(fg.STATE_DIR, 'update.json'), {})
+    except OSError: return {}
 
 def keep(**change):
-    held = {k: v for k, v in dict(kept(), **change).items() if v is not None}
-    os.makedirs(fg.STATE_DIR, exist_ok=True); fg.write_json(os.path.join(fg.STATE_DIR, 'update.json'), held); return held
+    path = os.path.join(fg.STATE_DIR, 'update.json')
+    with fg.state_lock(): fg.write_json(path, {k: v for k, v in dict(fg.read_json(path, {}), **change).items() if v is not None})
+
+def note(**change):
+    """keep, where what follows must happen whether or not it can be kept."""
+    try: keep(**change)
+    except Exception as e: fg.log(f'update.json could not be written ({e.__class__.__name__}: {e})')
 
 def staging():
     return os.path.join(fg.STATE_DIR, 'update')
@@ -111,48 +118,57 @@ def root_of():
     return root if fg.packaged() and whole(root) else None
 
 def wanted():
-    """Is updating on? Read from config.json each time: the listener runs on while the guard's menu changes it."""
-    return fg.load_config().get('auto_update') is True
+    """Is updating on? Read from config.json itself each time: the listener runs on while the guard's menu changes it. On only
+    where the file says so or says nothing of it. load_config puts the default, on, in the place of whatever it cannot
+    use: "auto_update": "off", or a comma too many elsewhere in the file, and the guard went online all the same."""
+    try:
+        with open(fg.CONFIG, encoding='utf-8') as f: held = json.load(f)
+    except FileNotFoundError: return True
+    except (OSError, ValueError): return False
+    return isinstance(held, dict) and held.get('auto_update', True) is True
 
 
 class Updater:
-    """The listener's side of it. look() is called every two seconds and returns True when the listener is to end, because a
-    new version is taking this one's place."""
-    def __init__(self):
-        self.root, self.work, self.ready = root_of(), None, None
-        if self.root: shutil.rmtree(staging(), ignore_errors=True)           # what the last update was unpacked into
+    """The listener's side of it. look() is called every two seconds. The listener stays until the new version asks it to stop:
+    one that ended first left nothing running where the new version did not get that far."""
+    def __init__(self): self.root, self.work, self.ready, self.tidied = root_of(), None, None, False
 
     def due(self, now=None):
         now, held = time.time() if now is None else now, kept()
-        at, wait = held.get('looked'), HOUR if held.get('error') else DAY
+        at, wait = held.get('looked'), HOUR if held.get('hourly') else DAY
         return not isinstance(at, (int, float)) or not 0 <= now - at < wait   # a clock that was set back does not stop it
 
     def look(self, idle):
-        if self.work and self.work.is_alive(): return False
+        if (self.work and self.work.is_alive()) or fg.held_by_one(fg.UPDATING): return
+        if not self.tidied:
+            self.tidied = True
+            if self.root: shutil.rmtree(staging(), ignore_errors=True)       # what the last update was unpacked into
         if self.ready:
-            if not idle or fg.held_by_one(fg.MUTEX + '-setup'): return False
-            if not wanted(): self.ready = None; return False
+            if not idle or fg.held_by_one(fg.MUTEX + '-setup'): return
+            if not wanted(): self.ready = None; return
             root, version = self.ready; self.ready = None
             fg.log(f'version {version} takes the place of {fg.VERSION}')
-            fg.spawn(program(root) + ['swap', self.root], root); return True
+            fg.spawn(program(root) + ['swap', self.root], root); return
         if self.due() and wanted():
             self.work = threading.Thread(target=self.check, daemon=True); self.work.start()
-        return False
 
     def check(self):
         """One look for a new release, on a thread of its own. What goes wrong is noted for the self-test, and said in the log
         once: a computer without internet is no fault."""
-        before = kept().get('error')
+        before, hourly = kept().get('error'), True
         try:
-            found = newest(); keep(looked=time.time(), latest=found['version'], error=None)
-            if number(found['version']) <= number(fg.VERSION) or not self.root or found['version'] in kept().get('failed', []): return
+            keep(looked=time.time())                                         # first: where this cannot be kept, no look follows another every two seconds
+            found = newest(); keep(latest=found['version'], error=None, hourly=None); hourly = None
+            if number(found['version']) <= number(fg.VERSION) or not self.root or found['version'] in (kept().get('failed') or []): return
             data = fetch(found['url'], ZIP_MOST)
             if hashlib.sha256(data).hexdigest() != found['sha256']: raise UpdateError("the download does not match the release's SHA-256")
-            root = unpack(data, staging()); try_start(root, found['version'])
+            root = unpack(data, staging()); flushed(root)
+            try: try_start(root, found['version'])
+            except Exception: keep(failed=sorted({*(kept().get('failed') or []), found['version']})); raise
             self.ready = (root, found['version']); fg.log(f"version {found['version']} is ready: it is installed once Bambu Studio is closed")
         except Exception as e:
             why = str(e) if isinstance(e, UpdateError) else f'{e.__class__.__name__}: {e}'
-            keep(looked=time.time(), error=why)
+            note(error=why, hourly=hourly)                                   # a file of 20 MB is not fetched again every hour
             if why != before: fg.log(f'looking for a new version: {why}')
 
 
@@ -166,39 +182,101 @@ def renamed(old, new, tries=20):
             time.sleep(0.5)
 
 def comes_up(root):
-    """Starts the listener of the guard in `root`: does it run, and is it still there five seconds later?"""
-    fg.spawn(program(root) + ['listen', '--no-start-line'], os.path.join(root, 'app'))
-    end = time.monotonic() + COMES_UP
-    while time.monotonic() < end:
-        if fg.listening() and fg.guard_folder() and os.path.normcase(os.path.dirname(fg.guard_folder())) == os.path.normcase(root):
-            time.sleep(5); return fg.listening()
-        time.sleep(0.5)
-    return False
+    """Starts the listener of the guard in `root`: does it run, and is it still there five seconds later? One that does not is
+    ended here: left hanging, it held its folder, and nothing could be put back in its place."""
+    run = fg.spawn(program(root) + ['listen', '--no-start-line'], os.path.join(root, 'app'))
+    end, up = time.monotonic() + COMES_UP, False
+    while time.monotonic() < end and not up:
+        if run is not None and run.poll() is not None: break
+        up = fg.listening()
+        if not up: time.sleep(0.5)
+    if up: time.sleep(5); up = fg.listening() and (run is None or run.poll() is None)
+    if not up and run is not None and run.poll() is None:
+        run.kill(); run.wait(10)
+    return up
+
+def flushed(folder):
+    """Has Windows write every file of a folder to the disk. A rename outlives a power cut and the files' data does not: the
+    guard would come back under its name as files of zeros."""
+    for at, _, names in os.walk(folder):
+        for name in names:
+            with open(os.path.join(at, name), 'r+b') as f: os.fsync(f.fileno())
+
+def same(a, b):
+    """Do two folders hold the same files, byte for byte? Python's own caches aside."""
+    def files(root): return {os.path.relpath(os.path.join(at, n), root) for at, _, names in os.walk(root) for n in names if '__pycache__' not in at}
+    names = files(a)
+    return names == files(b) and all(filecmp.cmp(os.path.join(a, n), os.path.join(b, n), shallow=False) for n in names)
+
+def shortcut_to(cmd, folder):
+    """Points the Startup shortcut at a command: during the exchange at this one, so that a computer that goes off in the middle
+    of it takes it up again at the next logon."""
+    with contextlib.suppress(OSError): fg.shell_link(fg.STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), folder, fg.SHORTCUT_SAYS))
 
 def swap(root):
-    """Puts the guard this process runs from in the place of the one in `root`. Until the two renames, the installed guard is
-    as it was; between them, for a moment, there is none under its name; the second one failing puts the first back."""
+    """Puts the guard this process runs from in the place of the one in `root`, or leaves that one, running, as it was. Whatever
+    happens on the way, a listener runs at the end when one can."""
     root, mine = os.path.abspath(root), root_of()
-    if not mine or not whole(root) or os.path.normcase(mine) == os.path.normcase(root): return 1
-    new, before, bad = root + '.new', root + '.previous', root + '.failed'
-    if fg.stop(60) == 'still running':
-        fg.log('the update waits for another day: the guard did not end'); keep(error='the guard did not end'); return 1
-    was = version_in(root)
-    try:
-        for folder in (new, bad): shutil.rmtree(folder, ignore_errors=True)
-        shutil.copytree(mine, new)
-        shutil.rmtree(before, ignore_errors=True); renamed(root, before)
-        try: renamed(new, root)
-        except OSError: renamed(before, root); raise
-    except OSError as e:                                                     # this computer's doing, not the version's: tried again
-        fg.log(f'the update could not be put in place ({e.__class__.__name__}: {e}): {was} stays'); keep(error=f'it could not be put in place ({e.__class__.__name__})')
-        shutil.rmtree(new, ignore_errors=True); comes_up(root); return 1
-    if comes_up(root):
-        fg.log(f'version {fg.VERSION} is installed, in the place of {was}'); keep(error=None, installed=fg.VERSION, told=None); return 0
-    fg.stop(20)
-    keep(failed=sorted({*kept().get('failed', []), fg.VERSION}), error=f'version {fg.VERSION} did not start, and {was} was put back')
-    fg.log(f'version {fg.VERSION} did not start: {was} is put back')
-    renamed(root, bad); renamed(before, root); comes_up(root); shutil.rmtree(bad, ignore_errors=True)
+    if not mine or os.path.normcase(mine) == os.path.normcase(root) or not (whole(root) or whole(root + '.previous')): return 1
+    held = [fg.sole_guard(fg.MUTEX + '-setup'), fg.sole_guard(fg.UPDATING)]          # no install beside it, and "stop" waits for it
+    if None in held:
+        for h in held: fg.let_go(h)
+        return 1
+    try: return exchange(root, mine)
+    except Exception as e:
+        fg.log(f'the update went wrong ({e.__class__.__name__}: {e})'); note(error=f'it went wrong ({e.__class__.__name__})'); return 1
+    finally:
+        try:
+            if not fg.listening():
+                if not whole(root) and whole(root + '.previous'): put_back(root)
+                home = root if whole(root) else root + '.previous'
+                fg.log(f'version {version_in(home)} is started again'); comes_up(home)
+        except Exception as e: fg.log(f'no listener could be started after the update: {e.__class__.__name__}: {e}')
+        for h in held: fg.let_go(h)
+
+def put_back(root):
+    """The version before under its own name again. A folder in its place goes aside, and then away."""
+    bad = root + '.failed'
+    shutil.rmtree(bad, ignore_errors=True)
+    if os.path.exists(root): renamed(root, bad)
+    renamed(root + '.previous', root); shutil.rmtree(bad, ignore_errors=True)
+
+def exchange(root, mine):
+    new, before, version = root + '.new', root + '.previous', fg.VERSION
+    ours, held = os.path.join(root, 'app'), fg.shortcut_folder()
+    linked = bool(held) and os.path.normcase(os.path.abspath(held)) in (os.path.normcase(ours), os.path.normcase(fg.HERE))   # HERE: this exchange, taken up again
+    # Taken up again after the computer went off: the new version is in place and was not yet seen to run, or nothing is.
+    halfway = whole(before) and (not whole(root) or (version_in(root) == version and (kept().get('trying') == version or not same(mine, root))))
+    was = version_in(before if halfway else root)
+    if not halfway:
+        shutil.rmtree(new, ignore_errors=True); shutil.copytree(mine, new); flushed(new)      # the installed guard still runs
+        if fg.studio_open(): shutil.rmtree(new, ignore_errors=True); note(error='Bambu Studio was opened meanwhile'); return 1
+        if fg.stop(60, update=False) == 'still running':
+            fg.log('the update waits for another day: the guard did not end'); note(error='the guard did not end'); shutil.rmtree(new, ignore_errors=True); return 1
+        note(trying=version)
+        if linked: shortcut_to(program(mine) + ['swap', root], os.path.join(mine, 'app'))
+        try:
+            shutil.rmtree(before, ignore_errors=True); renamed(root, before)
+            try: renamed(new, root)
+            except OSError: renamed(before, root); raise
+        except OSError as e:                                                 # this computer's doing, not the version's: tried again another day
+            fg.log(f'the update could not be put in place ({e.__class__.__name__}: {e}): {was} stays')
+            if linked: shortcut_to(program(root) + ['listen'], ours)
+            note(error=f'it could not be put in place ({e.__class__.__name__})', trying=None); shutil.rmtree(new, ignore_errors=True); return 1
+    elif not whole(root) and whole(new) and same(mine, new): renamed(new, root)      # it went off between the two renames
+    sound = not halfway or (whole(root) and same(mine, root))                # else the files did not reach the disk: no fault of the version's
+    if sound and comes_up(root):
+        if linked: shortcut_to(program(root) + ['listen'], ours)
+        fg.log(f'version {version} is installed, in the place of {was}'); note(error=None, trying=None, installed=version, told=None); return 0
+    fg.stop(20, update=False)
+    try: put_back(root); home = root
+    except OSError as e:                                                     # something holds the new version's folder: the old one runs from where it is
+        fg.log(f'{was} could not be put back under its name ({e.__class__.__name__}: {e}): it runs from {before}'); home = before
+    if linked: shortcut_to(program(home) + ['listen'], os.path.join(home, 'app'))
+    fg.log(f'version {version} did not start: {was} is put back' if sound else f'the update to {version} was cut short: {was} is put back')
+    comes_up(home)
+    if not sound: note(error='it was cut short', trying=None); return 1
+    note(failed=sorted({*(kept().get('failed') or []), version}), error=f'version {version} did not start, and {was} was put back', trying=None)
     return 1
 
 def version_in(root):
@@ -220,8 +298,9 @@ def news():
 def words():
     """(mark, text) for the self-test."""
     held = kept()
-    if not wanted(): return None, 'It does not update itself: turned off in the settings'
+    if not wanted(): return None, 'It does not update itself: turned off in the settings, or config.json cannot be read'
     if held.get('error'): return None, f"New versions: the last look failed ({held['error']})"
+    if held.get('latest') in (held.get('failed') or []): return None, f"New versions: {held['latest']} is out, but did not start on this computer and is not tried again"
     if not held.get('looked'): return None, 'New versions: not looked for yet'
     when = time.strftime('%d %b %Y %H:%M', time.localtime(held['looked']))
     return True, f"New versions: last looked on {when}, the latest is {held.get('latest', '?')}" + ('' if root_of() else '; this copy runs from source and is not updated by itself')

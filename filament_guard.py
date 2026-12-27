@@ -51,12 +51,14 @@ import sys, os, re, json, ssl, time, glob, math, ctypes, hashlib, itertools, con
 
 APP = 'BambuFilamentGuard'
 VERSION = '1.5.0'
+BEGAN = time.time()                                       # when this process started
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or HERE, APP)
 CONFIG = os.path.join(STATE_DIR, 'config.json')
 CONFIG_BEFORE = os.path.join(HERE, 'config.json')         # where the settings were up to 1.4.0: an update unzipped into a new folder left them behind
 BS_DATA = os.path.join(os.environ.get('APPDATA', ''), 'BambuStudio')
 MUTEX = 'Local\\' + APP
+UPDATING = MUTEX + '-update'                               # held while a new version is put in place (guard_update.swap)
 LISTENER = MUTEX + '-listener'                             # held by the process that waits for Bambu Studio (listen)
 STARTUP_LNK = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Bambu Filament Guard.lnk')
 
@@ -309,7 +311,7 @@ def state_lock(wait=10.0):
     try: yield
     finally: k32.ReleaseMutex(handle)
 
-KEPT = ('state.json', 'learned.json')                    # the files whose last good copy is kept beside them (<name>.bak): what they hold cannot be had
+KEPT = ('state.json', 'learned.json', 'update.json')                    # the files whose last good copy is kept beside them (<name>.bak): what they hold cannot be had
                                                           # again. A per-layer profile can, from its slice, and goes with it: it keeps none.
 
 def held_json(path, empty):
@@ -2300,7 +2302,10 @@ class Guard:
         if starts is None or (starts is True and switched_off()):               # asked for here, so Windows' own switch goes on too
             make_shortcut()
             if switched_off(): approval(bytes([2] + [0] * 11))
+            with contextlib.suppress(FileNotFoundError): os.remove(os.path.join(STATE_DIR, 'stop-listening'))
             start(start_line=False)
+            if listening():                                                      # unticked a moment ago, it may have read that and be ending
+                threading.Thread(target=lambda: (time.sleep(2 * LISTEN_EVERY), start(start_line=False)), daemon=True).start()
         elif starts is True:                                                     # the listener goes too, else the guard still came with Bambu Studio until the next logon
             os.remove(STARTUP_LNK)
             if listening(): open(os.path.join(STATE_DIR, 'stop-listening'), 'w').close()
@@ -2477,9 +2482,9 @@ def watch(start_line=True):
         os.makedirs(STATE_DIR, exist_ok=True)
         stop_flag = os.path.join(STATE_DIR, 'stop')
         if os.path.exists(stop_flag):
-            if listening(): return 0                                             # it is for the listener and for this guard, asked while this one was starting
+            if listening() or os.path.getmtime(stop_flag) > BEGAN: return 0      # it is for this guard too, asked while it was starting
             os.remove(stop_flag)
-        note_folder()
+        note_folder(); renew_shortcut()
         update_state(lambda st: st.__setitem__('since', time.time()))            # from now on the guard sees what is sliced and what the printers start
         guard = Guard(load_config(), guard_ui.make_root()); guard.greeted = not start_line
         note = settings_note(guard.cfg)
@@ -2501,6 +2506,13 @@ def watch(start_line=True):
 def note_folder():
     """Notes this process and the folder it runs from, for uninstall (guard_folder)."""
     with open(os.path.join(STATE_DIR, 'guard.pid'), 'w', encoding='utf-8') as f: f.write(f'{os.getpid()}\n{HERE}\n')
+
+def renew_shortcut():
+    """A shortcut of this copy made before 1.5.0 starts the guard itself, which then neither closes with Bambu Studio nor
+    updates itself: it is made to start the listener, and that is started. For files updated without `install`."""
+    try:
+        if not listening() and autostart() is True and shell_link(STARTUP_LNK)[1].split()[-1:] == ['watch']: make_shortcut(); start(start_line=False)
+    except (OSError, ValueError, AttributeError) as e: log(f'the Startup shortcut could not be renewed: {e.__class__.__name__}: {e}')
 
 def studio_open():
     import guard_ui
@@ -2528,7 +2540,7 @@ def listen(start_line=True):
                 if updater is None:
                     import guard_update
                     updater = guard_update.Updater()
-                if updater.look(idle=not now_open and not guard_runs()): break   # a new version takes this one's place, and needs its folder free
+                updater.look(idle=not now_open and not guard_runs())
             except Exception as e:                                               # said once each: a listener that ended would leave no guard until the next logon
                 what = f'{e.__class__.__name__}: {e}'
                 if what not in said: said.add(what); log(f'the listener goes on after an error: {what}')
@@ -2607,10 +2619,14 @@ def is_running():
     """Is there anything of the guard to stop: the guard or its listener?"""
     return guard_runs() or listening()
 
-def stop(wait=10.0):
+def stop(wait=10.0, update=True):
     """Asks the running guard and its listener to stop and waits for both to go: 'not running', 'stopped', or 'still running' after `wait`
     seconds. It is asked by the stop flag, which its watcher looks for between plates: a guard in the middle of a check
     (some 13 s for a printer that is off, and "slice all" brings several) goes when that ends, and the flag stands."""
+    if update:                               # an update stops and starts the listener itself: asked in the middle of it, "stop" found nothing to stop, and then one came
+        for _ in range(480):
+            if not held_by_one(UPDATING): break
+            time.sleep(0.25)
     if not is_running(): return 'not running'
     open(os.path.join(STATE_DIR, 'stop'), 'w').close()
     for _ in range(int(wait * 4)):
@@ -2691,7 +2707,7 @@ def own_command(*args):
     return [pythonw(), os.path.abspath(__file__), *args]
 
 def spawn(cmd, folder):
-    subprocess.Popen(cmd, cwd=folder, close_fds=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+    return subprocess.Popen(cmd, cwd=folder, close_fds=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 def start(start_line=True):
     """Starts the listener, which starts the guard as soon as Bambu Studio is open."""
@@ -2738,10 +2754,12 @@ def shortcut_folder():
     try: return shell_link(STARTUP_LNK)[2]
     except (OSError, ValueError, AttributeError): return ''
 
+SHORTCUT_SAYS = 'Warns when the loaded spools do not hold enough filament for a sliced print'
+
 def make_shortcut():
     """The Startup shortcut. It starts the listener, which waits for Bambu Studio and starts the guard with it."""
     cmd = own_command('listen')
-    shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))
+    shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, SHORTCUT_SAYS))
 
 def no_printer_yet():
     """What keeps every plate from being checked however well the guard is installed, as a line for setup's card and for
@@ -2791,7 +2809,9 @@ def install(start_line=True):
         time.sleep(1.5); ours = is_running()                                     # still there after its start: one that Tk or the icon ended at once does not run
         print('watcher running' if ours else f'watcher did NOT start: {logfile} may say why, or run it with "watch" to see')
         if not ours: said.append((False, f'The guard did not start. The log may say why: {logfile}.'))
-    else: said.append((False, f"The guard that was already running{f' (from {was})' if was else ''} has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again."))
+    else:
+        start(start_line)                                                        # its listener may have ended, and the next Bambu Studio is this copy's
+        said.append((False, f"The guard that was already running{f' (from {was})' if was else ''} has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again."))
     if not shortcut and switched_off(): said.append((False, SWITCHED_OFF))
     if shortcut: said.append((False, ('It runs now but will not start with Windows: ' if ours else 'It will not start with Windows: ') + shortcut + '.'))
     for mark, text in said: print(text)
@@ -2811,7 +2831,7 @@ def uninstall():
     elif here(runs): print(STOP_WORDS[stop()])
     elif runs: print(f'the running guard was started from {runs}, not from this folder: left alone ("stop" stops it)')
     else: print('it is not known from which folder the running guard was started: left alone ("stop" stops it)')
-    print(f'settings, entered amounts, what was learned and the log stay in {STATE_DIR}: delete it, and this folder, to remove every trace')
+    print(f'settings, entered amounts, what was learned and the log stay in {STATE_DIR}: delete it, this folder, and the version before (this folder\'s name with .previous) where there is one, to remove every trace')
 
 def setup():
     """Install, and say so on a card: for someone who started the packaged guard with a double click and sees no console.
@@ -2822,6 +2842,7 @@ def setup():
     finds it held leaves; the line of the first is on the screen."""
     plain_output()                                                               # pythonw has no console to print to
     mutex = sole_guard(MUTEX + '-setup')
+    while mutex is None and held_by_one(UPDATING): time.sleep(0.5); mutex = sole_guard(MUTEX + '-setup')   # an update holds it for a minute; then this install follows
     if mutex is None: return 0
     def installed(start_line=False):         # no console shows it: whatever kept install from its end is said on the card, and in the log
         try: return install(start_line)

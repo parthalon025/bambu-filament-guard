@@ -25,6 +25,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(fg, 'STATE_DIR', str(tmp_path)); monkeypatch.setattr(fg, 'CONFIG', str(tmp_path / 'config.json'))
     monkeypatch.setattr(fg, 'CONFIG_BEFORE', str(tmp_path / 'before' / 'config.json'))    # not a config.json that may lie beside the script
     monkeypatch.setattr(fg, 'BS_DATA', str(tmp_path / 'BambuStudio'))    # nor Bambu Studio's own: its printers would be judged against this machine's
+    monkeypatch.setattr(fg, 'STARTUP_LNK', str(tmp_path / 'Startup' / 'Bambu Filament Guard.lnk'))    # nor this computer's own shortcut
     monkeypatch.setattr(fg, 'approval', lambda new=None: None)           # nor Windows' switch for this computer's Startup shortcut
     monkeypatch.setattr(fg, 'spawn', lambda cmd, folder: pytest.fail(f'a test started a program: {cmd}'))
     monkeypatch.setattr(guard_update, 'fetch', lambda url, most: pytest.fail(f'a test asked the internet for {url}'))

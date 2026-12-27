@@ -1,5 +1,6 @@
 """The guard comes and goes with Bambu Studio: the listener, the guard's end, Windows' switch for its start (issue 45)."""
 import os
+import threading
 import time
 
 import pytest
@@ -17,7 +18,7 @@ def listener(monkeypatch, state, looks, runs=lambda: False):
     commands it started, each with the number of the look."""
     started, at = [], [0]
     monkeypatch.setattr(fg, 'sole_guard', lambda name=fg.MUTEX: 0); monkeypatch.setattr(fg, 'studio_open', lambda: looks[at[0]]); monkeypatch.setattr(fg, 'guard_runs', runs)
-    monkeypatch.setattr(guard_update.Updater, 'look', lambda self, idle: False)
+    monkeypatch.setattr(guard_update.Updater, 'look', lambda self, idle: None)
     monkeypatch.setattr(fg, 'spawn', lambda cmd, folder: started.append((at[0], cmd[2:])))
     def sleep(s):
         at[0] += 1
@@ -92,8 +93,37 @@ def test_bambu_studio_opened_while_the_guard_was_ending_gets_a_guard(state, monk
 def test_a_stop_asked_for_while_the_guard_starts_ends_it(state, monkeypatch):
     """The guard took the flag for one left over from long ago and removed it; the listener ended and the guard stayed."""
     monkeypatch.setattr(fg, 'sole_guard', lambda: 0); monkeypatch.setattr(guard_ui, 'make_root', lambda: pytest.fail('it started'))
-    (state / 'stop').write_text(''); monkeypatch.setattr(fg, 'listening', lambda: True)
+    (state / 'stop').write_text(''); monkeypatch.setattr(fg, 'listening', lambda: False)                 # the listener has gone already
     assert fg.watch() == 0 and (state / 'stop').exists()
+    os.utime(state / 'stop', (1000.0, 1000.0)); monkeypatch.setattr(fg, 'listening', lambda: True); assert fg.watch() == 0
+
+def test_a_flag_left_over_from_long_ago_does_not_stop_a_guard(state, monkeypatch):
+    class Reached(Exception): pass
+    def root(): raise Reached
+    monkeypatch.setattr(fg, 'sole_guard', lambda: 0); monkeypatch.setattr(guard_ui, 'make_root', root); monkeypatch.setattr(fg, 'listening', lambda: False)
+    (state / 'stop').write_text(''); os.utime(state / 'stop', (1000.0, 1000.0)); fg.watch()
+    assert not (state / 'stop').exists() and 'Reached' in (state / 'guard.log').read_text()
+
+def test_unticked_and_ticked_again_at_once_a_listener_runs(state, tmp_path, monkeypatch):
+    """The old listener was still there at the tick, so none was started; then it read that it was to end."""
+    lnk, switch, started = shortcut(monkeypatch, tmp_path, ON); listens = [True]; monkeypatch.setattr(fg, 'listening', lambda: listens[0]); monkeypatch.setattr(fg.time, 'sleep', lambda s: listens.__setitem__(0, False))
+    guard = fg.Guard(dict(CFG), type('Root', (), {'quit': None})(), standing=False)
+    guard.toggle_autostart(); guard.toggle_autostart()
+    for t in threading.enumerate():
+        if t is not threading.current_thread() and t.daemon and not isinstance(t, gl.JobWatch): t.join(2)
+    assert not (state / 'stop-listening').exists() and started == ['listen']
+
+def test_a_shortcut_of_an_earlier_version_is_renewed(state, tmp_path, monkeypatch):
+    """Files updated without "install": the shortcut starts the guard itself, which then stays on after Bambu Studio."""
+    lnk, switch, started = shortcut(monkeypatch, tmp_path, ON); monkeypatch.setattr(fg, 'listening', lambda: False); made = []; monkeypatch.setattr(fg, 'make_shortcut', lambda: made.append(1))
+    monkeypatch.setattr(fg, 'shell_link', lambda path: ('pythonw.exe', '"C:\\a b\\filament_guard.py" listen', fg.HERE)); fg.renew_shortcut(); assert made == started == []
+    monkeypatch.setattr(fg, 'shell_link', lambda path: ('pythonw.exe', '"C:\\a b\\filament_guard.py" watch', fg.HERE)); fg.renew_shortcut(); assert made == [1] and started == ['listen']
+
+def test_stop_waits_for_an_update_under_way(state, monkeypatch):
+    """The exchange stops and starts the listener itself: "stop" in the middle of it said "was not running", and then one ran."""
+    left = [3]; monkeypatch.setattr(fg, 'held_by_one', lambda name: name == fg.UPDATING and left[0] > 0); monkeypatch.setattr(fg.time, 'sleep', lambda s: left.__setitem__(0, left[0] - 1))
+    monkeypatch.setattr(fg, 'is_running', lambda: (left[0] == 0 or pytest.fail('asked too early')) and False)
+    assert fg.stop() == 'not running'
 
 def shortcut(monkeypatch, tmp_path, value):
     """This copy's Startup shortcut, with Windows' switch for it at `value`: (the shortcut, the switch, what was started)."""
