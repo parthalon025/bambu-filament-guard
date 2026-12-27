@@ -534,7 +534,8 @@ def test_an_amount_entered_again_during_a_print_stands_where_the_backup_group_ha
     for label, g in (('A1', 20), ('A2', 10), ('A3', 200)): typed(label, g)
     watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); assert (grams('A2'), grams('A3')) == (0, 130)
     typed('A3', 200); watch.see(at('RUNNING', 1)); assert grams('A3') == 130
-    typed('A2', 500); assert checked(at('RUNNING', 1))['A2'] == 420 and grams('A2') == 420
+    typed('A2', 500); assert checked(at('RUNNING', 1))['A2'] == 420 and grams('A2') == 500     # the check keeps nothing of it
+    watch.see(at('RUNNING', 1)); assert grams('A2') == 420
 
 def test_an_amount_entered_again_after_the_tray_ran_out_is_lowered_though_another_spool_is_fuller_by_now(state, monkeypatch):
     """The printer reports no backup groups. A1, measured, is empty; its 150 g job was counted off A2, the fullest at
@@ -582,3 +583,70 @@ def test_a_printer_that_names_every_job_alike_at_an_earlier_layer_runs_another_p
     entered(); look(at('RUNNING', 5, '0')); assert grams('A1') is None
     entered(); look(at('RUNNING', 91, '0')); assert grams('A1') == 180
     entered(ago=gl.GAP + 1); look(at('RUNNING', 91, '0')); assert grams('A1') == 100
+
+def test_the_first_look_takes_what_a_print_needs_beyond_a_tray_off_one_spool(state, monkeypatch):
+    """Three amounts typed on a free printer, whose first look by the guard finds a 220 g print at layer 1: the 200 g beyond
+    A1 come off A3, the fullest, and not off A2 as well. A1 was typed with 20 g on it, so it has not run out."""
+    part(220.0); typed, grams, at, checked = typing(monkeypatch, [spool(0), spool(1), spool(2)]); checked(at('IDLE', task='1'))
+    for label, g in (('A1', 20), ('A2', 300), ('A3', 400)): typed(label, g)
+    gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(at('RUNNING', 1)); assert (grams('A1'), grams('A2'), grams('A3')) == (0, 300, 200)
+
+def test_a_measured_spool_goes_on_owing_what_is_left_of_the_print(state, monkeypatch):
+    """The job's tray, A1, reads 0 g and the print is on A2, which the printer measures at 60 g with 60 g still to print.
+    A3, typed at layer 1, has its part of the 100 g from there on taken off; none of A2's is put down to it."""
+    part(100.0); group = dict(home_flag=1 << 10, filam_bak=[0b111]); spools = [spool(0, 0), spool(1, 100), spool(2)]
+    typed, grams, at, checked = typing(monkeypatch, spools, **group); checked(at('RUNNING', 1)); typed('A3', 40); spools[1] = spool(1, 60)
+    gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(at('RUNNING', 41)); assert checked(at('RUNNING', 41))['A2'] == 0
+
+def verdict(monkeypatch, status, need):
+    running(monkeypatch, status); res = fg.evaluate(needing(need), dict(CFG, learn=False), 'Next'); return res['worst'], res['rows'][0]['note'], fg.has_text(res['rows'][0])
+
+def test_an_amount_too_small_for_the_plate_is_short_whatever_the_running_print_draws(state, monkeypatch):
+    """5 g typed during a print the guard cannot count: a check makes nothing out of date, and 50 g are not there. The
+    same with another print found on the printer: what was typed is still the most the spool holds, also when that print
+    cannot be counted either; not once a second spool of unknown amount is loaded, or the spool may have been changed."""
+    part(100.0); spools = [spool(0)]; typed, grams, at, checked = typing(monkeypatch, spools); elsewhere = dict(at('RUNNING', 5), subtask_name='Elsewhere')
+    typed('A1', 100); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(at('IDLE', task='1')); watch.see(elsewhere); typed('A1', 5)
+    assert verdict(monkeypatch, elsewhere, 50)[0] == 'SHORT' and grams('A1') == 5
+    fg.update_state(lambda st: [st.pop(k, None) for k in ('spools', 'jobs', 'ended', 'on', 'clear', 'followed')]); checked(at('RUNNING', 81)); typed('A1', 5)
+    said = verdict(monkeypatch, at('RUNNING', 1, '3'), 50); assert said[0] == 'SHORT' and 'short by at least 45 g: A1 holds at most 5 g' in said[1] and said[2] == 'at most 5 g'
+    assert verdict(monkeypatch, at('RUNNING', 1, '3'), 4)[0] == 'UNKNOWN'
+    gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(dict(elsewhere, task_id='4')); assert verdict(monkeypatch, dict(elsewhere, task_id='4'), 50)[0] == 'SHORT'
+    spools.append(spool(1)); assert verdict(monkeypatch, at('RUNNING', 1, '3'), 50)[0] == 'UNKNOWN'
+    gl.all_out_of_date('SERIAL', 'the printer was not followed'); spools.pop(); assert verdict(monkeypatch, at('RUNNING', 1, '3'), 50)[0] == 'UNKNOWN'   # another spool may be in the tray by now
+
+def test_an_amount_typed_during_a_print_that_cannot_be_counted_and_is_over_is_still_a_limit(state, monkeypatch):
+    typed, grams, at, checked = typing(monkeypatch, [spool(0)], 'Elsewhere'); checked(at('RUNNING', 5)); typed('A1', 5)
+    assert verdict(monkeypatch, at('FINISH', 100), 50)[0] == 'SHORT' and grams('A1') is None and verdict(monkeypatch, at('FINISH', 100), 4)[0] == 'UNKNOWN'
+
+def test_a_report_a_layer_old_or_without_a_layer_is_no_other_print(state, monkeypatch):
+    """A LAN-only printer: a check judges a report of layer 80 after the follower has noted 81; another has no layer in it."""
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)]); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+    watch.see(at('RUNNING', 80, '0')); watch.see(at('RUNNING', 81, '0')); typed('A1', 200)
+    assert checked(at('RUNNING', 80, '0')) == {'A1': 179} and grams('A1') == 200
+    without = at('RUNNING', 81, '0'); del without['layer_num']; assert checked(without) == {'A1': 100} and grams('A1') == 200
+
+def test_an_amount_typed_when_the_printer_told_no_layer_goes_by_the_next_one_it_tells(state, monkeypatch):
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)]); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+    typed('A1', 100); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); without = at('RUNNING', 90); del without['layer_num']; watch.see(without)
+    typed('A1', 200); watch.see(at('RUNNING', 90)); assert grams('A1') == 189
+
+def test_a_job_whose_name_comes_after_its_number_is_the_same_job(state, monkeypatch):
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)]); checked(dict(at('RUNNING', 5), subtask_name='')); typed('A1', 200)
+    gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(at('RUNNING', 6)); assert grams('A1') == 104
+
+def test_the_state_file_is_not_written_at_every_layer_for_a_printer_without_an_entered_amount(state, monkeypatch):
+    """A minute passes in 20 looks at 20 layers: one write for the minute, not one a layer. With an amount entered the layer is kept."""
+    part(100.0); clock, writes, write = [time.time()], [], fg.save_state; monkeypatch.setattr(gl, 'time', types.SimpleNamespace(time=lambda: clock[0]))
+    status = lambda layer: printing('RUNNING', [spool(0)], layer=layer); gl.note_job('SERIAL', status(1)); monkeypatch.setattr(fg, 'save_state', lambda st: (writes.append(1), write(st)))
+    for layer in range(2, 22): clock[0] += 3; gl.note_job('SERIAL', status(layer))
+    assert len(writes) <= 1
+    gl.enter('SERIAL', {'label': 'A1', 'type': 'PLA', 'colour': '#101010'}, 200); gl.note_job('SERIAL', status(22)); assert fg.load_state()['on']['SERIAL']['layer'] == 22
+
+def test_what_an_entered_spool_gave_for_a_measured_tray_is_not_noted_for_another_one_too(state, monkeypatch):
+    """A3, measured, had 60 g for a 100 g job; A1, first in the group, gives the 40 g beyond. At layer 81 A3 reads 0 g, and
+    A2 and then A1 are entered again: the 20 g still to print come off A1 at the check, though A2 has had them off too."""
+    part(100.0); spools = [spool(0), spool(1), spool(2, 60)]; typed, grams, at, checked = typing(monkeypatch, spools, mapping=(2,), home_flag=1 << 10, filam_bak=[0b111])
+    typed('A1', 200); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); assert grams('A1') == 160
+    spools[2] = spool(2, 0); watch.see(at('RUNNING', 81)); typed('A2', 100); watch.see(at('RUNNING', 81)); typed('A1', 180)
+    assert checked(at('RUNNING', 81))['A1'] == 160; watch.see(at('RUNNING', 81)); assert grams('A1') == 160

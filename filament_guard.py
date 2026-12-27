@@ -1003,13 +1003,26 @@ def colour_distance(a, b):
     rm = (r1 + r2) / 2.0
     return (((512 + rm) * (r1 - r2) ** 2) / 256 + 4 * (g1 - g2) ** 2 + ((767 - rm) * (b1 - b2) ** 2) / 256) ** 0.5
 
+def spools_together(spools, refill, amount=lambda t: t['grams']):
+    """The spools of these that hold the most (amount: grams of one) and that the AMS goes on between by itself: a backup
+    group of the printer's, where it reports them; else the spools of one filament (same_filament), both in an AMS, the
+    guess. With auto refill off a printer may list no group: which it would pair is then the guess too."""
+    on, groups = (refill or {}).get('on'), (refill or {}).get('groups')
+    if on is False and not groups: groups = None
+    if groups is not None: chains = [[t for t in spools if t['label'] in g] for g in groups] + [[t] for t in spools]
+    else:
+        in_ams = lambda t: not t['label'].startswith('Ext')
+        chains = [[t] + [o for o in spools if in_ams(t) and in_ams(o) and same_filament(t, o)] for t in spools]
+    return max(chains, key=lambda c: sum(amount(t) for t in c))
+
 def assess(fil, trays, cfg, times=1, refill=None):
     """One filament of the print against the loaded spools.
     OK       one spool holds the need plus the reserve (see DEFAULTS)
     TIGHT    one spool holds the need, without the reserve; or, where none does, spools that AMS auto refill goes on
              between hold the need together, without the reserve ("tight across two spools")
     SPLIT    no single spool holds it; spools that AMS auto refill goes on between hold it and the reserve together
-    SHORT    the matching spools together hold less than the need, or hold it only with a spool the AMS does not go
+    SHORT    the matching spools together hold less than the need (also where their amounts are not known, and what they hold
+             at most is: 'most', guard_ledger.lapse), or hold it only with a spool the AMS does not go
              on to by itself (another product or shade, the external spool, a spool outside the printer's backup
              group): those are named, with their amounts; or only across spools while AMS auto refill is off
     MISSING  no spool of this material is loaded where the print's nozzle can reach it
@@ -1047,9 +1060,9 @@ def assess(fil, trays, cfg, times=1, refill=None):
     row['trays'] = [{'label': t['label'], 'grams': t['grams'], 'colour': t['colour'], 'name': t['name'], 'type': t['type'], 'entered': t.get('entered'),
                      'stale': t.get('stale'), 'reads': t.get('reads'), 'reserved': t.get('reserved'), 'credited': t.get('credited'), 'evidence': t.get('evidence'),
                      'pre': t.get('pre'), 'owes': t.get('owes'), 'refills': t.get('refills'), 'beyond': t.get('beyond'), 'reading': t.get('reading'),
-                     'spool': t.get('spool'), 'fid': t.get('fid'), 'weight': t.get('weight')} for t in group]
+                     'spool': t.get('spool'), 'fid': t.get('fid'), 'weight': t.get('weight')} | ({'most': t['most']} if t['grams'] is None and t.get('most') is not None else {}) for t in group]
     known = [t['grams'] for t in group if t['grams'] is not None]
-    unknown = [t['label'] for t in group if t['grams'] is None]
+    unknown, limit = [t['label'] for t in group if t['grams'] is None], {t['label']: t['most'] for t in group if t['grams'] is None and t.get('most') is not None}
     other = [t for t in group if fil['fid'] and t['fid'] and t['fid'] != fil['fid']]     # no spool of the project's product is loaded: these count in its place (a spool that names no product is not called another)
     stands_in = (' and '.join(f"{t['label']} is {t['name'] or t['type']}" for t in other) + f", another product than the project's {fil['name'] or fil['type']}") if other else ''
     if need is None:                                         # nothing to hold against the spools: not "enough", whatever they hold. The row keeps
@@ -1072,6 +1085,13 @@ def assess(fil, trays, cfg, times=1, refill=None):
         row['status'] = 'UNKNOWN'
         row['note'] = ('; '.join(f"the amount entered for {', '.join(labels)} is out of date" + (f': {why}' if why else '') for why, labels in whys.items()) if whys
                        else f"{', '.join(unknown)} reports no remaining amount") + (f'; {stands_in}' if stands_in else '')
+        if len(limit) == len(group):                         # nobody knows what they hold, but that it is no more than this: a shortage is certain where that is too little
+            held, single = spools_together(group, refill, lambda t: t['most']), max(limit.values())
+            reach = single if (refill or {}).get('on') is False else sum(t['most'] for t in held)
+            if reach < need:
+                row.update(status='SHORT', best=single, total=sum(limit.values()), reach=reach, most=True)
+                row['note'] = f"short by at least {need - reach:.0f} g: " + ', '.join(f'{l} holds at most {g:.0f} g' for l, g in limit.items()) + (
+                    '; AMS auto refill does not go on between them all' if row['total'] >= need else '') + f"; {row['note']}"
         return row
     row['best'], row['total'] = max(known), sum(known)
     # The reserve is a share of the largest full weight among the spools the filament could be printed from, not of the
@@ -1101,13 +1121,9 @@ def assess(fil, trays, cfg, times=1, refill=None):
     # two products 31 apart in colour. The reserve is asked of their total as of one spool: 1 g over the need was
     # "needs two spools".
     on, groups = (refill or {}).get('on'), (refill or {}).get('groups')
-    if on is False and not groups: groups = None             # with auto refill off a printer may list no group: which it would pair is the guess
+    if on is False and not groups: groups = None             # as spools_together has it
     measured = [t for t in group if t['grams'] is not None]
-    if groups is not None: chains = [[t for t in measured if t['label'] in g] for g in groups] + [[t] for t in measured]
-    else:
-        in_ams = lambda t: not t['label'].startswith('Ext')
-        chains = [[t] + [o for o in measured if in_ams(t) and in_ams(o) and same_filament(t, o)] for t in measured]
-    chain = max(chains, key=lambda c: sum(t['grams'] for t in c))
+    chain = spools_together(measured, refill)
     reach, apart = sum(t['grams'] for t in chain), [t for t in group if t['grams'] and t not in chain]
     out = f"past prints put the figure up to {reserve:.0f} g out" if row['measured'] or row['raised'] else f"the AMS's figure can be {reserve:.0f} g out"
     across = ' + '.join(t['label'] for t in chain)
@@ -1141,7 +1157,9 @@ def assess(fil, trays, cfg, times=1, refill=None):
         lower = sorted(chain, key=lambda t: (t['grams'], t['label']))
         row['use'] = {'trays': [t['label'] for t in lower], 'why': f"start on {lower[0]['label']}, the {'lower' if len(lower) == 2 else 'lowest'} spool: "
                                                                      f"the AMS empties it, then goes on to {' and '.join(t['label'] for t in lower[1:])}"}
-    if unknown and row['status'] in ('SHORT', 'SPLIT', 'TIGHT'): row['note'] += f"; {', '.join(unknown)} holds an unknown amount more"
+    if row['status'] in ('SHORT', 'SPLIT', 'TIGHT'):
+        if set(unknown) - set(limit): row['note'] += f"; {', '.join(l for l in unknown if l not in limit)} holds an unknown amount more"
+        for l, g in limit.items(): row['note'] += f'; {l} holds at most {g:.0f} g more'
     said = [x for x in (tray_note(t) for t in group) if x]
     if rho.get('rho'): said.append(f"{rho['label']}: {rho['rho_note']}, which the need is counted by")
     if pre.get('pre'): said.append(f"{pre['label']} {pre['pre_note']}, which is added to the need")
@@ -1391,12 +1409,12 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
         import guard_ledger, guard_preflight
         trays, _ = trays_of(status)
         status = dict(status); guard_ledger.note_job(printer['serial'], status)
-        guard_ledger.before_check(printer['serial'], status)
-        guard_ledger.apply(trays, printer['serial'], has_spools(status))   # spools the printer cannot measure get the amount entered for them
+        book = guard_ledger.before_check(printer['serial'], status)
+        guard_ledger.apply(trays, printer['serial'], has_spools(status), book)   # spools the printer cannot measure get the amount entered for them
         # The answer is for the moment this print could start: what the print running now still needs is not there for
         # it (see credit: an entered amount the ledger has not yet taken it off included).
         state = load_state()
-        since = guard_ledger.typed_since(state.get('spools', {}).get(printer['serial'], {}), guard_ledger.job_key(status))   # an amount entered during the print, which the ledger has not come to yet
+        since = guard_ledger.typed_since(book, guard_ledger.job_key(status))   # an amount entered during the print, which the ledger has not come to yet
         owed, counted = guard_ledger.owed(status, state.get('slices', []), since)
         # What is owed to a tray that is no longer loaded: the print has gone on from another spool, of the filament the
         # slice names for that tray. Where it names none, or no loaded spool is of it, the print is not counted.
@@ -1473,7 +1491,7 @@ def need_text(row):
 
 def has_text(row):
     if row['best'] is None: return '?' if row['trays'] else '-'
-    return f"{row['best']:.0f} g" + (f" ({row['total']:.0f} g in all)" if row['total'] > row['best'] else '')
+    return ('at most ' if row.get('most') else '') + f"{row['best']:.0f} g" + (f" ({row['total']:.0f} g in all)" if row['total'] > row['best'] else '')
 
 def job_text(p):
     """The printer's job and where it is, in words: " (Benchy, layer 11 of 27)"; "preparing" when the layer shown may be

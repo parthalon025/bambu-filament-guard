@@ -6,8 +6,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
-- An amount entered during a print no longer stays too high by what is printed before the guard's next look at the printer (#50): what the print needs is counted from the layer the printer was last seen at when the amount was entered. That gap was seconds while the printer was followed, and longer with the printer's first amount, when the guard has to connect first. A print that was over by that look has its rest taken off too, and when another print is running by then the amount is out of date.
-- A spool's amount entered again during a print has what the print will take from it by AMS auto refill, once its own tray has run out, taken off again (#51). It read 160 g where 130 g were going to be left, and a check could call a plate "enough" that was not.
+- An amount entered during a print no longer stays too high by what is printed before the guard's next look at the printer (#50): what the print needs is counted from the layer the printer was last seen at when the amount was entered. That gap was seconds while the printer was followed, and longer with the printer's first amount, when the guard has to connect first. A print that was over by that look has its rest taken off too. When another print is running by then the amount is out of date, and what was typed is still the most the spool holds: a plate that needs more than all matching spools can hold is "not enough".
+- A spool's amount entered again during a print has what the print will take from it by AMS auto refill, once its own tray has run out, taken off again (#51). It read 160 g where 130 g were going to be left, and a check could call a plate "enough" that was not. An amount counted by 1.5.1 before an upgrade in the middle of a print keeps the old fault until that print is over: enter it again then.
+- A check that comes after a print has started and before the guard has counted it takes all of the print off an amount entered before it, as the count then does. It left out the layers printed by then.
 
 ## [1.5.1] - 2026-12-27
 
