@@ -681,7 +681,9 @@ def unfollowed(serial, before, followed):
     card of "check --popup", would else be taken for the spool's amount by a guard started a day and two prints later:
     the first look counts nothing of what has run."""
     def change(state):
-        old = [l for l, e in state.get('spools', {}).get(serial, {}).items() if e['at'] < before and not (followed and followed >= e['at']) and not e.get('stale')]
+        long_ago = {l: e for l, e in state.get('spools', {}).get(serial, {}).items() if e['at'] < before and not (followed and followed >= e['at'])}
+        for e in long_ago.values(): e.pop('most', None)                      # out of date already, by a check: the spool may be another by now, and what was typed is no limit of it
+        old = [l for l, e in long_ago.items() if not e.get('stale')]
         for l in old: lapse(state['spools'][serial][l], 'it was entered long before the printer was first followed, which may have printed since')
         return old
     old = fg.update_state(change)

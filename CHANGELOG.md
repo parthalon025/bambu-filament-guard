@@ -2,7 +2,7 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.5.2] - 2026-12-27
 
 ### Fixed
 
@@ -271,7 +271,8 @@ The first public release.
 - A notification-area icon with the last result and the settings; `check`, `status`, `trays`, `selftest`, `install` and `uninstall` commands, with exit codes a script can gate on.
 - A packaged folder and zip with a Python of its own (`python build.py`), for a computer that has none.
 
-[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.3.0...v1.4.0

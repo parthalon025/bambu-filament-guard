@@ -650,3 +650,21 @@ def test_what_an_entered_spool_gave_for_a_measured_tray_is_not_noted_for_another
     typed('A1', 200); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); assert grams('A1') == 160
     spools[2] = spool(2, 0); watch.see(at('RUNNING', 81)); typed('A2', 100); watch.see(at('RUNNING', 81)); typed('A1', 180)
     assert checked(at('RUNNING', 81))['A1'] == 160; watch.see(at('RUNNING', 81)); assert grams('A1') == 160
+
+def replaced(monkeypatch):
+    """5 g are typed for A1 while a print is at layer 81; by the next check, another print is on the printer: (its status, the answer for 50 g)."""
+    part(100.0); sp = [spool(0)]; running(monkeypatch, printing('RUNNING', sp, layer=81)); fg.evaluate(needing(50), dict(CFG, learn=False), 'Next')
+    gl.enter('SERIAL', {'label': 'A1', 'type': 'PLA', 'colour': '#101010'}, 5)
+    status = printing('RUNNING', sp, layer=1, task='3'); running(monkeypatch, status)
+    return status, fg.evaluate(needing(50), dict(CFG, learn=False), 'Next')
+
+def test_a_plate_short_by_what_a_spool_holds_at_most_does_not_say_the_print_was_taken_off_it(state, monkeypatch):
+    """The answer is right, and the line above it said that what the running print needs is taken off its spools."""
+    _, res = replaced(monkeypatch); row = res['rows'][0]
+    assert row['status'] == 'SHORT' and 'A1 holds at most 5 g' in row['note'] and res['printer']['dated'] == ['A1']
+
+def test_what_was_typed_long_before_the_printer_was_followed_is_no_limit(state, monkeypatch):
+    """A check with no guard running made the 5 g a limit. An hour later the guard first follows the printer: the spool may be another."""
+    status, _ = replaced(monkeypatch); now = time.time(); monkeypatch.setattr(time, 'time', lambda: now + 3600)
+    status = dict(status, task_id='4'); gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(status); running(monkeypatch, status)
+    assert fg.evaluate(needing(50), dict(CFG, learn=False), 'Next')['rows'][0]['status'] == 'UNKNOWN'

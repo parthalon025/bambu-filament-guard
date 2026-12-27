@@ -50,7 +50,7 @@ or the output. Settings: the icon's menu, or config.json (see DEFAULTS). Setting
 import sys, os, re, json, ssl, time, glob, math, ctypes, hashlib, itertools, contextlib, zipfile, socket, struct, threading, queue, subprocess, argparse, tempfile, traceback, ipaddress
 
 APP = 'BambuFilamentGuard'
-VERSION = '1.5.1'
+VERSION = '1.5.2'
 BEGAN = time.time()                                       # when this process started
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or HERE, APP)
@@ -1448,7 +1448,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
     except Exception as e:                   # a status the guard does not understand must end as a card that says so, not as a line in the log
         res['error'] = f"the {printer['name']}'s report could not be worked out ({e.__class__.__name__}: {e})"
         return res
-    dated = sorted({t['label'] for r in rows if r['status'] == 'UNKNOWN' and r['best'] is None for t in r['trays'] if t.get('stale')})   # the spools a row is unknown for, their entered amount out of date
+    dated = sorted({t['label'] for r in rows if all(t['grams'] is None for t in r['trays']) for t in r['trays'] if t.get('stale')})   # the spools of a row with no known amount (also one short by what they hold at most), their entered amount out of date
     res['printer'] = {'model': printer['model'], 'name': printer['name'], 'serial': printer['serial'], 'state': status.get('gcode_state', '?'), 'job': status.get('subtask_name', ''),
                       'percent': status.get('mc_percent'), 'layer': status.get('layer_num'), 'layers': status.get('total_layer_num'), 'counted': counted, 'dated': dated,
                       'beyond': {t['label']: t['beyond'] for t in trays + gone if round(t.get('beyond') or 0)}, 'reserve': reserve, 'unlearned': unlearned,
