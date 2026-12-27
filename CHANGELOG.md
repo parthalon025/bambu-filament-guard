@@ -2,6 +2,18 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Bambu Studio closed during a print that was running before the guard started no longer ends the guard at once: the guard marks a printer it finds printing as it starts, and with learning on, or an amount entered for it, stays until that print is over. It does not decide to go before that look at the printers has ended (#45).
+- Where `update.json` cannot be written, a release that could not be installed was downloaded again every hour. The listener does not fetch a version it could not install again while it runs (#46).
+- The card for "Install updates automatically" that could not be saved says what holds, and no longer also that the setting is in force until the guard stops; the menu's tick shows it, also at the next start. The card for any setting that could not be written no longer asks whether the folder the guard runs from is read-only: `config.json` has not been there since 1.5.0.
+
+### Changed
+
+- The release build installs 1.4.0 and upgrades it, and has the installed listener download, try and put in place a release from a stand-in for GitHub, with none asked for while updates are off.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

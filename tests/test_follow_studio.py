@@ -167,3 +167,56 @@ def test_a_send_that_is_not_checked_lets_the_sends_kept_go(state, monkeypatch, h
     guard = fg.Guard(dict(CFG, at_send=how != 'at_send'), type('Root', (), {'quit': None})(), standing=False); guard.paused = how == 'paused'; guard.ticks = 1
     monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {5: 77}); monkeypatch.setattr(gl, 'followed', lambda cfg: [])
     guard.look_around(); assert 'sent' not in fg.load_state()
+
+def starting(monkeypatch, status, **cfg):
+    """A guard that has just started, its look at the printer not ended yet: (guard, look, answer). answer(): the printer
+    answers `status` and the look ends. Followers run without a link to the printer."""
+    running(monkeypatch, status); told = threading.Event()
+    monkeypatch.setattr(fg, 'read_status', lambda *a, **k: (told.wait(10), status)[1])
+    monkeypatch.setattr(gl.JobWatch, 'run', lambda self: self.stopped.wait(10))
+    clock = [1000.0]; monkeypatch.setattr(fg.time, 'monotonic', lambda: clock[0]); monkeypatch.setattr(fg, 'listening', lambda: True)
+    guard = fg.Guard(dict(CFG, **cfg), type('Root', (), {'quit': None})(), standing=False); guard.look_at_printers()
+    def look(later=0): clock[0] += later; guard.go_with_studio(False); return guard.stopping.is_set()
+    def answer(): told.set(); guard.looking.join(10); assert not guard.looking.is_alive()
+    return guard, look, answer
+
+@pytest.fixture
+def jobs():
+    """The guards whose followers are ended after the test."""
+    guards = []
+    yield guards
+    for guard in guards:
+        for job in guard.jobs.values(): job.stopped.set(); job.join(2)
+
+def test_a_print_that_ran_before_the_guard_started_is_followed_when_bambu_studio_closes_at_once(state, monkeypatch, jobs):
+    """2026-12-27, on the H2D: nothing marked the printer as printing and no check had looked at it, so the guard ended."""
+    guard, look, answer = starting(monkeypatch, printing('RUNNING', [spool(0, 300)], layer=5), learn=True); jobs.append(guard)
+    assert not look() and not look(60)                                      # what the printer prints is not known yet
+    answer(); assert gl.followed(guard.cfg) == ['SERIAL'] and not look(1) and guard.jobs['SERIAL'].at_work()
+
+def test_a_follower_started_before_the_look_ended_holds_the_guard_too(state, monkeypatch, jobs):
+    """One for an entered amount: it has not heard the printer yet."""
+    gl.enter('SERIAL', {'label': 'A1', 'type': 'PLA', 'colour': '#101010'}, 500)
+    guard, look, answer = starting(monkeypatch, printing('RUNNING', [spool(0)], layer=5), learn=False); jobs.append(guard)
+    guard.follow(); assert not guard.jobs['SERIAL'].at_work()
+    answer(); assert not look() and not look(60)
+
+@pytest.mark.parametrize('status, learn', [('RUNNING', False), ('IDLE', True), ('FINISH', True)])
+def test_with_nothing_to_record_the_guard_goes_once_the_look_has_ended(state, monkeypatch, jobs, status, learn):
+    guard, look, answer = starting(monkeypatch, printing(status, [spool(0, 300)], layer=5), learn=learn); jobs.append(guard)
+    assert not look() and not look(60)
+    answer(); assert look(1) and guard.closed
+
+def test_a_follower_that_finds_the_printer_free_takes_back_the_mark_of_the_look(state, monkeypatch):
+    watch = gl.JobWatch('SERIAL', dict(CFG, learn=True))                    # made before the look marked the printer
+    running(monkeypatch, printing('RUNNING', [spool(0, 300)])); gl.look_at_printers(CFG); assert fg.load_state()['printing']['SERIAL']
+    watch.see(printing('IDLE', [spool(0, 300)])); assert fg.load_state()['printing']['SERIAL'] == 0
+
+def test_the_guard_looks_at_the_printers_before_it_looks_for_bambu_studio(state, monkeypatch):
+    seen = []
+    monkeypatch.setattr(fg, 'sole_guard', lambda: 0); monkeypatch.setattr(guard_ui, 'make_root', lambda: None); monkeypatch.setattr(guard_ui, 'Tray', lambda guard: None)
+    monkeypatch.setattr(fg.Guard, 'watch_slices', lambda guard: None); monkeypatch.setattr(gl, 'look_at_printers', lambda cfg: seen.append('asked'))
+    monkeypatch.setattr(fg.Guard, 'loop', lambda guard: (guard.looking.join(5), seen.append('loop')))
+    (state / 'config.json').write_text('{"auto_update": true}'); guard_update.keep(off=True)
+    monkeypatch.setattr(fg, 'Guard', type('Seen', (fg.Guard,), {'__init__': lambda self, cfg, *a, **k: (seen.append(cfg['auto_update']), super(type(self), self).__init__(cfg, *a, **k))[1]}))
+    assert fg.watch() == 0 and seen == [False, 'asked', 'loop']                # the tick is off: updates were turned off where config.json could not be written

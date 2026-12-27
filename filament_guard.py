@@ -1835,6 +1835,7 @@ class Guard:
         self.informed = False                                 # was it looked up whether there is an update to tell of (greet)
         self.busy, self.greeted = {}, False                   # the checks someone waits for, by what started them: (their line, its text)
         self.told = set()                                     # what was said in the log once, and is not said again in this run
+        self.looking = None                                   # the look at the printers when the guard starts (look_at_printers)
         self.away, self.listened, self.closed = None, False, False   # since when Bambu Studio is gone; has a listener been running; did the guard end for that (go_with_studio)
         self.watcher = None                                   # the thread that watches for slices, once it runs (watch_slices)
         self.card = guard_ui.Card(root, act=self.act, on_close=None if standing else root.quit)
@@ -2281,27 +2282,41 @@ class Guard:
         """A setting changed from the icon's menu. With config.json not writable (the guard's folder read-only, the file
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
-        try: self.keep(key, value); self.updates_off(key, None)
+        try: self.keep(key, value); self.note_updates(key, None)
         except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
-            log(f'setting {key} = {value}: not kept, {e}: in force until the guard stops')
-            self.say('This setting was not kept', [*self.updates_off(key, value), (False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
+            holds = self.updates_unkept(key, value)
+            log(f"setting {key} = {value}: not kept, {e}: {holds or 'in force until the guard stops'}")
+            self.say('This setting was not kept', [*([(False, holds)] if holds else []), (False, f'{e}.'),
+                                                   (None, ('' if holds else 'The setting is in force until the guard stops. ') + f'To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
         except OSError as e:
-            log(f'setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): in force until the guard stops')
-            self.say('This setting was not kept', [*self.updates_off(key, value), (False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
-                                                   (None, 'The setting is in force until the guard stops; at its next start it is as config.json has it.')], 'warn')
+            holds = self.updates_unkept(key, value)
+            log(f"setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): {holds or 'in force until the guard stops'}")
+            self.say('This setting was not kept', [*([(False, holds)] if holds else []), (False, f'config.json could not be written ({e.__class__.__name__}): is it read-only, or held by another program?'),
+                                                   *([] if holds else [(None, 'The setting is in force until the guard stops; at its next start it is as config.json has it.')])], 'warn')
         if self.tray: self.tray.refresh()
 
-    def updates_off(self, key, value):
+    def note_updates(self, key, value):
         """Updates turned off where config.json cannot be written are off all the same: the listener, another process that reads
-        that file alone, goes by this note. value None: config.json has it, and the note goes. Returns what a card has to add."""
-        if key != 'auto_update': return []
+        that file alone, goes by this note. value None: config.json has it, and the note goes."""
+        if key != 'auto_update': return
         import guard_update
+        off = True if value is False else None
         try:
-            if guard_update.kept().get('off') != (True if value is False else None): guard_update.keep(off=True if value is False else None)
-        except Exception as e:
-            log(f'that updates are off could not be noted either ({e.__class__.__name__}: {e})')
-            if value is False: return [(False, 'Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.')]
-        return []
+            if guard_update.kept().get('off') != off: guard_update.keep(off=off)
+        except Exception as e: log(f"that updates are {'off' if off else 'no longer off'} could not be noted either ({e.__class__.__name__}: {e})")
+
+    def updates_unkept(self, key, value):
+        """For "auto_update" that config.json did not take: what holds now, which is not "the setting, until the guard stops"
+        (the listener reads the file and the note, not this guard's settings); '' for every other setting. The menu's tick
+        is set to what holds."""
+        if key != 'auto_update': return ''
+        import guard_update
+        self.note_updates(key, value)
+        on = self.cfg[key] = guard_update.wanted()
+        if value is False:
+            return ('Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.' if on else
+                    'Updates are off all the same, and stay off until you turn them on here.')
+        return 'Updates are on.' if on else 'Updates stay off: that they are to be on could not be written.'
 
     def toggle_warning(self, status):
         on = [s for s in self.popup_on() if s in SEVERITY and s != 'OK']     # a name that is no result is not written back: config.json would not be taken with it
@@ -2396,12 +2411,16 @@ class Guard:
             except Exception as e:                                               # the watcher outlives any one bad file or network hiccup
                 log(f'error: {e.__class__.__name__}: {e}')
 
+    def look_at_printers(self):
+        """Asks each printer what it prints, once, when the guard starts: on a thread of its own, as a printer that is off
+        takes seconds. Started before anything can find Bambu Studio gone: the guard stays until it has ended."""
+        import guard_ledger
+        self.looking = threading.Thread(target=guard_ledger.look_at_printers, args=(self.cfg,), daemon=True); self.looking.start()
+
     def catch_up(self, watcher):
         """What happened before this guard started, once, on the watcher's thread: the plates the open Bambu Studio copies
-        have sliced are remembered with the time each was made, without a card, and each printer is asked what it
-        prints. A plate sliced before the guard started and sent after it would else be counted by an earlier slice."""
+        have sliced are remembered with the time each was made, without a card. A plate sliced before the guard started and sent after it would else be counted by an earlier slice."""
         import guard_ui, guard_ledger
-        threading.Thread(target=guard_ledger.look_at_printers, args=(self.cfg,), daemon=True).start()   # a printer that is off takes seconds, and slices are waiting
         try: open_now = set(guard_ui.studio_windows())
         except Exception: open_now = set()
         for path in sorted((p for p in watcher.done if studio_pid(p) in open_now), key=written)[-SEND_MOST:]:
@@ -2431,10 +2450,14 @@ class Guard:
             if self.tray: self.tray.visible(is_open)
             self.go_with_studio(is_open)
         if self.ticks % 5 == 0: self.greet()
-        if self.ticks % 25 == 1:
-            for serial in guard_ledger.followed(self.cfg):
-                if serial not in self.jobs or not self.jobs[serial].is_alive():
-                    self.jobs[serial] = guard_ledger.JobWatch(serial, self.cfg); self.jobs[serial].start()
+        if self.ticks % 25 == 1: self.follow()
+
+    def follow(self):
+        """Starts a follower for each printer that is to be followed (guard_ledger.followed) and has none."""
+        import guard_ledger
+        for serial in guard_ledger.followed(self.cfg):
+            if serial not in self.jobs or not self.jobs[serial].is_alive():
+                self.jobs[serial] = guard_ledger.JobWatch(serial, self.cfg); self.jobs[serial].start()
 
     def go_with_studio(self, is_open):
         """Ends the guard when Bambu Studio has closed: CLOSE_AFTER seconds later, so that one started again at once keeps
@@ -2445,6 +2468,8 @@ class Guard:
         if not self.listened: return
         now = time.monotonic(); self.away = self.away or now
         if now - self.away < CLOSE_AFTER: return
+        if self.looking and self.looking.is_alive(): return                      # what the printers print is not known yet
+        self.follow()                                                            # a print the start-up look has just found has no follower yet
         if any(job.at_work() for job in self.jobs.values()):
             if 'at work' not in self.told: self.told.add('at work'); log('Bambu Studio has closed: the guard goes when the print it follows is over')
             return
@@ -2501,10 +2526,13 @@ def watch(start_line=True):
             os.remove(stop_flag)
         note_folder(); renew_shortcut()
         update_state(lambda st: st.__setitem__('since', time.time()))            # from now on the guard sees what is sliced and what the printers start
-        guard = Guard(load_config(), guard_ui.make_root()); guard.greeted = not start_line
+        import guard_update
+        cfg = load_config(); cfg['auto_update'] = guard_update.wanted()          # the menu's tick says what the listener does, also where it was turned off in update.json alone
+        guard = Guard(cfg, guard_ui.make_root()); guard.greeted = not start_line
         note = settings_note(guard.cfg)
         if note: guard.todo.put(lambda: guard.card.note(*note))                  # the guard runs on defaults the user did not choose: said at once, not only in the log
         log(f'watching for sliced plates (pid {os.getpid()}, guard {VERSION}, Bambu Studio {studio_version() or "not found"})')
+        guard.look_at_printers()
         threading.Thread(target=guard.watch_slices, daemon=True).start()
         guard.loop()
         log('stopped')

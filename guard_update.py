@@ -136,8 +136,10 @@ def wanted():
 
 class Updater:
     """The listener's side of it. look() is called every two seconds. The listener stays until the new version asks it to stop:
-    one that ended first left nothing running where the new version did not get that far."""
-    def __init__(self): self.root, self.work, self.ready, self.tidied, self.asked, self.handed = root_of(), None, None, False, None, None
+    one that ended first left nothing running where the new version did not get that far. `refused`: the versions this
+    process could not install; it does not fetch them again, whether or not update.json can say so."""
+    def __init__(self):
+        self.root, self.work, self.ready, self.tidied, self.asked, self.handed, self.refused = root_of(), None, None, False, None, None, set()
 
     def due(self, now=None):
         now, held = time.time() if now is None else now, kept()
@@ -164,11 +166,11 @@ class Updater:
     def check(self):
         """One look for a new release, on a thread of its own. What goes wrong is noted for the self-test, and said in the log
         once: a computer without internet is no fault."""
-        before, hourly = kept().get('error'), True
+        before, hourly, version, data = kept().get('error'), True, None, None
         try:
             note(looked=time.time())
-            found = newest(); note(latest=found['version'], error=None, hourly=None); hourly = None
-            if number(found['version']) <= number(fg.VERSION) or not self.root or found['version'] in (kept().get('failed') or []): return
+            found = newest(); note(latest=found['version'], error=None, hourly=None); hourly, version = None, found['version']
+            if number(version) <= number(fg.VERSION) or not self.root or version in self.refused or version in (kept().get('failed') or []): return
             data = fetch(found['url'], ZIP_MOST)
             if hashlib.sha256(data).hexdigest() != found['sha256']: raise UpdateError("the download does not match the release's SHA-256")
             root = unpack(data, staging()); flushed(root)
@@ -176,6 +178,7 @@ class Updater:
             except Exception: note(failed=sorted({*(kept().get('failed') or []), found['version']})); raise
             self.ready = (root, found['version']); fg.log(f"version {found['version']} is ready: it is installed once Bambu Studio is closed")
         except Exception as e:
+            if version and (data is not None or isinstance(e, UpdateError)): self.refused.add(version)   # downloaded and not installed, or refused: a download cut short is not
             why = str(e) if isinstance(e, UpdateError) else f'{e.__class__.__name__}: {e}'
             note(error=why, hourly=hourly)                                   # a file of 20 MB is not fetched again every hour
             if why != before and why not in SAID: SAID.add(why); fg.log(f'looking for a new version: {why}')

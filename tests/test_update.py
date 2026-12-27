@@ -266,3 +266,71 @@ def test_one_that_finds_a_mutex_held_does_not_hold_it_too():
     name = f'Local\\BambuFilamentGuard-test-{os.getpid()}'; first = fg.sole_guard(name)
     assert first and fg.sole_guard(name) is None
     fg.let_go(first); again = fg.sole_guard(name); assert again; fg.let_go(again)
+
+def hourly(updater, looks=3):
+    """The listener's looks, each more than an hour after the one before."""
+    for _ in range(looks):
+        updater.asked = None if updater.asked is None else updater.asked - gu.HOUR - 1
+        updater.look(False)
+        if updater.work: updater.work.join(10)
+
+@pytest.mark.parametrize('why', ['checksum', 'unpack', 'start'])
+def test_a_version_this_listener_could_not_install_is_not_fetched_again_where_nothing_can_be_noted(state, github, monkeypatch, why):
+    """update.json cannot be written: the note of the day's look is lost, and the zip came down again every hour."""
+    def full(*a, **k): raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(fg, 'write_json', full); monkeypatch.setattr(gu, 'SAID', set())
+    if why == 'checksum': github.release = release(github.zip, digest='sha256:' + '0' * 64)
+    if why == 'unpack': monkeypatch.setattr(gu, 'unpack', full)
+    if why == 'start': monkeypatch.setattr(gu, 'try_start', full)
+    u = gu.Updater(); hourly(u)
+    assert github.asked.count(gu.LATEST) == 3 and len(github.asked) == 4 and u.ready is None
+    assert u.refused == {'9.0.0'}
+
+def test_a_download_cut_short_is_tried_again(state, github, monkeypatch):
+    real = github.fetch
+    def cut(url, most):
+        if url != gu.LATEST: github.asked.append(url); raise OSError('the connection was reset')
+        return real(url, most)
+    monkeypatch.setattr(gu, 'fetch', cut); monkeypatch.setattr(fg, 'write_json', lambda *a, **k: (_ for _ in ()).throw(OSError(28, 'full'))); monkeypatch.setattr(gu, 'SAID', set())
+    u = gu.Updater(); hourly(u); assert len(github.asked) == 6 and u.refused == set()
+
+@pytest.mark.parametrize('broken', ['settings', 'disk'])
+def test_the_card_does_not_say_both_that_updates_stay_on_and_that_the_setting_is_in_force(state, github, monkeypatch, broken):
+    guard = fg.Guard(dict(fg.DEFAULTS), type('Root', (), {'quit': None})(), standing=False); said = []; monkeypatch.setattr(guard, 'say', lambda head, lines, *a, **k: said.append(' '.join(t for _, t in lines)))
+    def full(*a, **k): raise PermissionError('held')
+    if broken == 'disk': monkeypatch.setattr(fg, 'save_config', full)
+    else: (state / 'config.json').write_text('{"auto_update": true}'); monkeypatch.setattr(fg, 'save_config', lambda *a: (_ for _ in ()).throw(fg.SettingsUnreadable('not JSON')))
+    with monkeypatch.context() as m: m.setattr(gu, 'keep', full); guard.set_option('auto_update', False)
+    assert 'Updates stay on' in said[-1] and 'in force' not in said[-1] and guard.cfg['auto_update'] is True
+    assert 'in force until' not in (state / 'guard.log').read_text()
+    guard.set_option('auto_update', False)                                  # the note can be written: off, and not only until the guard stops
+    assert 'stay off until you turn them on' in said[-1] and 'in force' not in said[-1] and guard.cfg['auto_update'] is False and gu.wanted() is False
+    guard.set_option('margin_pct', 5); assert 'in force until the guard stops' in said[-1]
+
+def test_updates_that_cannot_be_turned_on_again_are_said_to_stay_off(state, github, monkeypatch):
+    guard = fg.Guard(dict(fg.DEFAULTS), type('Root', (), {'quit': None})(), standing=False); said = []; monkeypatch.setattr(guard, 'say', lambda head, lines, *a, **k: said.append(' '.join(t for _, t in lines)))
+    (state / 'config.json').write_text('{"auto_update": false}')
+    def full(*a, **k): raise PermissionError('held')
+    monkeypatch.setattr(fg, 'save_config', full); guard.set_option('auto_update', True)
+    assert 'Updates stay off' in said[-1] and 'in force' not in said[-1] and guard.cfg['auto_update'] is False
+
+# ---- the stand-in of the release build (.github/scripts/packaged_run.py, which only CI runs)
+
+def test_a_copy_pointed_at_the_release_builds_stand_in_downloads_and_unpacks_from_it(state, tmp_path, monkeypatch):
+    """The real guard_update.py, changed as the build changes the copy under test, against its server on this computer: no
+    address of the product can be set, so a line the change no longer finds has to fail here."""
+    import importlib.util, sys
+    monkeypatch.syspath_prepend(os.path.join(os.path.dirname(gu.__file__), '.github', 'scripts'))
+    import stand_in_github
+    release_ = stand_in_github.Release()
+    try:
+        with open(gu.__file__, encoding='utf-8') as f: code = stand_in_github.pointed_at(f.read(), release_.base)
+        copy = tmp_path / 'pointed_update.py'; copy.write_text(code, encoding='utf-8')
+        spec = importlib.util.spec_from_file_location('pointed_update', copy); pointed = importlib.util.module_from_spec(spec); spec.loader.exec_module(pointed)
+        paths = release_.publish(code, '100.0.0', packed('100.0.0'))
+        found = pointed.newest(); data = pointed.fetch(found['url'], pointed.ZIP_MOST)
+        assert found['version'] == '100.0.0' and release_.asked == paths and hashlib.sha256(data).hexdigest() == found['sha256']
+        assert gu.version_in(pointed.unpack(data, str(tmp_path / 'u'))) == '100.0.0'
+        with pytest.raises(pointed.UpdateError): pointed.fetch('http://example.com/x', 10)       # nothing else that is not HTTPS
+    finally: release_.close(); sys.modules.pop('stand_in_github', None)
+    with pytest.raises(ValueError): stand_in_github.pointed_at('nothing of it', 'http://127.0.0.1:1')
