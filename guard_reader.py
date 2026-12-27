@@ -294,17 +294,17 @@ def read(seconds=WAIT):
     """The tag that is laid on a reader within `seconds`, as a Dump. ReaderError says why not."""
     with tag(seconds) as t: return t.read()
 
-def write(dump, area, seconds=WAIT, before=None):
-    """Writes area to the tag that dump was read from, and gives the tag as it was read back. before() is called once the
-    tag lies there, is the same and can be written, and ahead of its first page. Refused, with nothing written, when
-    another tag lies there or this one has changed since. CutShort when the tag went in the middle."""
+def write(dump, area, seconds=WAIT):
+    """Writes area to the tag that dump was read from, and gives the tag as it was read back. area: the bytes, or what gives
+    them, called once the tag lies there, is the same and can be written, and ahead of its first page: what is written is
+    then as it is at that moment, not as it was when the wait began. Refused, with nothing written, when another tag lies
+    there or this one has changed since. CutShort when the tag went in the middle."""
     with tag(seconds) as t:
         now = t.read()
         if now.uid != dump.uid: raise ReaderError('another tag lies on the reader: read it first, or lay the first one back')
         if now.memory != dump.memory: raise ReaderError('the tag has changed since it was read: read it again')
         sound(now)
-        new = now.holding(area); todo, done = steps(now.memory, new), 0
-        if before: before()
+        new = now.holding(area() if callable(area) else area); todo, done = steps(now.memory, new), 0
         WRITING.set()
         try:
             for page, data in todo:

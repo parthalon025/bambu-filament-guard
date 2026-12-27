@@ -1164,6 +1164,7 @@ def tray_note(t):
     unsaid."""
     learned = t.get('credited') is not None and round(t['credited']) < round(t['reads'])
     owes, own, given = t.get('owes') or 0.0, t.get('reserved') or 0.0, sum(g for _, g in t.get('refills') or [])
+    needs = 'takes' if t.get('whole') else 'still needs'     # its tag was written before the print: all of it comes off (evaluate)
     if not (learned or round(owes) or round(given)): return ''
     text = f"{t['label']} " + (f"holds {t['reads']:.0f} g as {'read from its tag' if t.get('source') == 'tag' else 'entered'}" if t.get('entered') else f"reads {t['reads']:.0f} g")
     if learned: text += f", counted as {t['credited']:.0f} g: {t['evidence']}"
@@ -1173,9 +1174,9 @@ def tray_note(t):
         elif how == 'off': rest = (f"; {t['beyond']:.0f} g more than that" if took else '') + ', and AMS auto refill is off'
         elif took: rest = f"; {t['beyond']:.0f} g more than {'its backup spools' if how == 'printer' else 'the other spools of this filament'} hold"
         else: rest = ', and the printer pairs no other spool with it' if how == 'printer' else ', and no other spool of this filament is loaded'
-        text += (f"; the running print still needs {owes:.0f} g: {owes - own:.0f} g more than it holds"
+        text += (f"; the running print {needs} {owes:.0f} g: {owes - own:.0f} g more than it holds"
                  + (', taken off ' + ' and '.join(f'{label}' if len(took) == 1 else f'{label} ({g:.0f} g)' for label, g in took) if took else '') + rest)
-    elif round(own): text += (f"; the running print still needs {own:.0f} g of it" if learned else f", of which the running print still needs {own:.0f} g")
+    elif round(own): text += (f"; the running print {needs} {own:.0f} g of it" if learned else f", of which the running print {needs} {own:.0f} g")
     if round(given):
         text += f"{'; and' if learned or round(owes) else ', of which'} the running print takes {given:.0f} g once " + ' and '.join(label for label, _ in t['refills']) + ' runs out'
     return text
@@ -1398,6 +1399,13 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
         # it (see credit: an entered amount the ledger has not yet taken it off included).
         status = dict(status); state = load_state(); guard_ledger.note_job(printer['serial'], status, state)
         owed, counted = guard_ledger.owed(status, state.get('slices', []))
+        # An amount read from a tag during the print, that the ledger has not come to yet, is what the spool held before it:
+        # with only what is left to print taken off, a tag read at layer 90 of 100 said "enough" on a spool that was not.
+        if counted:
+            whole = guard_ledger.since_written(status, state.get('slices', []), {t['label']: t.get('written') for t in trays if t.get('accounted') != guard_ledger.job_key(status)})
+            owed = dict(owed, **whole)
+            for t in trays:
+                if t['label'] in whole: t['whole'] = True
         # What is owed to a tray that is no longer loaded: the print has gone on from another spool, of the filament the
         # slice names for that tray. Where it names none, or no loaded spool is of it, the print is not counted.
         absent = [l for l in owed if owed[l] and not any(t['label'] == l for t in trays)]
@@ -3009,6 +3017,7 @@ def main(argv=None):
             t.add_argument('--prints', action='store_true', help='write the prints the guard has counted since the tag was last written')
             t.add_argument('--dried', nargs='?', const='', metavar='DATE', help='note a drying, today or on this day (2026-12-24)')
             t.add_argument('--again', action='store_true', help='finish a write that was cut short')
+            t.add_argument('--replace', action='store_true', help='with --from: also on a tag that holds another message (a link, a contact), which is then gone')
         if name != 'file': t.add_argument('--wait', type=float, default=30.0, metavar='SECONDS', help='how long to wait for a tag (30)')
         t.add_argument('--printer', help='the printer, by model, serial or the last four characters of its serial, when more than one has that tray'); t.add_argument('--json', action='store_true')
     for name in ('watch', 'listen'): sub.add_parser(name).add_argument('--no-start-line', action='store_true')

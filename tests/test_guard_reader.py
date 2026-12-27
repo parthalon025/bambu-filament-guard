@@ -91,7 +91,7 @@ def test_a_tag_whose_type_cannot_be_asked_is_refused(monkeypatch):
 def test_a_tag_that_may_not_be_written_is_said_before_anything_is(monkeypatch, at, value, why):
     tag = spool(); plug(monkeypatch, tag); dump = gr.read(0); area = changed(dump, 100.0)
     tag.memory[at] = value; began = []
-    with pytest.raises(gr.ReaderError, match=why): gr.write(gr.read(0), area, 0, lambda: began.append(1))
+    with pytest.raises(gr.ReaderError, match=why): gr.write(gr.read(0), lambda: began.append(1) or area, 0)
     assert tag.written() == [] and not began
 
 
@@ -175,9 +175,9 @@ def test_the_guards_end_waits_for_the_pages_of_a_write_and_for_nothing_else(monk
 def test_another_tag_or_one_that_changed_is_not_written(monkeypatch):
     tag = spool(); reader = plug(monkeypatch, tag); dump = gr.read(0); area, began = changed(dump, 99.0), []
     reader.tag = spool(uid='04112233445566')
-    with pytest.raises(gr.ReaderError, match='another tag lies on the reader'): gr.write(dump, area, 0, lambda: began.append(1))
+    with pytest.raises(gr.ReaderError, match='another tag lies on the reader'): gr.write(dump, lambda: began.append(1) or area, 0)
     reader.tag = spool(grams=500.0)
-    with pytest.raises(gr.ReaderError, match='has changed since it was read'): gr.write(dump, area, 0, lambda: began.append(1))
+    with pytest.raises(gr.ReaderError, match='has changed since it was read'): gr.write(dump, lambda: began.append(1) or area, 0)
     assert not began and reader.tag.written() == []
 
 def test_no_page_outside_the_user_memory_can_be_asked_for(monkeypatch):

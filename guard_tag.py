@@ -630,9 +630,11 @@ class GuardRecord:
     """Spool-bound data the guard keeps on the tag itself.
 
     Every field is optional: a spool you have only just weighed has a
-    remaining amount and nothing else. Unknown keys written by a newer version
-    are preserved on read so that a read-modify-write here never destroys
-    them.
+    remaining amount and nothing else. What a newer version wrote is preserved
+    on read so that a read-modify-write here never destroys it: its schema,
+    the keys unknown here (``unknown``), and a known key with a value this
+    version cannot use (``unsound``, by its short name), which gives way only
+    to a value set here.
     """
 
     remaining_g: float | None = None
@@ -647,10 +649,12 @@ class GuardRecord:
     currency: str | None = None
     opened_on: str | None = None
     unknown: dict[str, Any] = None  # type: ignore[assignment]
+    unsound: dict[str, Any] = None  # type: ignore[assignment]
+    schema: Any = GUARD_SCHEMA
 
     def __post_init__(self) -> None:
-        if self.unknown is None:
-            self.unknown = {}
+        self.unknown = self.unknown or {}
+        self.unsound = self.unsound or {}
 
     # -- derived figures ----------------------------------------------------
 
@@ -679,7 +683,9 @@ class GuardRecord:
     # -- serialisation ------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {GUARD_KEYS["schema"]: GUARD_SCHEMA}
+        # A schema that is no whole number is none this build can compare: as read.
+        schema = max(self.schema, GUARD_SCHEMA) if type(self.schema) is int else self.schema
+        out: dict[str, Any] = {GUARD_KEYS["schema"]: schema, **self.unsound}
         for long, short in GUARD_KEYS.items():
             if long == "schema":
                 continue
@@ -695,11 +701,10 @@ class GuardRecord:
         unknown = {}
         for short, value in raw.items():
             long = _GUARD_KEYS_INVERSE.get(short)
-            if long is None or long == "schema":
-                if short != GUARD_KEYS["schema"]:
-                    unknown[short] = value
-                continue
-            known[long] = value
+            if long is None:
+                unknown[short] = value
+            else:
+                known[long] = value
         return cls(**known, unknown=unknown)
 
     def encoded_size(self) -> int:
@@ -792,6 +797,7 @@ def decode_tag(data: bytes, spec: Spec = SPEC) -> TagContents:
                 value = getattr(guard, long)
                 if value is not None and not sound(value):
                     setattr(guard, long, None)
+                    guard.unsound[GUARD_KEYS[long]] = value
                     warnings.append(f"the tag's {long} is no value it can have, and was left out")
             stored_schema = raw.get(GUARD_KEYS["schema"])
             if isinstance(stored_schema, int) and stored_schema > GUARD_SCHEMA:
@@ -969,19 +975,21 @@ def enter_reading(
     contents: TagContents,
     *,
     uid: str | None = None,
+    message: str | None = None,
     force: bool = False,
 ) -> float:
     """Enter a tag's remaining amount for a tray, as an entered amount.
 
     ``uid`` is the tag's number: with it, the prints counted since the tag was
     written come off its amount first, and those that follow are kept for it
-    (guard_ledger). Refuses a tag whose filament is not the tray's, a tray the
+    (guard_ledger); ``message`` names the message ``contents`` is, where more
+    than one is known of the tag (guard_ledger.spool_tag). Refuses a tag whose filament is not the tray's, a tray the
     printer measures, and a spool that a print of unknown grams has drawn on,
     unless ``force`` says the owner meant it. Returns the grams entered.
     """
     import guard_ledger  # here, not at import time: guard_ledger pulls in the guard itself
 
-    note = guard_ledger.tag_note(uid)
+    note = guard_ledger.tag_note(uid, message)
     grams = left_on(contents, note)
     if grams is None:
         raise OpenTagError(
@@ -1001,7 +1009,7 @@ def enter_reading(
                 "weigh it, enter the amount and write it to the tag"
             )
     guard_ledger.enter(
-        serial, tray, grams, source="tag", tag=uid, written=when(contents.guard.remaining_at)
+        serial, tray, grams, source="tag", tag=uid, written=when(contents.guard.remaining_at), message=message
     )
     return grams
 

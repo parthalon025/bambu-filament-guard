@@ -7,7 +7,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ### Added
 
 - Spool tags are in use (#30): the card has a Tag tab, and there is a `tag` command (`tag read`, `tag write`, `tag file`). An OpenTag3D sticker (NTAG215 or NTAG216) is read and written on a USB reader through Windows' own smart card service, an ACR122U or another PC/SC reader, or through the file a phone app saves of it (`.bin` or `.nfc`). The tab shows what the tag says beside what the guard counts in the tray and what the plate needs; its buttons read the tag into a tray, write a tray's amount, note a drying and correct a figure. **Built from the published formats and not yet tried on a reader, a tag or a phone.**
-- What the prints counted since took of a tagged spool is kept for its tag, offered to be written, and taken off the tag's amount until it is: a tag read again does not bring a print's grams back. Nothing is written to a tag unless you ask for it.
+- What the prints counted since took of a tagged spool is kept for its tag, offered to be written, and taken off the tag's amount until it is: a tag read again does not bring a print's grams back. That holds for a print counted while a write waits for its tag, is cut short or lies in a file for the phone, and behind an open "Correct…" window. Nothing is written to a tag unless you ask for it.
+- A tag written during a print holds what the print will leave, also for a tray the printer measures, and has that print taken off once. A tag from before the print, read in while it runs, has all of it taken off in the check at once. A weighed amount is not written while the guard knows of a print drawing on the spool.
+- `tag write --from` leaves a tag with another message on it alone, unless `--replace` is given.
 - A write writes only the pages that change, reads the tag back, and never touches its lock bytes, capability container or settings. A tag taken away in the middle reads as empty and not as a wrong amount; the guard recognises it, says so, and can finish the write.
 - The card, `check` and `trays` say when a tray's amount was read from a tag, which read "entered by hand".
 
