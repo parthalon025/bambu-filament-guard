@@ -87,7 +87,7 @@ def try_start(root, version):
 
 def starts():
     """The command "starts": loads what a running guard loads, shows nothing, and prints the version."""
-    import guard_draw, guard_insights, guard_learn, guard_ledger, guard_preflight, guard_send, guard_ui    # noqa: F401 (that they load is the point)
+    import guard_draw, guard_insights, guard_learn, guard_ledger, guard_nozzle, guard_preflight, guard_send, guard_tagcard, guard_ui    # noqa: F401 (that they load is the point)
     import paho.mqtt.client, pystray                                         # noqa: F401
     guard_ui.make_root().destroy()
     guard_ui.icon_image('ok')

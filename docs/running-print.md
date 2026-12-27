@@ -1,6 +1,6 @@
 # The running print
 
-[← README](../README.md) · [Using the guard](using.md) · **The running print** · [Learning](learning.md) · [Spools without a reading](manual-amounts.md) · [Limits](limits.md)
+[← README](../README.md) · [Using the guard](using.md) · **The running print** · [Learning](learning.md) · [Spools without a reading](manual-amounts.md) · [Spool tags](spool-tags.md) · [Limits](limits.md)
 
 In batch printing the next plate is sliced while one prints. On 2026-11-19 a plate needing 85.3 g of blue was printing from a spool that read 105 g; the same plate, sliced again for the next run, was checked against those 105 g, although after the running print the spool would hold about 20 g. So every check counts the print that is running:
 

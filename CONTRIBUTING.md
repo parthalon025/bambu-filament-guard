@@ -38,6 +38,10 @@ Tests marked `windows` drive the card, the icon or the state file's named mutex,
 | `tests/test_job_matching.py`, `tests/test_job_flow.py` | which slice a running job was printed from, whatever the order of slices, sends and reports |
 | `tests/test_follow_studio.py` | the listener, the guard's end with Bambu Studio, Windows' switch for its start |
 | `tests/test_update.py` | installing new releases, with GitHub stood in for |
+| `tests/test_guard_tag.py` | what a spool's OpenTag3D tag holds, built and read (`guard_tag`), and its amount entered |
+| `tests/test_guard_reader.py` | a tag on a USB reader and in a phone's file: read, refused, written page by page, taken away in the middle |
+| `tests/test_tagcard.py` | the card's Tag tab and the `tag` command, from the reader to the ledger |
+| `tests/fake_reader.py` | the stand-in for Windows' smart card calls, a reader and an NTAG's memory, that those two use |
 | `tests/test_state.py` | settings and the state file, with two processes writing it at once |
 | `tests/helpers.py`, `tests/conftest.py` | what several files share: G-code, trays and printer statuses, and the `state` fixture |
 
@@ -52,6 +56,9 @@ A new test goes in the file of what it tests. A helper used by one file stays in
 | `guard_draw.py` | the card's pictures (marks, meters, rings, rounded buttons and panels), painted anti-aliased for Tk; plain arithmetic, and WCAG contrast |
 | `guard_ledger.py` | the prints that draw on the spools: entered amounts counted down, what the running print still needs; the link that follows a printer |
 | `guard_learn.py` | learning from previous prints, per tray: the record, the model and its scores, what they change, weigh-ins, `learned` |
+| `guard_tag.py` | a spool's OpenTag3D tag as bytes: the standard's fields from `opentag3d_spec.json`, the guard's own record, and its amount as an entered one; touches no reader |
+| `guard_reader.py` | a tag on a USB reader, through Windows' smart card service, and in the file of a phone app; the one file that talks to a reader, with the commands it sends and where each is published |
+| `guard_tagcard.py` | the card's Tag tab, its buttons and their actions, and the `tag` command |
 | `guard_insights.py` | the reports of a check: purge share, spool forecast, track switch swaps, printer facts (`res['insights']`); plain functions |
 | `guard_update.py` | installing new releases: the look at GitHub, the checks of the download, the exchange of the folders and the way back; the one file that reaches the internet |
 | `guard_stats.py` | the estimators learning uses: shrinkage, the conformal bound, Kaplan-Meier, change points, Fieller's interval; plain arithmetic |

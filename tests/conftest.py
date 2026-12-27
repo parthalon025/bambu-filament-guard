@@ -3,6 +3,8 @@ import os
 import sys
 import pytest
 import filament_guard as fg
+import guard_reader
+import guard_tagcard
 import guard_update
 
 
@@ -28,6 +30,8 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(fg, 'STARTUP_LNK', str(tmp_path / 'Startup' / 'Bambu Filament Guard.lnk'))    # nor this computer's own shortcut
     monkeypatch.setattr(fg, 'approval', lambda new=None: None)           # nor Windows' switch for this computer's Startup shortcut
     monkeypatch.setattr(fg, 'spawn', lambda cmd, folder: pytest.fail(f'a test started a program: {cmd}'))
+    monkeypatch.setattr(guard_reader, 'winscard', lambda: (_ for _ in ()).throw(guard_reader.NoReader('no tag reader is connected')))    # nor a tag reader of this computer
+    monkeypatch.setattr(guard_tagcard, 'SEEN', {'scan': None, 'busy': None, 'said': None})
     if 'guard_nozzle' in sys.modules: sys.modules['guard_nozzle'].STOPPING.clear()    # set for good by a test whose guard ended, as in a process that ends
     monkeypatch.setattr(guard_update, 'fetch', lambda url, most: pytest.fail(f'a test asked the internet for {url}'))
     return tmp_path

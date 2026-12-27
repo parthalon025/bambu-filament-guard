@@ -111,6 +111,15 @@ def nozzles():
             'rows': [row('0.2', 0.1, 150073, 340.4), row('0.4', 0.2, 23533, 366.5, now=True), row('0.6', 0.3, 23977, 461.2, spools='TIGHT'),
                      row('0.8', 0.4, 24487, 559.0, spools='SHORT'), row('0.4', 0.24, 21377, 365.6, as_saved=True)]}
 
+def a_tag():
+    """A spool's own tag as the Tag tab (guard_tagcard) shows it: of the green PLA in B4, which the printer reads otherwise."""
+    import guard_reader, guard_tag, guard_tagcard
+    data = guard_tag.build_tag({'material': 'PLA', 'color_1': GREEN, 'color_name': 'Green', 'manufacturer': 'Polar Filament', 'weight': 1000},
+                               guard_tag.GuardRecord(remaining_g=142.5, remaining_at='2026-12-16T19:00:00Z', delivered_g=258.0, claimed_g=400.0, prints=3, dry_cycles=2, dried_on='2026-12-10',
+                                                     cost=24.99, currency='USD', opened_on='2026-11-05'), require=False)
+    head = bytes.fromhex('04A7B8932C21B9042F480000E1103E00')
+    return guard_tagcard.look(guard_reader.Dump('04A7B82C21B904', 'NTAG215', head + data.ljust(504, b'\0') + bytes(16)))
+
 def frame_of(w):
     """The window's visible rectangle on the screen, its frame included (the amount window has a title bar)."""
     r = wt.RECT()
@@ -166,6 +175,11 @@ def main():
             answers['warning']['nozzles'] = {'running': True}; card.select('nozzles'); shot('warning-nozzles-running')   # the Nozzles tab (guard_nozzle)
             answers['warning']['nozzles'] = nozzles(); card.select('nozzles'); shot('warning-nozzles')
             del answers['warning']['nozzles']
+            import guard_tagcard
+            card.select('tag'); shot('warning-tag-none')                       # the Tag tab: nothing read, then a tag of B4's spool, then a wait for one
+            guard_tagcard.SEEN['scan'] = a_tag(); card.select('tag'); shot('warning-tag')
+            guard_tagcard.SEEN['busy'] = guard_tagcard.LAY; card.select('tag'); shot('warning-tag-waiting')
+            guard_tagcard.SEEN.update(scan=None, busy=None); card.tab = 'check'
             card.show(answers['enough']); shot('enough')
             card.show(answers['enough5'], brief=8); shot('enough-line')
             card.show(answers['tight']); shot('tight')

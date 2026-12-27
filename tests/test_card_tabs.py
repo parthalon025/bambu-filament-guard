@@ -17,10 +17,12 @@ TABS = ['Check', 'Before you print', 'Spools', 'Insights']
 
 @pytest.fixture(scope='module')
 def tk_root():
-    import tkinter as tk
+    import gc, tkinter as tk
     try: r = tk.Tk()
     except tk.TclError: pytest.skip('no screen for Tk')
-    r.withdraw(); yield r; r.destroy()                      # one root for the module: a Tk made and destroyed again and again fails now and then
+    r.withdraw(); yield r
+    gc.collect()   # the cards' pictures go here, on Tk's own thread: collected on another, each waits a second for a main loop that is not there
+    r.destroy()                                             # one root for the module: a Tk made and destroyed again and again fails now and then
 
 
 @pytest.fixture

@@ -11,9 +11,9 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')              # the fo
 home = os.path.dirname(os.path.abspath(sys.executable))
 import tkinter, _tkinter, six, pystray, paho.mqtt.client as mqtt
 from PIL import Image, ImageGrab
-import filament_guard as fg, guard_ui, guard_ledger, guard_learn, guard_stats, guard_insights
+import filament_guard as fg, guard_ui, guard_ledger, guard_learn, guard_stats, guard_insights, guard_tag, guard_reader, guard_tagcard
 
-for m in (tkinter, _tkinter, six, pystray, mqtt, Image, fg, guard_ui, guard_ledger, guard_learn, guard_stats, guard_insights):
+for m in (tkinter, _tkinter, six, pystray, mqtt, Image, fg, guard_ui, guard_ledger, guard_learn, guard_stats, guard_insights, guard_tag, guard_reader, guard_tagcard):
     assert os.path.abspath(m.__file__).startswith(home), f'{m.__name__} came from {m.__file__}, not from {home}'
 for name in ('Install.cmd', 'Uninstall.cmd', 'README.txt'):
     data = open(os.path.join(home, name), 'rb').read()
@@ -94,7 +94,7 @@ parts = seen('packaged-card-warning', (400, 200))
 labels, buttons = texts(parts, 'Label'), texts(parts, 'Button')
 print('packaged-card-warning holds: ' + ascii(labels) + ' and the buttons ' + ascii(buttons))
 assert 'Not enough filament for this print' in labels and 'Not enough' in labels and 'Enough' in labels and '86.3 g' in labels, 'the warning card lacks its headline or its rows'
-assert buttons == ['\u2715', 'Check', 'Before you print', 'Spools', 'Insights', 'Nozzles',   # the tabs (Nozzles: guard_nozzle), then the bar
+assert buttons == ['\u2715', 'Check', 'Before you print', 'Spools', 'Insights', 'Nozzles', 'Tag',   # the tabs (Nozzles: guard_nozzle, Tag: guard_tagcard), then the bar
                    'Copy', 'Check all plates', 'Check again', 'Ignore for this plate', 'Amount in Ext\u2026', 'Weigh C3\u2026'], 'the warning card lacks a button'
 swatches, meters = [c.upper() for (c,) in drawn(parts, 'swatch')], drawn(parts, 'meter')
 assert swatches == ['#0A2989', '#C12E1F'], f'the rows have the swatches {swatches}'

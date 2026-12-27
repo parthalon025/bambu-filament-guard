@@ -192,10 +192,13 @@ def amounts_text(res):
     """Whose the amounts under "Has" are, for the rows shown, as the footnote's clause ('; the amounts are ...', or '' when
     no row has one): "the AMS's estimate" stood under amounts entered by hand too, and for a printer without an AMS."""
     known = {t['label']: t for r in res['rows'] for t in r['trays'] if t['grams'] is not None}
-    typed = [label for label, t in known.items() if t.get('entered')]; read = [label for label in known if label not in typed]
+    tagged = [label for label, t in known.items() if t.get('entered') and t.get('source') == 'tag']
+    typed = [label for label, t in known.items() if t.get('entered') and label not in tagged]; read = [label for label in known if label not in typed + tagged]
     whose = "the printer's" if any(label.startswith('Ext') for label in read) else "the AMS's"
-    if read: return f'; the amounts are {whose} estimate' + (f", but for {' and '.join(typed)}: entered by hand, less the prints since" if typed else '')
-    return '; the amounts are the ones entered by hand, less the prints since' if typed else ''
+    own = ', '.join(f"{' and '.join(labels)}: {how}" for labels, how in ((typed, 'entered by hand'), (tagged, "read from the spool's tag")) if labels)
+    if read: return f'; the amounts are {whose} estimate' + (f', but for {own}, less the prints since' if own else '')
+    if typed and tagged: return f'; the amounts are not the printer\'s ({own}), less the prints since'
+    return "; the amounts are the ones read from the spools' tags, less the prints since" if tagged else '; the amounts are the ones entered by hand, less the prints since' if typed else ''
 
 def tone_of(res):
     return 'muted' if res['error'] else {0: 'ok', 1: 'muted', 2: 'warn', 3: 'warn', 4: 'danger'}[fg.SEVERITY[res['worst']]]
@@ -307,6 +310,7 @@ def colorref(colour):
 
 TABS, BUTTONS, EXTENSIONS, _loaded = {}, {}, [], set()
 EXTENSIONS.append('guard_nozzle')                 # the Nozzles tab: print time and filament of each nozzle size (issue 17)
+EXTENSIONS.append('guard_tagcard')                # the Tag tab: a spool's own OpenTag3D tag (issue 30)
 
 def register_tab(key, label, build, badge=None, order=50):
     """A tab of the full card: build(parent, res, card) fills its frame, badge(res) -> (text, tone) or None marks it."""

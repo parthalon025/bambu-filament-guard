@@ -2,6 +2,20 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Spool tags are in use (#30): the card has a Tag tab, and there is a `tag` command (`tag read`, `tag write`, `tag file`). An OpenTag3D sticker (NTAG215 or NTAG216) is read and written on a USB reader through Windows' own smart card service, an ACR122U or another PC/SC reader, or through the file a phone app saves of it (`.bin` or `.nfc`). The tab shows what the tag says beside what the guard counts in the tray and what the plate needs; its buttons read the tag into a tray, write a tray's amount, note a drying and correct a figure. **Built from the published formats and not yet tried on a reader, a tag or a phone.**
+- What the prints counted since took of a tagged spool is kept for its tag, offered to be written, and taken off the tag's amount until it is: a tag read again does not bring a print's grams back. Nothing is written to a tag unless you ask for it.
+- A write writes only the pages that change, reads the tag back, and never touches its lock bytes, capability container or settings. A tag taken away in the middle reads as empty and not as a wrong amount; the guard recognises it, says so, and can finish the write.
+- The card, `check` and `trays` say when a tray's amount was read from a tag, which read "entered by hand".
+
+### Changed
+
+- A change to a tag leaves its OpenTag3D record as it was, byte for byte, but for the full weight where you correct it; fields of a newer revision of the standard are not lost. Values on a tag that no spool can have are left out, with a warning.
+- An update is put in place only when the Nozzles and Tag tabs of the new version load too.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

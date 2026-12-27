@@ -553,3 +553,75 @@ def test_after_a_print_the_record_counts_down_and_learns():
 def test_a_spool_cannot_count_below_empty():
     contents = tag_with(20.0)
     assert ot.after_print(contents, used_g=85.3).remaining_g == 0.0
+
+
+# ---------------------------------------------------------------------------
+# A tag that was read, changed and written back
+# ---------------------------------------------------------------------------
+
+
+def test_a_rewrite_changes_nothing_but_the_guards_record_and_the_fields_named():
+    # A newer OpenTag3D may use bytes this spec leaves out, 0x0C to 0x1A among them.
+    payload = bytearray(ot.encode_payload(build()))
+    payload[0x0C:0x10] = b"\xde\xad\xbe\xef"
+    payload += b"later"
+    url = ot.NdefRecord(ot.TNF_WELL_KNOWN, b"U", b"\x04example.com", id=b"x1")
+    old = ot.NdefRecord(ot.TNF_MEDIA, ot.GUARD_MIME.encode(), b'{"v":1,"rg":5,"zz":[1]}')
+    records = [url, ot.NdefRecord(ot.TNF_MEDIA, ot.OPENTAG_MIME.encode(), bytes(payload)), old]
+    got = ot.decode_tag(ot.image_of(records, "NTAG216"))
+    got.guard.remaining_g = 4.0
+    again = ot.decode_tag(ot.rewrite(got, got.guard, fields={"weight": 750}, tag_type="NTAG216"))
+    payload[0x5E:0x60] = (750).to_bytes(2, "big")
+    assert again.records[0] == url and again.records[1].payload == bytes(payload)
+    assert again.guard.remaining_g == 4.0 and again.guard.unknown == {"zz": [1]}
+
+
+@pytest.mark.parametrize("cut", [n for n in range(1, 40) if n != 26])  # 26: between the two records
+def test_a_message_that_ends_anywhere_is_an_error_in_words(cut):
+    whole = ot.build_ndef_message([ot.NdefRecord(ot.TNF_MEDIA, b"a/b", b"x" * 300, b"id"),
+                                   ot.NdefRecord(ot.TNF_MEDIA, b"c/d", b"y" * 20)])
+    with pytest.raises(ot.OpenTagError):
+        ot.parse_ndef_message(whole[:-cut])
+    with pytest.raises(ot.OpenTagError):
+        ot.parse_ndef_message(whole[:cut])
+
+
+@pytest.mark.parametrize(
+    "record",
+    ['{"rg":-5}', '{"rg":"many"}', '{"rg":NaN}', '{"rg":1e99}', '{"rg":true}', '{"rt":"yesterday"}',
+     '{"dc":-1}', '{"dd":"soon"}', '{"cu":"\\u0007"}', '{"pc":[1]}'],
+)
+def test_a_value_no_spool_can_have_is_left_out_and_said(record):
+    broken = ot.NdefRecord(ot.TNF_MEDIA, ot.GUARD_MIME.encode(), record.encode())
+    got = ot.decode_tag(ot.build_tag(build(), extra=[broken], tag_type="NTAG216"))
+    assert got.guard.is_empty() and any("left out" in w for w in got.warnings)
+
+
+def test_a_modifier_the_tray_names_has_to_be_on_the_tag():
+    def tag(material, mod):
+        return ot.decode_tag(ot.build_tag(build(material=material, material_mod=mod)))
+
+    assert ot.mismatch(tag("PETG", "CF"), tray(type_="PETG-CF")) is None
+    assert ot.mismatch(tag("PETG", ""), tray(type_="PETG-CF")) == "the tag is PETG, the tray holds PETG-CF"
+    assert ot.mismatch(tag("PETG", "GF"), tray(type_="PETG-CF")) == "the tag is PETG-GF, the tray holds PETG-CF"
+
+
+def test_a_new_tag_for_a_tray_holds_what_the_standard_asks_for():
+    held = dict(tray(type_="PETG-CF", colour="#8A2BE2"), weight=750.0)
+    got = ot.decode_tag(ot.new_tag(held, ot.GuardRecord(remaining_g=700), {"temp": 245, "density": 1.3}))
+    assert ot.mismatch(got, held) is None and got.fields["color_1"] == "8A2BE2FF"
+    assert [got.fields[k] for k in ("weight", "diameter", "print_temp", "bed_temp", "density")] == [750, 1.75, 245, 80, 1.3]
+    assert all(got.fields[k] for k in ot.SPEC.required_ids)
+    entered = ot.decode_tag(ot.new_tag(dict(held, weight=312.0, entered=1.0), ot.GuardRecord()))
+    assert entered.fields["weight"] == 1000, "the grams first typed are no full spool's"
+
+
+def test_what_a_print_costs_goes_by_the_full_spool_not_by_what_was_left_when_tagged():
+    got = ot.decode_tag(ot.build_tag(build(weight=1000), ot.GuardRecord(cost=25.0, claimed_g=400)))
+    assert got.cost_of(100) == 2.5
+
+
+def test_a_tag_the_printer_measures_is_not_entered(state):
+    with pytest.raises(ot.OpenTagError, match="the printer measures AMS1-A itself"):
+        ot.enter_reading(SERIAL, dict(tray(), grams=655.0), tag_with(742.5))
+    assert not guard_ledger.fg.load_state().get("spools", {}).get(SERIAL)
