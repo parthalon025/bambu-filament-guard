@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- A plain `python -m pytest` opens no window on the desktop and reads nothing from the screen (#41). The tests that need either are marked `desktop`; CI runs them with `-m "desktop or not desktop"`.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added
