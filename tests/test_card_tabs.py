@@ -120,8 +120,15 @@ def test_the_last_tab_is_kept_for_the_session_and_the_card_keeps_its_place(root,
     res = full(monkeypatch); card = card_of(root, res)
     card.select('spools'); card.show(res)
     assert card.tab == 'spools' and 'Humidity' in texts(card, 'Label')
-    x, y = card.win.winfo_x(), card.win.winfo_y(); card.select('check'); card.win.update()
-    assert card.win.winfo_x() >= 0 and (x, y) != (None, None) and card.win.winfo_ismapped()       # no owner: placed as a window of its own, as before
+    card.select('check'); card.win.update()
+    assert int(card.win.geometry().split('+')[1]) >= 0                                  # no owner: placed as a window of its own, as before
+
+
+@pytest.mark.desktop
+def test_a_card_that_no_window_owns_is_shown_on_the_screen(root, monkeypatch):
+    res = full(monkeypatch); card = card_of(root, res)
+    card.select('spools'); card.show(res); card.select('check'); card.win.update()          # shown a second time, as by the next check
+    assert card.win.winfo_ismapped() and card.win.winfo_x() >= 0 and card.win.winfo_y() >= 0
 
 
 def test_an_error_card_has_no_tabs_and_only_check_again(root):
@@ -214,6 +221,7 @@ def test_the_badges_are_pills_of_their_tone(root, monkeypatch):
 def test_a_button_shows_the_mouse_and_check_again_is_done_with_once_pressed(root, monkeypatch):
     acts = []; card = card_of(root, full(monkeypatch), acts); t = card.t
     copy = next(w for w in widgets(card.win) if w.winfo_class() == 'Button' and w.cget('text') == 'Copy'); card.win.update()
+    copy.winfo_id()                                                                      # makes the widget's window: without one, as in a card kept withdrawn, Tk drops the events below
     copy.event_generate('<Enter>'); assert copy.fill == t['hover']
     copy.event_generate('<ButtonPress-1>'); assert copy.fill == t['pressed']
     copy.event_generate('<Leave>'); copy.event_generate('<ButtonRelease-1>'); assert copy.fill == t['raised']

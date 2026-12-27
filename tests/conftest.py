@@ -1,6 +1,7 @@
 """Fixtures and markers for every test file."""
 import os
 import sys
+import threading
 import pytest
 import filament_guard as fg
 import guard_update
@@ -43,7 +44,65 @@ def real_folder_untouched():
     assert running or real_files() == before, f'a test wrote to the real guard folder {REAL}: {before} -> {real_files()}'
 
 
+def visible_windows():
+    """{handle: window class} of the top-level windows of this process that Windows shows, on the screen or off it."""
+    import ctypes, ctypes.wintypes as wt
+    u, found = ctypes.WinDLL('user32'), {}
+    def each(hwnd, _):
+        pid = wt.DWORD(); u.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(pid))
+        if pid.value == os.getpid() and u.IsWindowVisible(wt.HWND(hwnd)):
+            name = ctypes.create_unicode_buffer(80); u.GetClassNameW(wt.HWND(hwnd), name, 80); found[hwnd] = name.value
+        return True
+    u.EnumWindows(ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)(each), 0)
+    return found
+
+
+SHOWN, RUNNING, QUIET = {}, [''], []    # windows a quiet run has shown {handle: (class, test)}; the test running; non-empty while the run is quiet
+
+def look():
+    for hwnd, name in visible_windows().items(): SHOWN.setdefault(hwnd, (name, RUNNING[0]))
+
+def pytest_runtest_logstart(nodeid):
+    RUNNING[0] = nodeid
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """A look as each test ends, before its windows are taken down: the watching thread could miss a short one."""
+    try: return (yield)
+    finally:
+        if QUIET: look()
+
+
+@pytest.fixture(scope='session', autouse=True)
+def quiet_desktop(request):
+    """A run with no `desktop` test in it (the default, pytest.ini) leaves the developer's desktop alone (issue 41): Tk's
+    windows stay withdrawn, the guard reads no pixel of the screen, and the run fails if a window of this process was
+    shown all the same. A run that holds `desktop` tests has real windows for every test, as CI does."""
+    if sys.platform != 'win32' or any(item.get_closest_marker('desktop') for item in request.session.items):
+        yield; return
+    import tkinter as tk, guard_send
+    stop = threading.Event()
+    def watch():
+        while not stop.wait(0.02): look()
+    with pytest.MonkeyPatch.context() as mp:
+        made = tk.Toplevel.__init__
+        def withdrawn(self, *args, **kw): made(self, *args, **kw); self.withdraw()
+        mp.setattr(tk.Toplevel, '__init__', withdrawn)
+        mp.setattr(tk.Wm, 'deiconify', lambda self: None)
+        mp.setattr(tk.Misc, 'focus_force', lambda self: None)            # nor is the keyboard taken from what the developer types in
+        mp.setattr(guard_send.Desktop, 'pixels', lambda *a, **k: pytest.fail('a test not marked `desktop` read the screen'))
+        watcher = threading.Thread(target=watch, daemon=True); QUIET.append(True); watcher.start()
+        try: yield
+        finally: stop.set(); watcher.join(); QUIET.clear()
+    assert not SHOWN, f'windows were shown on the desktop (mark the test `desktop`, or keep its window withdrawn): {sorted({(test, name) for name, test in SHOWN.values()})}'
+
+
 def pytest_collection_modifyitems(config, items):
+    # A -m on the command line replaces the one of pytest.ini: "-m 'not simulation'" must not bring the desktop tests back.
+    if 'desktop' not in config.option.markexpr:
+        left = [item for item in items if item.get_closest_marker('desktop')]
+        if left:
+            config.hook.pytest_deselected(items=left); items[:] = [item for item in items if item not in left]
     # The card, the icon and the state file's named mutex call the Windows API: off Windows those tests cannot run, so
     # they are skipped and say why, rather than failing on ctypes.windll. CI runs on Windows, where every test runs.
     if sys.platform == 'win32': return

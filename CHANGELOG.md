@@ -2,6 +2,20 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2026-12-27
+
+### Fixed
+
+- Bambu Studio closed during a print that was running before the guard started no longer ends the guard at once: the guard marks a printer it finds printing as it starts, and with learning on, or an amount entered for it, stays until that print is over. It does not decide to go before that look at the printers has ended (#45).
+- Where `update.json` cannot be written, a release that could not be installed was downloaded again every hour. The listener does not fetch a version it could not install again while it runs, and the self-test goes on saying why it was not installed (#46).
+- A download that a closed connection cut short is tried again the next day, and is not taken for a file that does not match the published one (#46).
+- The card for "Install updates automatically" that could not be saved says what holds, and no longer also that the setting is in force until the guard stops; the menu's tick shows it, also at the next start. Where updates cannot be turned on because their note in `update.json` cannot be removed, the tick stays off and a card says so, also while another program holds the file. While `update.json` cannot be read, the guard does not take it for one without the note, and does not look for a new version. The card for any setting that could not be written no longer asks whether the folder the guard runs from is read-only: `config.json` has not been there since 1.5.0.
+
+### Changed
+
+- The release build installs 1.4.0 and upgrades it, and has the installed listener download, try and put in place a release from a stand-in for GitHub, with none asked for while updates are off.
+- A plain `python -m pytest` opens no window on the desktop and reads nothing from the screen (#41). The tests that need either are marked `desktop`; CI runs them with `-m "desktop or not desktop"`.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added
@@ -249,7 +263,8 @@ The first public release.
 - A notification-area icon with the last result and the settings; `check`, `status`, `trays`, `selftest`, `install` and `uninstall` commands, with exit codes a script can gate on.
 - A packaged folder and zip with a Python of its own (`python build.py`), for a computer that has none.
 
-[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.2.0...v1.3.0

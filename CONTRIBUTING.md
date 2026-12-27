@@ -16,14 +16,19 @@ python filament_guard.py selftest
 From the repository root:
 
 ```powershell
-python -m pytest                          # everything, as CI runs it
-python -m pytest -m "not simulation"      # without the simulated printer: a second or two
+python -m pytest                          # everything but the tests marked desktop
+python -m pytest -m "not simulation"      # without the simulated printer
 python -m pytest tests/test_learning.py   # one area
+python -m pytest -m "desktop or not desktop"   # everything, as CI runs it: windows open on your screen
 ```
 
-They need no printer and no Bambu Studio. The full run is on every pull request and on every push to `main`, on Windows.
+They need no printer and no Bambu Studio. CI runs all of them, those marked `desktop` too, on every pull request and on every push to `main`, on Windows.
 
 Tests marked `windows` drive the card, the icon or the state file's named mutex, which call the Windows API. On another system they are skipped, with the reason, and the rest run.
+
+A plain run leaves your desktop alone. Tk's windows stay withdrawn. All the same, the run looks for shown windows of the test process, every 20 ms and as each test ends, and fails on one (`quiet_desktop` in `tests/conftest.py`). A test that needs a window on the screen, or the screen's pixels, is marked `desktop`: it runs only when `-m` names `desktop` (`-m desktop` for those alone). A run that holds such a test shows the windows of every test in it, as CI does. A withdrawn window gets no `<Configure>` event, and a widget in it gets no event from `event_generate` until it has its window (`winfo_id()`).
+
+In `.github/scripts`, `card_gallery.py`, `amount_window.py` and `packaged_card.py` show their windows on the screen: their pictures are grabs of it, with the shadow and corners Windows draws. `studio_window.py` takes no picture: it is the stand-in for Bambu Studio's window, which `packaged_run.py` opens on the screen for the guard to find. CI runs them; run them yourself only when you can leave the screen to them.
 
 | File | Tests |
 |---|---|
@@ -56,7 +61,7 @@ A new test goes in the file of what it tests. A helper used by one file stays in
 | `guard_update.py` | installing new releases: the look at GitHub, the checks of the download, the exchange of the folders and the way back; the one file that reaches the internet |
 | `guard_stats.py` | the estimators learning uses: shrinkage, the conformal bound, Kaplan-Meier, change points, Fieller's interval; plain arithmetic |
 | `build.py`, `requirements-bundle.txt` | makes the packaged folder and its zip, from the Python and the wheels they name by SHA-256 |
-| `.github/` | `tests.yml` runs the tests on Windows; `release.yml` builds the zip on every pull request, draws every window of the card (`scripts/card_gallery.py`), starts the guard from it, and publishes the release when run by hand on `main` (it makes the tag) |
+| `.github/` | `tests.yml` runs the tests on Windows; `release.yml` builds the zip on every pull request, draws every window of the card (`scripts/card_gallery.py`), starts the guard from it (`scripts/packaged_run.py`, with GitHub stood in for by `scripts/stand_in_github.py`), and publishes the release when run by hand on `main` (it makes the tag) |
 | `tests/` | the tests: see [Run the tests](#run-the-tests) |
 | `pytest.ini` | where the tests are, and their markers |
 | `docs/` | the documentation beyond the README, and its pictures |

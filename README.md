@@ -32,7 +32,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md). A spool can also carry an OpenTag3D sticker that holds its remaining amount: the guard's tag code reads it as an entered amount and builds the tag to write back; no card button, command or reader driver uses that code yet. See [Spool tags](docs/spool-tags.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
 - **Compares nozzle sizes.** The card's Nozzles tab ("Compare nozzles") and `compare-nozzles` slice the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and show the print time and grams against your current nozzle.
-- **Opens and closes with Bambu Studio.** However you open it. A print it is following is recorded to its end first.
+- **Opens and closes with Bambu Studio.** However you open it. It stays, out of sight, for a print it is following, until that is over.
 - **Keeps itself up to date.** Installs new versions while Bambu Studio is closed, goes back to the old one if a new one does not start, and has a switch to turn this off. See [Updating](#updating).
 - **Local, and it never changes the printer.** Sends the printer no command that changes it, and nothing about you, your printer or your projects to the internet. See [Privacy and security](#privacy-and-security).
 
@@ -99,7 +99,7 @@ python filament_guard.py install      # start automatically, and now
 
 `python filament_guard.py uninstall` removes the shortcut and stops it.
 
-Either way, the guard opens when Bambu Studio opens and closes when it closes; a small listener, started when you log on, waits for that. Closed during a print it follows, the guard's icon goes at once and the guard itself when the print is over and recorded. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
+Either way, the guard opens when Bambu Studio opens and closes when it closes; a small listener, started when you log on, waits for that. Closed during a print it follows, the guard's icon goes at once and the guard itself when the print is over, or when the printer has not been heard from for ten minutes. It follows a printer while an amount is entered for it, and, with learning on, a print that it checked a plate for in the half hour before or finds already running when it starts. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
 
 Uninstalling leaves your settings, the amounts you entered, what was learned and the log in `%LOCALAPPDATA%\BambuFilamentGuard`: delete that folder as well to remove them.
 
