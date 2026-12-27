@@ -424,3 +424,19 @@ def test_the_real_slicer_compares_every_size_of_a_small_project(state, tmp_path,
         assert row['gcode'] == {'nozzle_diameter': size, 'layer_height': layer, 'line_width': width, 'sparse_infill_density': '5%'}   # what the G-code says it was sliced with
     assert rows['0.2', False]['seconds'] > 1.5 * rows['0.4', False]['seconds']                           # a 0.2 nozzle prints far slower (1.98 times on 02.09.02.65)
     assert rows['0.4', True]['layer_height'] == 0.28 and rows['0.4', True]['error'] is None             # the project as it is: its own 0.28 mm layers
+
+def test_a_comparison_under_way_ends_with_the_guard(state, tmp_path, monkeypatch):
+    """Bambu Studio's slicer ran on after the guard had ended, and its folders stayed in the temp folder."""
+    import sys, tempfile, threading
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path)); monkeypatch.setattr(gn, 'STOPPING', threading.Event()); monkeypatch.setattr(gn, 'AT_WORK', {})
+    real, runs = subprocess.Popen, []
+    monkeypatch.setattr(gn.subprocess, 'Popen', lambda cmd, **how: (runs.append(real([sys.executable, '-c', 'import time; time.sleep(60)'])), runs[-1])[1])
+    def work():
+        gn.AT_WORK[threading.get_ident()] = None
+        try: out.append(gn.run_slicer('studio', 'p.3mf', 1, None))
+        finally: gn.AT_WORK.pop(threading.get_ident())
+    out, thread = [], threading.Thread(target=work); thread.start()
+    while not runs: time.sleep(0.01)
+    gn.stop(); thread.join(5)
+    assert runs[0].poll() is not None and out[0]['error'] and list(tmp_path.glob('bfg-*')) == []
+    assert gn.run_slicer('studio', 'p.3mf', 1, None)['error'] == 'the guard has stopped' and len(runs) == 1

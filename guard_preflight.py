@@ -67,6 +67,15 @@ def ams_trays(status):
 
 # ---------------------------------------------------------------- damp filament
 
+def air(status):
+    """{tray label: {'humidity': 'as the AMS gives it' or None, 'drying': {'temp', 'hours'} or None}} for the card's Spools tab."""
+    out = {}
+    for label, (a, spool) in ams_trays(status).items():
+        pct, level, temp, hours = number(a.get('humidity_raw')), number(a.get('humidity')), number(spool.get('drying_temp')), number(spool.get('drying_time'))
+        said = f'{pct:g} %' if pct is not None and pct >= 0 else f'level {level:g} of 5' if level is not None and 1 <= level <= 5 else None
+        out[label] = {'humidity': said, 'drying': {'temp': temp, 'hours': hours} if temp and hours else None}
+    return out
+
 def humidity(status, wanted, cfg):
     """A warning for each of the wanted spools (labels) that sits in an AMS above the humidity threshold."""
     out, have = [], ams_trays(status)

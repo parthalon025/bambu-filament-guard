@@ -1104,9 +1104,12 @@ def badge_spools(res):
     return (str(len(trays)), 'muted') if trays else None
 
 def pair_text(p):
-    """One pair of the purge, as the insights give it: a dict, or a list of the two filaments and the grams."""
-    if isinstance(p, dict): return ', '.join(f'{k}: {v:g}' if number(v) is not None else f'{k}: {v}' for k, v in p.items())
-    return ' → '.join(str(x) for x in p[:2]) + (f' ({p[2]:g} g)' if len(p) > 2 and number(p[2]) is not None else '') if isinstance(p, (list, tuple)) else str(p)
+    """One pair of the purge (guard_insights.purge), in words."""
+    return f"Filament {p['from']} → {p['to']}: {p['grams']:.{0 if p['grams'] >= 10 else 1}f} g"
+
+def inlets_text(inlets):
+    """The swaps of each inlet of the track switch (guard_insights.swaps), in words. The printer counts the inlets from 0."""
+    return ', '.join(f"{x['count']} through inlet {int(n) + 1 if str(n).isdigit() else n} ({', '.join(x['trays'])})" for n, x in inlets.items())
 
 def build_insights(parent, res, card):
     """The purge as a bar of the plate, the restock list as bars of the days left (a warning from RESTOCK_SOON), the
@@ -1158,7 +1161,7 @@ def build_insights(parent, res, card):
             lined(fact_row, PAD['xs'])
     if isinstance(swaps, dict) and number(swaps.get('count')) is not None:
         head('Track switch')
-        line(f"{swaps['count']:.0f} nozzle swap{'s' if swaps['count'] != 1 else ''} through the switch" + (f": {swaps['inlets']}" if swaps.get('inlets') else ''))
+        line(f"{swaps['count']:.0f} nozzle swap{'s' if swaps['count'] != 1 else ''} through the switch" + (f": {inlets_text(swaps['inlets'])}" if swaps.get('inlets') else ''))
 
 def badge_insights(res):
     ins = res.get('insights') or {}

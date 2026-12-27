@@ -1445,6 +1445,10 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
             history = guard_learn.load().get(printer['serial'])
         res['insights'] = guard_insights.of(plate, status, trays, profile, history, title=title)
     except Exception as e: log(f'insights: {e.__class__.__name__}: {e}')
+    try:                                     # so is what the Spools tab says beside the amounts
+        air, days = guard_preflight.air(status), {x['label']: x.get('days_left') for x in (res.get('insights') or {}).get('restock') or []}
+        for t in trays: t.update(air.get(t['label'], {}), days_left=days.get(t['label']))
+    except Exception as e: log(f'spools: {e.__class__.__name__}: {e}')
     return res
 
 def headline(res):
@@ -2022,7 +2026,7 @@ class Guard:
         self.card.tell('Restock list copied.' if tab == 'insights' else 'Answer copied.')
 
     def all_plates(self, res):
-        """Checks the plates of the project together (check_all, as `check --all` does)."""
+        """Checks the plates of the project together, as one: every plate the Bambu Studio of this card has sliced in it."""
         path = newest_gcode(res.get('pid'))
         if not path: self.card.tell('No sliced plate found.', 'warn'); return
         self.card.tell('Checking all plates…')
@@ -2030,7 +2034,7 @@ class Guard:
             if isinstance(out, dict) and 'rows' in out:
                 out.setdefault('pid', res.get('pid')); out.setdefault('at', time.time()); self.deliver(out, full=True, beside=self.card.beside)
             else: self.card.tell(str(out) if out else 'Nothing to report.')
-        self.later(lambda: check_all(path, self.cfg), then, lambda: self.card.tell('The plates could not be checked together; the log has why.', 'danger'))
+        self.later(lambda: check_sliced(path, self.cfg), then, lambda: self.card.tell('The plates could not be checked together; the log has why.', 'danger'))
 
     def apply(self, res):
         """"Apply recommended": checks the plate again, as the plan would print it, and takes the advice. When "Send print job" is open
@@ -2040,7 +2044,7 @@ class Guard:
         def work():
             new = self.again(res)
             if new.get('error'): new = res                    # the printer could not be asked now: the advice of the card stands
-            plan = new.get('plan') or res.get('plan') or []
+            plan = new.get('plan') or []                      # none now is an answer: the card's trays may hold too little since
             dialogs = guard_ui.send_dialogs() if plan else {}
             filled, guard_send = None, None
             if dialogs:
@@ -2449,6 +2453,7 @@ class Guard:
         try: self.root.after(400, self.pump); self.root.mainloop()
         finally:                                              # whatever ended the loop: the icon's thread is no daemon, and left running it kept a dead guard looking alive
             if self.tray: self.tray.stop()
+            if 'guard_nozzle' in sys.modules: sys.modules['guard_nozzle'].stop()     # a comparison under way: its slicer would run on without the guard
             for job in self.jobs.values(): job.stopped.set()
 
 
@@ -2873,6 +2878,19 @@ def check_all(path, cfg, times=1, seen=None, found=None):
     cut = [label for label, plate in found if not plate]
     if cut: return unread(title, f"the G-code of {', '.join(cut)} is not complete in the file: what all plates need together cannot be told", times)
     return evaluate(plates_together([plate for _, plate in found]), cfg, title, times, seen)
+
+def check_sliced(path, cfg):
+    """The answer for all plates of the project Bambu Studio has open, together: those sliced in the session `path`, one
+    plate's temporary G-code, belongs to. check_all reads a file that holds every plate; given the G-code of one, it
+    answered for that one alone, "enough" for 30 g where the project needs 430 g."""
+    paths = sorted((p for p in temp_gcodes() if os.path.dirname(p) == os.path.dirname(path)), key=lambda p: plate_number(p) or 0) or [path]
+    plates = [(p, plate_at(p)) for p in paths]
+    title = f"{project_title(path)}: {len(paths)} sliced plate{'s' if len(paths) != 1 else ''} together"
+    cut = [plate_words(plate_project(p)) or os.path.basename(p) for p, plate in plates if plate is None]
+    if cut: return unread(title, f"the G-code of {', '.join(cut)} cannot be read: what all plates need together cannot be told")
+    used = [plate for _, plate in plates if plate['filaments']]
+    if not used: return unread(title, 'no sliced plate uses filament')
+    return evaluate(plates_together(used), cfg, title)
 
 def number_of_plate(text):
     """--plate of compare-nozzles: a plate of the project, counted from 1 as Bambu Studio shows them."""

@@ -2717,3 +2717,18 @@ def test_unreleased_entries_stop_only_the_build_that_publishes():
     assert notes.section(log, '9.9.9', pull_request=True) == '### Fixed\n\n- A bug.'
     flow = open(os.path.join(here, '.github', 'workflows', 'release.yml'), encoding='utf-8').read()
     assert "github.event_name == 'pull_request' && '--pull-request'" in flow
+
+def test_check_all_plates_adds_up_every_plate_sliced_in_the_project(state, tmp_path, monkeypatch):
+    """Two plates, 400 g and 30 g, and a spool of 100 g: the last one alone was checked, and the card said "enough" for all."""
+    meta = tmp_path / 'session' / 'Metadata'; meta.mkdir(parents=True); (tmp_path / 'session' / 'origin.txt').write_text('C:/p/Shelf.3mf')
+    one = lambda grams: gcode(weights=str(grams), used='1', types='PLA', colours='#0A2989', ids='GFA00')
+    for n, grams in enumerate((400, 30)): (meta / f'.77.{n}.gcode').write_text(one(grams))
+    paths = [str(meta / f'.77.{n}.gcode') for n in (0, 1)]; monkeypatch.setattr(fg, 'temp_gcodes', lambda: paths)
+    running(monkeypatch, blue_reads(100)); res = fg.check_sliced(paths[1], CFG)
+    assert (res['rows'][0]['status'], res['rows'][0]['need'], res['title']) == ('SHORT', 430.0, 'Shelf: 2 sliced plates together')
+    (meta / '.77.0.gcode').write_text('; HEADER_BLOCK_START\n'); assert 'cannot be read' in fg.check_sliced(paths[1], CFG)['error']
+
+def test_the_spools_of_an_answer_carry_the_air_of_their_ams(state, monkeypatch):
+    status = blue_reads(500); ams = status['ams']['ams'][0]; ams.update(humidity='2', humidity_raw='45'); ams['tray'][0].update(drying_temp='55', drying_time='8')
+    running(monkeypatch, status); [t] = fg.evaluate(BLUE, CFG, 'Benchy')['spools']
+    assert (t['humidity'], t['drying']) == ('45 %', {'temp': 55, 'hours': 8}) and 'days_left' in t
