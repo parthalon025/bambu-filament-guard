@@ -87,14 +87,15 @@ def look(dump, path='', data=b''):
 class Write:
     """What goes on a tag: area, its memory for messages. holds: the prints kept for it that are in its amount; settles: the
     amount is known whatever a print the guard could not count drew; spool: whose it is, as (the printer's serial, the
-    tray's label), where that is named; counted: the amount is what the guard counts there; typed: the user gave it; new:
-    the tag had no spool on it; again: a write that was cut short, once more."""
+    tray's label), where that is named; counted: the amount is what the guard counts there; typed: the user gave it; enters: (tray, grams),
+    where it is to be entered for that tray too; new: the tag had no spool on it; again: a write that was cut short, once more."""
     area: bytes
     holds: list = field(default_factory=list)
     settles: bool = False
     spool: tuple | None = None
     counted: bool = False
     typed: bool = False
+    enters: tuple | None = None
     new: bool = False
     again: bool = False
 
@@ -105,37 +106,39 @@ def not_while_printing(scan, state):
     still to come cannot be read off a scale."""
     if guard_ledger.drawing(state, scan.uid, scan.message): raise guard_tag.OpenTagError('a print is drawing on this spool: weigh it and write the amount when that print is over')
 
-def with_amount(scan, state, tray, grams, filament=None, **how):
+def with_amount(scan, state, tray, grams, filament=None, at=None, **how):
     """What is on the spool now (grams), with the prints kept for it. tray: the one it is in, for a tag that
-    holds no spool yet; None leaves the tag's own filament unquestioned. how: the rest of the Write."""
+    holds no spool yet; None leaves the tag's own filament unquestioned. at: when that was so (now, when not given).
+    how: the rest of the Write."""
     if scan.contents is None:
         if not scan.free: raise guard_tag.OpenTagError('a write to this tag was cut short: finish it first' if scan.cut else scan.why)
         if tray is None: raise guard_tag.OpenTagError('there is no spool on this tag yet: name the tray its spool is in')
-        record = guard_tag.GuardRecord(remaining_g=round(grams, 1), remaining_at=guard_tag.stamp(), claimed_g=round(grams, 1))
+        record = guard_tag.GuardRecord(remaining_g=round(grams, 1), remaining_at=guard_tag.stamp(at), claimed_g=round(grams, 1))
         return filled(scan, guard_tag.new_tag(tray, record, filament, tag_type=scan.dump.kind), settles=True, new=True, **how)
     why = guard_tag.mismatch(scan.contents, tray) if tray else None
     if why: raise guard_tag.OpenTagError(f"this tag is another spool's: {why}. To use it for this one, erase it with a phone app first")
     if how.get('typed'): not_while_printing(scan, state)
     used = scan.noted(state).get('used', [])
     record = guard_tag.with_prints(scan.contents, used)
-    record.remaining_g, record.remaining_at = round(grams, 1), guard_tag.stamp()
+    record.remaining_g, record.remaining_at = round(grams, 1), guard_tag.stamp(at)
     if record.claimed_g is None: record.claimed_g = round(grams + (record.delivered_g or 0.0), 1)    # what the spool was said to hold when the tag was first written: its own accuracy is what it gave of that
     return filled(scan, guard_tag.rewrite(scan.contents, record, tag_type=scan.dump.kind), used, settles=True, **how)
 
 def with_tray(scan, state, serial, tray, filament=None, typed=None):
-    """What the spool in a tray holds: typed, the grams the user gives for it; else what the guard counts there now, or
-    the printer's own reading. A tag says what is left after the print that runs, so what that still needs (after) comes
-    off a reading; off a counted amount it has come already, or comes when the guard counts it."""
+    """What the spool in a tray holds: typed, the grams the user gives for it, which are then entered for a tray the printer
+    does not measure; else what the guard counts there now, or the printer's own reading. A tag says what is left after the
+    print that runs, so what that still needs (after) comes off a reading; off a counted amount it has come already, or
+    comes when the guard counts it."""
     label, spool = tray['label'], (serial, tray['label'])
     if tray.get('uncounted') and (measured(tray) or typed is not None): raise guard_tag.OpenTagError(f'a print the guard cannot count is drawing on {label}: write its amount when that print is over')
     if typed is not None:
         if tray.get('after') is not None: raise guard_tag.OpenTagError(f'a print is drawing on {label}: weigh the spool and write the amount when that print is over')
-        return with_amount(scan, state, tray, typed, filament, typed=True, spool=spool)
+        return with_amount(scan, state, tray, typed, filament, typed=True, spool=spool, enters=None if measured(tray) else (tray, typed))
     if measured(tray): return with_amount(scan, state, tray, reading_of(tray) if tray.get('after') is None else tray['after'], filament, spool=spool)
     entry = state.get('spools', {}).get(serial, {}).get(label)
     if entry and guard_ledger.identity(tray) != [entry['type'], entry['colour']]: raise guard_tag.OpenTagError(f'{label} holds another spool now: check again')
     if not entry or entry.get('stale'): raise guard_tag.OpenTagError(f'the amount in {label} is not known: enter it first')
-    return with_amount(scan, state, tray, entry['grams'], filament, counted=True, spool=spool)
+    return with_amount(scan, state, tray, entry['grams'], filament, guard_ledger.as_of(state, serial, entry), counted=True, spool=spool)
 
 def spool_on(scan):
     if scan.contents is None: raise guard_tag.OpenTagError('a write to this tag was cut short: finish it first' if scan.cut else scan.why or 'there is no spool on this tag yet')
@@ -217,6 +220,7 @@ def put(scan, what, seconds=guard_reader.WAIT, path=''):
             data = guard_reader.to_file(scan.dump, w.area, scan.data)
             with open(path, 'wb') as f: f.write(data)
         if scan.uid: guard_ledger.begin_write(state, scan.uid, w, scan.message, known_by(w.area), bool(scan.path))
+        elif w.enters: guard_ledger.note_entry(state, w.spool[0], *w.enters)
         return w.area
     begun = lambda: fg.update_state(begin)
     if scan.path: begun()
@@ -254,11 +258,11 @@ def amount_lines(scan):
     guard, note = scan.contents.guard, scan.note
     if guard.remaining_g is None: return [('The tag does not say how much is left on the spool.', 'muted')]
     at, used = guard_tag.when(guard.remaining_at), note.get('used', [])
-    lines = [(f'The tag says {guard.remaining_g:.0f} g are left' + (f', written {at_text(at)}' if at else '') + '.', 'text')]
+    lines = [(f'The tag says {guard.remaining_g:.0f} g ' + (f'were left {at_text(at)}.' if at else 'are left.'), 'text')]
     if used:
         lines.append((f"{prints_text(len(used))} since took {sum(p['g'] for p in used):.0f} g: {guard_tag.left_on(scan.contents, note):.0f} g are left. "
                       f"{'They are' if len(used) != 1 else 'It is'} not on the tag yet.", 'warn'))
-    if note.get('doubt'): lines.append((f"The spool holds less than that, and how much less is not known: {note['doubt']}. Weigh it, enter the amount and write it to the tag.", 'danger'))
+    if note.get('doubt'): lines.append((f"The spool may hold less than that, and how much less is not known: {note['doubt']}. Weigh it, enter the amount and write it to the tag.", 'danger'))
     return lines
 
 def history_text(scan):
@@ -626,6 +630,7 @@ def command(a, cfg):
             else: what = with_prints if a.prints else finishing if a.again else lambda scan, state: with_drying(scan, state, a.dried)
             scan, _ = put(scan, what, a.wait if a.way != 'file' else 0, save or '')
             done.append(f'saved as {save}: write it to the tag with the phone' if save else 'written to the tag and read back')
+            if source and a.grams is not None and not measured(tray): done.append(f"{tray['label']} holds {a.grams:.0f} g, as weighed")
         if into:
             if source and into.upper() != tray['label'].upper(): printer, tray = loaded(cfg, into, a.printer)
             grams = guard_tag.enter_reading(printer['serial'], tray, spool_on(scan), uid=scan.uid, message=scan.message)

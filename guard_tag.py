@@ -1005,7 +1005,7 @@ def enter_reading(
             )
         if note.get("doubt"):
             raise OpenTagError(
-                f"the spool holds less than its tag says, and how much less is not known ({note['doubt']}): "
+                f"the spool may hold less than its tag says, and how much less is not known ({note['doubt']}): "
                 "weigh it, enter the amount and write it to the tag"
             )
     guard_ledger.enter(
@@ -1033,14 +1033,19 @@ def after_print(
     return record
 
 
-def with_prints(contents: TagContents, used: Iterable[dict], at: float | None = None) -> GuardRecord:
+def with_prints(contents: TagContents, used: Iterable[dict]) -> GuardRecord:
     """The guard record with the prints kept for the spool (guard_ledger) in it.
-    ``contents`` stays as it was read: the write may yet fail."""
+    ``contents`` stays as it was read: the write may yet fail.
+
+    The amount is then as it was after the last of them, not as of now: dated
+    now, it passed for one weighed during a print that has not come off it, of
+    which only the rest was then taken off (guard_ledger.since_written).
+    """
     held, used = copy.deepcopy(contents), list(used)
     for p in used:
         after_print(held, p["g"])
     if used and held.guard.remaining_g is not None:
-        held.guard.remaining_at = stamp(at)
+        held.guard.remaining_at = stamp(max(when(held.guard.remaining_at) or 0, used[-1]["at"]))
     return held.guard
 
 

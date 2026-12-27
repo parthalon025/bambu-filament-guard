@@ -560,9 +560,9 @@ def test_a_print_on_a_spool_whose_amount_was_out_of_date_is_kept_for_its_tag_all
     import guard_tag as ot
     part(300.0); ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA')
     watch = gl.JobWatch('SERIAL', CFG); watch.see(printing('IDLE', [spool(0)], task='0'))
-    gl.all_out_of_date('SERIAL', 'the printer was not followed'); watch.see(printing('RUNNING', [spool(0)]))
+    fg.update_state(lambda st: gl.lapse(st['spools']['SERIAL']['A1'], 'its spool was not seen back in its tray within 30 minutes')); watch.see(printing('RUNNING', [spool(0)]))
     assert [p['g'] for p in gl.tag_note('04AA')['used']] == [300.0]
-    assert ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA') == 442.5              # a missed look is no doubt: the tag brings the amount back
+    assert ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA') == 442.5              # which spool is in the tray was the question: its own tag answers it
 
 def test_an_amount_typed_for_a_tags_spool_stays_that_tags(state):
     import guard_tag as ot

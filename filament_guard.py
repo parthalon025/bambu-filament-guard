@@ -1164,7 +1164,7 @@ def tray_note(t):
     unsaid."""
     learned = t.get('credited') is not None and round(t['credited']) < round(t['reads'])
     owes, own, given = t.get('owes') or 0.0, t.get('reserved') or 0.0, sum(g for _, g in t.get('refills') or [])
-    needs = 'takes' if t.get('whole') else 'still needs'     # its tag was written before the print: all of it comes off (evaluate)
+    needs = 'takes' if t.get('whole') else 'still needs'     # the amount on its tag is from before the print: all of it comes off (evaluate)
     if not (learned or round(owes) or round(given)): return ''
     text = f"{t['label']} " + (f"holds {t['reads']:.0f} g as {'read from its tag' if t.get('source') == 'tag' else 'entered'}" if t.get('entered') else f"reads {t['reads']:.0f} g")
     if learned: text += f", counted as {t['credited']:.0f} g: {t['evidence']}"
@@ -3013,7 +3013,7 @@ def main(argv=None):
         if name != 'write': t.add_argument('--into', metavar='TRAY', help="enter the tag's amount for this tray (e.g. A3)")
         if name != 'read':
             t.add_argument('--from', dest='tray', metavar='TRAY', help="write this tray's amount; a tag without a spool on it becomes that spool's")
-            t.add_argument('--grams', type=float, help='write this amount: what is on the spool now')
+            t.add_argument('--grams', type=float, help='write this amount: what is on the spool now; with --from it is entered for that tray too')
             t.add_argument('--prints', action='store_true', help='write the prints the guard has counted since the tag was last written')
             t.add_argument('--dried', nargs='?', const='', metavar='DATE', help='note a drying, today or on this day (2026-12-24)')
             t.add_argument('--again', action='store_true', help='finish a write that was cut short')

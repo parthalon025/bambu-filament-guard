@@ -41,7 +41,7 @@ The second is the **guard's own record**, which the standard makes room for. It 
 
 | | |
 |---|---|
-| **How much is left** | and when that was last worked out |
+| **How much is left** | and when that was so: when it was weighed or entered, or the last print in it was counted |
 | **What the spool has given** | in how many prints, and what it was said to hold when the tag was first written: once it is empty, that is this spool's own accuracy |
 | **Drying** | how many times, and when it was last dried |
 | **Cost** | what it cost and in what currency, so the card can say what a plate takes of it |
@@ -63,7 +63,7 @@ The card's **Tag** tab holds one line until a tag was read. With a reader, "Read
 | Open tag file… | Reads a tag from the file a phone app saved. |
 | Read into A3 | Enters the tag's amount for that tray, less the prints counted since the tag was written. Not offered for a tray the printer measures. |
 | Write A3's amount | Writes what the guard counts in that tray at the moment the tag is written. For a tray the printer measures, the printer is asked for its reading, and what a running print still needs of it is taken off. A tag with nothing on it becomes that spool's. |
-| Write prints to tag | Offered when prints were counted that are not on the tag: takes them off its amount and adds them to what the spool has given. |
+| Write prints to tag | Offered when prints were counted that are not on the tag: takes them off its amount and adds them to what the spool has given. The amount is then the one after the last of them, and dated so. |
 | Note a drying | One more drying, today. |
 | Correct… | A window with the tag's figures: what is left, the full weight, the price, the days it was bought, opened and last dried. Save writes the ones you changed. An amount you type counts as weighed: it is not taken while a print the guard has counted for this spool runs. |
 | Finish the write | Offered when a write was cut short: see [below](#when-a-write-is-cut-short). |
@@ -80,7 +80,7 @@ According to its own release notes, **NFC Tools on the iPhone** does both ways: 
 2. "Open tag file…" on the Tag tab. From there it goes as with a reader.
 3. A change asks where to save the new file, in the form the old one had. Write that to the same tag with the app.
 
-The new file differs from the old one only in the part for messages: the tag's number, its lock bytes and its settings are in it as they were. The guard takes the change as made when it next reads the tag, or a new file of it, with the change on it. Until then it counts the tag as it was. Save more than one copy, and the guard knows them apart when it reads the tag: whichever the phone wrote, the prints that are not in it come off its amount, and no others.
+The new file differs from the old one only in the part for messages: the tag's number, its lock bytes and its settings are in it as they were. The guard takes the change as made when it next reads the tag, or a new file of it, with the change on it. Until then it counts the tag as it was, and as the tag of the tray it was in. Save more than one copy, and the guard knows them apart when it reads the tag: whichever the phone wrote, the prints that are not in it come off its amount, and no others. It keeps that for the last ten changes made to a tag. An older copy is recognised, but which prints are missing from it is no longer known: the guard says so, and does not enter its amount until the spool is weighed.
 
 ## From the command line
 
@@ -96,7 +96,7 @@ python filament_guard.py tag file SPOOL.bin --into A3  # as "read", from a phone
 python filament_guard.py tag file SPOOL.bin --prints --save NEW.bin   # as "write", into a new file
 ```
 
-One thing is written at a time; `--from A3 --grams 742` goes together, for a new tag whose spool you have just weighed. A weighed amount is not written while a print is known to draw on the spool, as it is not what will be left. A tag that holds another message, a link for example, is refused by `--from` unless you add `--replace`: that message is then gone. `--into` does not go with `--save`: the new copy is on no tag yet. `--wait N` is how many seconds to wait for the tag (30), `--printer` names the printer where two have that tray, and `--json` prints the tag as JSON. A tray is looked up on the printer, as `trays` does. The exit code is 0 when all that was asked is done, else 3 with one line of why. `--save` writes over no file.
+One thing is written at a time; `--from A3 --grams 742` goes together, for a new tag whose spool you have just weighed: the amount goes on the tag and is entered for tray A3, and the prints that follow are counted from it. (Where the printer measures the tray, its reading stays the amount there.) When the tag refuses the write, the tray has the amount it had, unless a print was counted off the new one meanwhile. With `--grams` alone no tray's amount changes until the tag is read into it. A weighed amount is not written while a print is known to draw on the spool, as it is not what will be left. A tag that holds another message, a link for example, is refused by `--from` unless you add `--replace`: that message is then gone. `--into` does not go with `--save`: the new copy is on no tag yet. `--wait N` is how many seconds to wait for the tag (30), `--printer` names the printer where two have that tray, and `--json` prints the tag as JSON. A tray is looked up on the printer, as `trays` does. The exit code is 0 when all that was asked is done, else 3 with one line of why. `--save` writes over no file.
 
 ## What the guard does with it
 
@@ -106,17 +106,17 @@ Before it enters anything, the guard checks that the tag is for the filament in 
 
 From then on the guard knows the spool by its tag. What each print it counts takes off the spool is kept for the tag, on this computer. Read the tag again before that is written to it, in the same tray, another tray or another printer, and those prints come off its amount first. The tab offers to write them; nothing is written until you press the button. A print is counted in full when it starts, as for every entered amount, so a tag written during a print holds what will be left after it: for a tray the printer measures, its reading less what the print still needs. Read back during the same print, the tag has that print off it already, and it is not taken off again. When a print the guard cannot count draws on a tray the printer measures, its amount is not written.
 
-A tag written before a print and read in while that runs says what the spool held before it. The check takes the whole print off it at once, and the entered amount follows at the guard's next look at the printer.
+A tag whose amount is from before a print, read in while that runs, says what the spool held before it, also when earlier prints were written to it meanwhile. The check takes the whole print off it at once, and the entered amount follows at the guard's next look at the printer.
 
-A tag you erase and give to another spool is that spool's from then on: the prints kept for the old one are not taken off it, and the old one's tray is no longer tied to the tag.
+A tag you erase and give to another spool is that spool's from then on: the prints kept for the old one are not taken off it, and the old one's tray is no longer tied to the tag. The same goes for a tag you write from another tray: once the guard has seen the write on the tag, it is that tray's. A write that never reached the tag changes nothing of that.
 
-If a print the guard could not count drew on the spool, the tag's amount is too high by an amount nobody knows. The guard then says so and does not enter it: weigh the spool, enter the amount, and write it to the tag.
+If a print the guard could not count drew on the spool, or may have, the tag's amount is too high by an amount nobody knows. That is also so when the guard did not follow the printer for ten minutes or more and then finds another job on it, as after the computer slept: what makes an entered amount out of date puts its spool's tag in doubt too. The guard then says so and does not enter it: weigh the spool, enter the amount, and write it to the tag.
 
 ## When a write is cut short
 
 A tag can be taken off the reader in the middle of a write. The guard writes only the pages that change, and it first sets the length of the tag's message to nothing and sets the right length last. A tag left in between therefore reads as empty, to the guard and to every phone, and never as a wrong amount. After the last page the whole tag is read back and compared.
 
-The guard says when a write was cut short, and recognises such a tag when it is read again. It has kept what it was writing: lay the tag back and press "Finish the write" (`tag write --again`). The prints it counts in between are kept for the tag. On another computer, which has not, write a tray's amount to it instead; its history is then lost.
+The guard says when a write was cut short, and recognises such a tag when it is read again. It has kept what it was writing: lay the tag back and press "Finish the write" (`tag write --again`). The prints it counts in between are kept for the tag. A tag that was taken away before its first page was written is as it was, and so is the tray it belongs to. On another computer, which has not, write a tray's amount to it instead; its history is then lost.
 
 ## What it will not do
 
