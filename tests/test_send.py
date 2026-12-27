@@ -255,6 +255,7 @@ def test_the_check_mark_is_seen_on_a_tray_of_any_colour():
 # ---------------------------------------------------------------- the real desktop, on windows of the test's own
 
 @pytest.mark.windows
+@pytest.mark.desktop
 def test_the_desktop_finds_reads_and_presses_a_window_and_no_other():
     """Desktop against plain Windows windows the test makes: a parent, a red child in it, and a popup the parent owns.
     The windows note the messages they get: a press is posted to the one window asked, and to no other."""
