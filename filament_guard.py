@@ -50,7 +50,7 @@ or the output. Settings: the icon's menu, or config.json (see DEFAULTS). Setting
 import sys, os, re, json, ssl, time, glob, math, ctypes, hashlib, itertools, contextlib, zipfile, socket, struct, threading, queue, subprocess, argparse, tempfile, traceback, ipaddress
 
 APP = 'BambuFilamentGuard'
-VERSION = '1.5.0'
+VERSION = '1.6.0'
 BEGAN = time.time()                                       # when this process started
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or HERE, APP)
