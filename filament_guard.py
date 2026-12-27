@@ -53,7 +53,7 @@ or the output. Settings: the icon's menu, or config.json (see DEFAULTS). Setting
 import sys, os, re, json, ssl, time, glob, math, ctypes, hashlib, itertools, contextlib, zipfile, socket, struct, threading, queue, subprocess, argparse, tempfile, traceback, ipaddress
 
 APP = 'BambuFilamentGuard'
-VERSION = '1.5.1'
+VERSION = '1.5.2'
 BEGAN = time.time()                                       # when this process started
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or HERE, APP)
@@ -1412,17 +1412,20 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
     try:
         import guard_ledger, guard_preflight
         trays, _ = trays_of(status)
-        guard_ledger.apply(trays, printer['serial'], has_spools(status))   # spools the printer cannot measure get the amount entered for them
+        status = dict(status); guard_ledger.note_job(printer['serial'], status)
+        book = guard_ledger.before_check(printer['serial'], status)
+        guard_ledger.apply(trays, printer['serial'], has_spools(status), book)   # spools the printer cannot measure get the amount entered for them
         # The answer is for the moment this print could start: what the print running now still needs is not there for
         # it (see credit: an entered amount the ledger has not yet taken it off included).
-        status = dict(status); state = load_state(); guard_ledger.note_job(printer['serial'], status, state)
-        owed, counted = guard_ledger.owed(status, state.get('slices', []))
+        state = load_state()
+        since = guard_ledger.typed_since(book, guard_ledger.job_key(status))   # an amount entered during the print, which the ledger has not come to yet
+        owed, counted = guard_ledger.owed(status, state.get('slices', []), since)
         # An amount read from a tag during the print, that the ledger has not come to yet, is what the spool held before it:
         # with only what is left to print taken off, a tag read at layer 90 of 100 said "enough" on a spool that was not.
         if counted:
             written = {t['label']: t.get('written') for t in trays if t.get('accounted') != guard_ledger.job_key(status)}
             whole = guard_ledger.since_written(status, state.get('slices', []), written)
-            on = guard_ledger.gone_on(status, state.get('slices', []), written, owed, {t['label']: t.get('excess') or 0.0 for t in trays if t['label'] not in written})
+            on = guard_ledger.gone_on(status, state.get('slices', []), written, guard_ledger.owed(status, state.get('slices', []))[0], {t['label']: t.get('excess') or 0.0 for t in trays if t['label'] not in written})
             for t in trays:
                 if t['label'] in on and not t.get('stale'): t.update(stale=t['entered'], why=on[t['label']], most=max(0.0, t['grams'] - whole.get(t['label'], 0.0)), grams=None)
             owed = dict(owed, **whole)
@@ -1460,7 +1463,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
     except Exception as e:                   # a status the guard does not understand must end as a card that says so, not as a line in the log
         res['error'] = f"the {printer['name']}'s report could not be worked out ({e.__class__.__name__}: {e})"
         return res
-    dated = sorted({t['label'] for r in rows if r['status'] == 'UNKNOWN' and r['best'] is None for t in r['trays'] if t.get('stale')})   # the spools a row is unknown for, their entered amount out of date
+    dated = sorted({t['label'] for r in rows if all(t['grams'] is None for t in r['trays']) for t in r['trays'] if t.get('stale')})   # the spools of a row with no known amount (also one short by what they hold at most), their entered amount out of date
     res['printer'] = {'model': printer['model'], 'name': printer['name'], 'serial': printer['serial'], 'state': status.get('gcode_state', '?'), 'job': status.get('subtask_name', ''),
                       'percent': status.get('mc_percent'), 'layer': status.get('layer_num'), 'layers': status.get('total_layer_num'), 'counted': counted, 'dated': dated,
                       'beyond': {t['label']: t['beyond'] for t in trays + gone if round(t.get('beyond') or 0)}, 'reserve': reserve, 'unlearned': unlearned,

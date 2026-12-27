@@ -454,3 +454,11 @@ def test_the_answer_reads_auto_refill_off_the_printer_and_names_the_trays_to_pic
     running(monkeypatch, off); res = fg.evaluate(WHITE_AND_BLACK, CFG, 'Shelf')
     assert res['printer']['refill'] is False and res['rows'][0]['status'] == 'SHORT' and fg.exit_code(res) == 2
     assert 'only across C2 + B4, and AMS auto refill is off: turn it on, or load a fuller spool' in fg.report_text(res)
+
+def test_spools_known_only_by_the_most_they_hold_are_short_as_far_as_the_ams_goes_on_between_them():
+    """Two spools of 400 g at most, their amounts out of date: 700 g may be there together, and are not where the AMS does
+    not go on from one to the other. With a spool of which nothing is known, nothing is certain."""
+    dated = lambda label, **most: dict(tray(label, None), stale=1.0, why='x', **most)
+    said = lambda *spools, **refill: (lambda r: (r['status'], r['note']))(fg.assess(fil(700.0), list(spools), CFG, refill=refill or None)); a, b = dated('A1', most=400.0), dated('A2', most=400.0)
+    assert said(a, b)[0] == 'UNKNOWN' and said(a, dated('A2', most=200.0))[0] == 'SHORT' and said(a, dated('A2'), on=False, groups=None)[0] == 'UNKNOWN'
+    status, note = said(a, b, on=False, groups=None); assert status == 'SHORT' and 'short by at least 300 g: A1 holds at most 400 g, A2 holds at most 400 g' in note

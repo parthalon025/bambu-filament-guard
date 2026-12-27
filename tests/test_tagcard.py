@@ -495,6 +495,16 @@ def test_a_print_over_before_the_first_look_leaves_the_tag_and_the_amount_unknow
     see = follow(h2d)[1]; see(*then, layer_num=100); h2d.update(gcode_state='FINISH', layer_num=100); assert (verdict(440), verdict(600)) == ('UNKNOWN', 'SHORT' if typed else 'UNKNOWN') and 'was over before the guard looked' in book()['A1']['why']
     code, out = tag(capsys, 'read', '--into', 'A1'); assert code == 3 and 'how much less is not known' in out
 
+def test_a_check_does_not_take_a_run_started_again_for_the_one_the_tag_was_read_in_during(state, h2d, monkeypatch, capsys):
+    """No guard follows the printer. The first run is over, and is off neither the amount nor the tag."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); h2d.update(gcode_state='RUNNING', layer_num=90); tag(capsys, 'read', '--into', 'A1')
+    gl.note_job('SERIAL', dict(h2d, gcode_state='FINISH')); h2d.update(layer_num=5); assert verdict(400) == 'UNKNOWN' and gl.tag_note(UID)['doubt']
+
+def test_another_job_than_the_one_long_ago_puts_the_tag_in_doubt_with_the_amount(state, h2d, monkeypatch, capsys):
+    t = on_tag(Ntag()); plug(monkeypatch, t); part(300.0); h2d.update(gcode_state='RUNNING', layer_num=90); gl.note_job('SERIAL', dict(h2d))
+    fg.update_state(lambda st: st['on']['SERIAL'].update(seen=time.time() - gl.GAP - 60)); ot.enter_reading('SERIAL', held(), says(t), uid=UID); h2d.update(task_id='3', layer_num=5)
+    assert (verdict(400), verdict(900)) == ('UNKNOWN', 'SHORT') and gl.tag_note(UID)['doubt'] == book()['A1']['why']
+
 def test_a_tag_read_in_while_the_printer_prepares_a_job_that_is_then_cancelled_keeps_its_amount(state, h2d, monkeypatch, capsys):
     plug(monkeypatch, on_tag(Ntag())); part(300.0); h2d.update(gcode_state='PREPARE'); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]
     see('PREPARE'); see('IDLE'); assert book()['A1']['grams'] == 742.5 and not book()['A1'].get('stale')
@@ -616,6 +626,15 @@ def test_what_a_print_was_only_guessed_to_take_does_not_lower_the_most_a_spool_h
     """240 g beyond A1 were taken off A2, and then A3, of unknown amount, made A2 doubtful: the 240 g may have come from elsewhere."""
     plug(monkeypatch, on_tag(Ntag(), 500.0)); h2d['ams']['ams'][0]['tray'] = [loaded(0), loaded(1), loaded(2)]; two_parts(300.0, 50.0); tag(capsys, 'read', '--into', 'A2'); gl.enter('SERIAL', held('A1'), 60.0)
     see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1, mapping=[0, 2]); assert book()['A2']['stale'] and (book()['A2']['grams'], book()['A2']['most']) == (260, 500)
+
+@pytest.mark.parametrize('way', ('again', 'lifted', 'written', 'written and lifted'))
+def test_what_another_entered_spool_gave_for_a_tags_is_taken_off_it_when_it_is_entered_again(state, h2d, monkeypatch, capsys, way):
+    """240 g of the 300 g that A1 was to give come off A2, entered at 400 g. With A1's tag read in again nobody knew of them, and A2 entered again kept them (issue 51)."""
+    plug(monkeypatch, on_tag(Ntag(), 60.0)); part(300.0, type='PLA', colour='#101010'); h2d['ams']['ams'][0]['tray'][1] = loaded(1); tag(capsys, 'read', '--into', 'A1'); gl.enter('SERIAL', held('A2'), 400.0)
+    see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=0); h2d.update(gcode_state='RUNNING', layer_num=0); assert book()['A2']['grams'] == 160 and book()['A1']['lent'] == {'A2': 240}
+    if 'written' in way: assert tag(capsys, 'write', '--from', 'A1')[0] == 0
+    if 'lifted' in way: taken_out(h2d, see, 'PAUSE', layer_num=0)
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0; gl.enter('SERIAL', held('A2'), 400.0); assert verdict(300) == 'SHORT'; see('RUNNING', layer_num=0); assert book()['A2']['grams'] == 160 and verdict(300) == 'SHORT'
 
 def test_an_excess_nobody_kept_is_not_taken_for_none(state, h2d, monkeypatch, capsys):
     t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE')
