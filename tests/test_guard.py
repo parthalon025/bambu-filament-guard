@@ -201,9 +201,9 @@ def test_the_guard_says_once_that_it_is_running(state, monkeypatch):
 def test_setup_starts_the_guard_without_its_start_line(monkeypatch):
     """Setup shows a card of its own in the corner where the start line would stand."""
     started = []
-    monkeypatch.setattr(fg, 'is_running', lambda: False); monkeypatch.setattr(fg.subprocess, 'Popen', lambda cmd, **how: started.append(cmd[2:]))
+    monkeypatch.setattr(fg, 'listening', lambda: False); monkeypatch.setattr(fg, 'spawn', lambda cmd, folder: started.append(cmd[2:]))
     fg.start(); fg.start(start_line=False)
-    assert started == [['watch'], ['watch', '--no-start-line']]
+    assert started == [['listen'], ['listen', '--no-start-line']]
 
 @pytest.mark.windows
 def test_a_card_held_while_bambu_studio_is_minimised_counts_its_seconds_from_when_it_shows(monkeypatch):
@@ -853,7 +853,7 @@ def test_a_pause_between_looks_that_is_no_positive_number_is_the_default(state, 
     class Watcher:
         problems, rounds = [], []
         def new_plates(self): self.rounds.append(1); return []
-    monkeypatch.setattr(fg, 'Watcher', Watcher)
+    monkeypatch.setattr(fg, 'Watcher', Watcher); monkeypatch.setattr(fg.Guard, 'catch_up', lambda guard, watcher: None)
     guard = guard_with(dict(CFG, poll_seconds='2')); watcher = threading.Thread(target=guard.watch_slices, daemon=True); watcher.start()
     time.sleep(0.3); alive = watcher.is_alive(); guard.stopping.set(); watcher.join(5)
     assert alive and not watcher.is_alive() and Watcher.rounds == [1]
@@ -1031,7 +1031,7 @@ def test_the_amount_window_of_a_card_without_a_running_guard_says_the_amount_is_
     import guard_ui
     said = 'The guard is not running: the amount is kept, and counted down only while the guard runs.'
     def texts(standing, running, weigh=False):
-        monkeypatch.setattr(fg, 'is_running', lambda: running)
+        monkeypatch.setattr(fg, 'guard_runs', lambda: running)
         guard = fg.Guard(dict(CFG), type('Root', (), {'quit': None})(), standing=False); guard.standing = standing; guard.card.alone = not standing
         return ' '.join(amount_asked(monkeypatch, dict(EXT, reading=400.0), weigh, card=guard.card).texts())
     assert said in texts(False, False) and fg.Guard(dict(CFG), type('Root', (), {'quit': None})(), standing=False).card.alone
@@ -1462,7 +1462,7 @@ def test_install_says_which_guard_runs_when_the_one_that_ran_does_not_go(state, 
     exits 1, as it does when no guard runs at its end."""
     (state / 'guard.pid').write_text('4242\nC:\\old\\app\n'); clock, started = old_guard(monkeypatch, state, None)
     ours, said = fg.install()
-    assert (ours, started) == (False, []) and clock[0] >= 60.0 and not (state / 'stop').exists()
+    assert (ours, len(started)) == (False, 1) and clock[0] >= 60.0 and not (state / 'stop').exists()
     assert said == [(False, "The guard that was already running (from C:\\old\\app) has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again.")]
     (state / 'stop').unlink(missing_ok=True); old_guard(monkeypatch, state, None)
     assert fg.main(['install']) == 1 and 'has not stopped' in capsys.readouterr().out
@@ -2513,7 +2513,7 @@ def test_the_startup_shortcut_is_made_and_read_without_powershell(tmp_path, monk
     monkeypatch.setattr(fg, 'shell_link', lambda path, make=None: asked.append((path, make)) or ('C:\\g\\pythonw.exe', '', 'C:\\g\\Łódź\\app'))
     assert fg.shortcut_folder() == '' and asked == []                                      # no shortcut: nothing to ask
     fg.make_shortcut(); lnk.write_text('')
-    assert asked == [(str(lnk), ('C:\\g\\pythonw.exe', '"C:\\g\\a pp\\filament_guard.py" watch', fg.HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))]
+    assert asked == [(str(lnk), ('C:\\g\\pythonw.exe', '"C:\\g\\a pp\\filament_guard.py" listen', fg.HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))]
     assert fg.shortcut_folder() == 'C:\\g\\Łódź\\app'
     def refused(path, make=None): raise OSError('Windows said no')
     monkeypatch.setattr(fg, 'shell_link', refused)
@@ -2635,6 +2635,7 @@ def test_the_menus_start_automatically_leaves_the_shortcut_of_another_copy_alone
     removes only a shortcut that points into its own folder, and says on a card what it left alone."""
     lnk, points, made = tmp_path / 'Bambu Filament Guard.lnk', [str(tmp_path / 'new' / 'app')], []
     monkeypatch.setattr(fg, 'STARTUP_LNK', str(lnk)); monkeypatch.setattr(fg, 'shortcut_folder', lambda: points[0]); monkeypatch.setattr(fg, 'make_shortcut', lambda: made.append(1))
+    monkeypatch.setattr(fg, 'listening', lambda: False); monkeypatch.setattr(fg, 'spawn', lambda cmd, folder: None)
     guard = guard_with(); lnk.write_text(''); guard.toggle_autostart()
     assert lnk.exists() and guard.card.shown == [('note', 'The Startup shortcut was left alone')]
     assert guard.card.said == [f'It starts another copy of the guard, in {points[0]}: that copy\'s own menu, or its Uninstall.cmd, removes it.', 'To have this copy start with Windows in its place, install it: Install.cmd in its folder, or "install".']
@@ -2716,3 +2717,18 @@ def test_unreleased_entries_stop_only_the_build_that_publishes():
     assert notes.section(log, '9.9.9', pull_request=True) == '### Fixed\n\n- A bug.'
     flow = open(os.path.join(here, '.github', 'workflows', 'release.yml'), encoding='utf-8').read()
     assert "github.event_name == 'pull_request' && '--pull-request'" in flow
+
+def test_check_all_plates_adds_up_every_plate_sliced_in_the_project(state, tmp_path, monkeypatch):
+    """Two plates, 400 g and 30 g, and a spool of 100 g: the last one alone was checked, and the card said "enough" for all."""
+    meta = tmp_path / 'session' / 'Metadata'; meta.mkdir(parents=True); (tmp_path / 'session' / 'origin.txt').write_text('C:/p/Shelf.3mf')
+    one = lambda grams: gcode(weights=str(grams), used='1', types='PLA', colours='#0A2989', ids='GFA00')
+    for n, grams in enumerate((400, 30)): (meta / f'.77.{n}.gcode').write_text(one(grams))
+    paths = [str(meta / f'.77.{n}.gcode') for n in (0, 1)]; monkeypatch.setattr(fg, 'temp_gcodes', lambda: paths)
+    running(monkeypatch, blue_reads(100)); res = fg.check_sliced(paths[1], CFG)
+    assert (res['rows'][0]['status'], res['rows'][0]['need'], res['title']) == ('SHORT', 430.0, 'Shelf: 2 sliced plates together')
+    (meta / '.77.0.gcode').write_text('; HEADER_BLOCK_START\n'); assert 'cannot be read' in fg.check_sliced(paths[1], CFG)['error']
+
+def test_the_spools_of_an_answer_carry_the_air_of_their_ams(state, monkeypatch):
+    status = blue_reads(500); ams = status['ams']['ams'][0]; ams.update(humidity='2', humidity_raw='45'); ams['tray'][0].update(drying_temp='55', drying_time='8')
+    running(monkeypatch, status); [t] = fg.evaluate(BLUE, CFG, 'Benchy')['spools']
+    assert (t['humidity'], t['drying']) == ('45 %', {'temp': 55, 'hours': 8}) and 'days_left' in t

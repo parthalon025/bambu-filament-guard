@@ -25,7 +25,8 @@ short. The card comes back beside the "Send print job" dialog while a warning st
                                        that tray's latest weigh-in, or run-dry; --printer names the printer where two
                                        have the tray, and with --forget alone has that printer only forgotten)
   filament_guard.py selftest           can the guard read this Bambu Studio and reach the printers? Exit code 1 = no
-  filament_guard.py watch              the guard itself (what the shortcut runs; --no-start-line: setup's card says it)
+  filament_guard.py listen             waits for Bambu Studio and starts the guard with it (what the shortcut runs)
+  filament_guard.py watch              the guard itself (what listen starts; --no-start-line: no line says so)
   filament_guard.py setup              install, and say so on a card (what Install.cmd of the packaged guard runs)
 Run with "python" in front. build.py packs the guard with a Python of its own, for a computer that has none.
 
@@ -50,12 +51,15 @@ import sys, os, re, json, ssl, time, glob, math, ctypes, hashlib, itertools, con
 
 APP = 'BambuFilamentGuard'
 VERSION = '1.5.0'
+BEGAN = time.time()                                       # when this process started
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or HERE, APP)
 CONFIG = os.path.join(STATE_DIR, 'config.json')
 CONFIG_BEFORE = os.path.join(HERE, 'config.json')         # where the settings were up to 1.4.0: an update unzipped into a new folder left them behind
 BS_DATA = os.path.join(os.environ.get('APPDATA', ''), 'BambuStudio')
 MUTEX = 'Local\\' + APP
+UPDATING = MUTEX + '-update'                               # held while a new version is put in place (guard_update.swap)
+LISTENER = MUTEX + '-listener'                             # held by the process that waits for Bambu Studio (listen)
 STARTUP_LNK = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Bambu Filament Guard.lnk')
 
 DEFAULTS = {
@@ -95,9 +99,12 @@ DEFAULTS = {
     # Defaults of the guard's own, not Bambu's: the owner's H2D read 39 % (level 2) in an AMS holding PETG.
     'humidity_warn_pct': 30,
     'humidity_warn_level': 2,
+    # Installs new releases of the guard by itself, while Bambu Studio is closed (guard_update.py): it asks GitHub once a
+    # day. Off: the guard makes no internet connection.
+    'auto_update': True,
 }
 SEVERITY = {'OK': 0, 'UNKNOWN': 1, 'TIGHT': 2, 'SPLIT': 3, 'SHORT': 4, 'MISSING': 4, 'COLOUR': 4}
-BUSY = ('RUNNING', 'PAUSE', 'PREPARE')                    # a job is on the printer: it draws, or is about to draw, on the spools
+BUSY = ('RUNNING', 'PAUSE', 'PREPARE', 'SLICING')         # a job is on the printer: it draws, or is about to draw, on the spools (SLICING: in Bambu's cloud, for this printer)
 STATE_LOCK = threading.RLock()                            # where Windows' named mutexes are not to be had (see state_lock)
 LINK_NUMBER = itertools.count(1)
 
@@ -112,7 +119,7 @@ SETTINGS = {'margin_pct': number(0, 1000), 'spool_reserve_pct': number(0, 100), 
             'popup_on': ((lambda v: type(v) is list and all(type(s) is str and s.upper() in SEVERITY and s.upper() != 'OK' for s in v)),   # in any case of letters; read in capitals
                          'a list of ' + ', '.join(f'"{s}"' for s in SEVERITY if s != 'OK')),
             'ok_seconds': number(0, 3600), 'at_send': ON_OFF, 'poll_seconds': number(0.2, 30), 'learn': ON_OFF, 'measured_reserve': ON_OFF, 'empty_spool_g': number(0, 5000),
-            'humidity_warn_pct': number(0, 100), 'humidity_warn_level': number(1, 5)}
+            'humidity_warn_pct': number(0, 100), 'humidity_warn_level': number(1, 5), 'auto_update': ON_OFF}
 
 def shown(value):
     """A value of config.json as it is written there, cut short."""
@@ -304,7 +311,7 @@ def state_lock(wait=10.0):
     try: yield
     finally: k32.ReleaseMutex(handle)
 
-KEPT = ('state.json', 'learned.json')                    # the files whose last good copy is kept beside them (<name>.bak): what they hold cannot be had
+KEPT = ('state.json', 'learned.json', 'update.json')                    # the files whose last good copy is kept beside them (<name>.bak): what they hold cannot be had
                                                           # again. A per-layer profile can, from its slice, and goes with it: it keeps none.
 
 def held_json(path, empty):
@@ -1386,7 +1393,7 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
         guard_ledger.apply(trays, printer['serial'], has_spools(status))   # spools the printer cannot measure get the amount entered for them
         # The answer is for the moment this print could start: what the print running now still needs is not there for
         # it (see credit: an entered amount the ledger has not yet taken it off included).
-        state = load_state(); guard_ledger.note_job(printer['serial'], status, state)
+        status = dict(status); state = load_state(); guard_ledger.note_job(printer['serial'], status, state)
         owed, counted = guard_ledger.owed(status, state.get('slices', []))
         # What is owed to a tray that is no longer loaded: the print has gone on from another spool, of the filament the
         # slice names for that tray. Where it names none, or no loaded spool is of it, the print is not counted.
@@ -1440,6 +1447,10 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
             history = guard_learn.load().get(printer['serial'])
         res['insights'] = guard_insights.of(plate, status, trays, profile, history, title=title)
     except Exception as e: log(f'insights: {e.__class__.__name__}: {e}')
+    try:                                     # so is what the Spools tab says beside the amounts
+        air, days = guard_preflight.air(status), {x['label']: x.get('days_left') for x in (res.get('insights') or {}).get('restock') or []}
+        for t in trays: t.update(air.get(t['label'], {}), days_left=days.get(t['label']))
+    except Exception as e: log(f'spools: {e.__class__.__name__}: {e}')
     return res
 
 def headline(res):
@@ -1662,7 +1673,7 @@ def load_profile(entry, part='layers'):
         return kept if isinstance(kept, list) else {int(k): v for k, v in kept.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError): return None
 
-def remember_slice(title, plate_no, plate, profile=None, named=None):
+def remember_slice(title, plate_no, plate, profile=None, named=None, made=None):
     """Notes a slice that was read: which Bambu Studio version wrote it (the self-test reports that), what it needs
     of which filament (guard_ledger counts a print down from it when the printer starts a job of that name, and tells
     by the filament which spools a print has gone on from when its own tray is empty) and, when given, its per-layer
@@ -1675,7 +1686,8 @@ def remember_slice(title, plate_no, plate, profile=None, named=None):
     prints for a day is still there after thirty other plates. A slice that a "Send print job" offered before it was
     remembered is marked as offered then (guard_ledger.note_send). named: the plate's place and name in its project
     (plate_project), kept with the slice for what is said of it; the slice's 'plate' stays the temporary file's number,
-    the key of the slice."""
+    the key of the slice. made: when its G-code was written, the earliest for a slice remembered again unchanged; a job
+    that was on the printer before then does not print it (guard_ledger.candidates)."""
     import guard_ledger
     words = plate_words(dict(named or {}, plate=plate))
     version, folder = studio_version(), os.path.join(STATE_DIR, 'profiles')
@@ -1699,6 +1711,8 @@ def remember_slice(title, plate_no, plate, profile=None, named=None):
             same = lambda s: (s['title'], s.get('plate')) == (title, plate_no)
             held = lambda s: any(guard_ledger.fits(s, job.get('name') or '', job.get('layers')) for job in st.get('on', {}).values())
             rest = [s for s in st.get('slices', []) if not (same(s) and (s.get('layers'), s['filaments']) == (mine['layers'], mine['filaments']))]
+            again = [guard_ledger.made(s) for s in st.get('slices', []) if s not in rest]
+            if made or again: mine['made'] = min([made or mine['at'], *again])
             older = [s for s in rest if same(s)]
             gone = [id(s) for s in older[2:] if not held(s)]
             st['slices'] = [s for n, s in enumerate([mine] + [s for s in rest if id(s) not in gone]) if n < 30 or held(s)]
@@ -1740,6 +1754,8 @@ class Watcher:
         return out
 
 
+CLOSE_AFTER = 10                                          # seconds Bambu Studio has to be gone before the guard goes too
+LISTEN_EVERY = 2.0                                        # seconds between two looks of the listener for Bambu Studio
 SEND_MOST = 30                                            # the plates of a project checked again when "Send print job" opens: the ones sliced last
 WEIGH_MOVED = 2.0                                         # grams a tray's reading may have moved since its card for a weigh-in to be kept against it
 IGNORE_DAYS, IGNORE_GROWTH = 7, 5.0                       # "Ignore for this plate" ends after as many days, or with a filament as many grams further short
@@ -1816,8 +1832,10 @@ class Guard:
         self.warning = None                                   # the warning on the full card, while it stands: see standing_warning
         self.held, self.icon_shows = {}, None                 # the warnings that wait for that card to go, by plate (hold); what the icon was last given
         self.blind = None                                     # what the icon says while slices cannot be read (not_checking)
+        self.informed = False                                 # was it looked up whether there is an update to tell of (greet)
         self.busy, self.greeted = {}, False                   # the checks someone waits for, by what started them: (their line, its text)
         self.told = set()                                     # what was said in the log once, and is not said again in this run
+        self.away, self.listened, self.closed = None, False, False   # since when Bambu Studio is gone; has a listener been running; did the guard end for that (go_with_studio)
         self.watcher = None                                   # the thread that watches for slices, once it runs (watch_slices)
         self.card = guard_ui.Card(root, act=self.act, on_close=None if standing else root.quit)
         self.card.empty_spool = cfg['empty_spool_g']
@@ -2010,7 +2028,7 @@ class Guard:
         self.card.tell('Restock list copied.' if tab == 'insights' else 'Answer copied.')
 
     def all_plates(self, res):
-        """Checks the plates of the project together (check_all, as `check --all` does)."""
+        """Checks the plates of the project together, as one: every plate the Bambu Studio of this card has sliced in it."""
         path = newest_gcode(res.get('pid'))
         if not path: self.card.tell('No sliced plate found.', 'warn'); return
         self.card.tell('Checking all plates…')
@@ -2018,7 +2036,7 @@ class Guard:
             if isinstance(out, dict) and 'rows' in out:
                 out.setdefault('pid', res.get('pid')); out.setdefault('at', time.time()); self.deliver(out, full=True, beside=self.card.beside)
             else: self.card.tell(str(out) if out else 'Nothing to report.')
-        self.later(lambda: check_all(path, self.cfg), then, lambda: self.card.tell('The plates could not be checked together; the log has why.', 'danger'))
+        self.later(lambda: check_sliced(path, self.cfg), then, lambda: self.card.tell('The plates could not be checked together; the log has why.', 'danger'))
 
     def apply(self, res):
         """"Apply recommended": checks the plate again, as the plan would print it, and takes the advice. When "Send print job" is open
@@ -2028,7 +2046,7 @@ class Guard:
         def work():
             new = self.again(res)
             if new.get('error'): new = res                    # the printer could not be asked now: the advice of the card stands
-            plan = new.get('plan') or res.get('plan') or []
+            plan = new.get('plan') or []                      # none now is an answer: the card's trays may hold too little since
             dialogs = guard_ui.send_dialogs() if plan else {}
             filled, guard_send = None, None
             if dialogs:
@@ -2122,7 +2140,8 @@ class Guard:
         if key in self.busy: self.checking(key, self.busy[key][1]); return     # asked again while its check runs: it says so, and starts nothing
         newest = newest_gcode(pid)
         if not newest:
-            if not beside: self.say('No sliced plate found', [(None, 'Slice a plate in Bambu Studio first.')])
+            if beside: guard_ledger.sends_unknown()                              # a sliced file opened from the disk: what is sent is not known
+            else: self.say('No sliced plate found', [(None, 'Slice a plate in Bambu Studio first.')])
             return
         folder = os.path.dirname(newest)
         plates = sorted((p for p in temp_gcodes() if os.path.dirname(p) == folder), key=written, reverse=True) if beside else [newest]
@@ -2143,7 +2162,7 @@ class Guard:
                     continue
                 if not plate['filaments']: continue
                 title, model = project_title(path), plate['printer_model']
-                offer.append((title, plate_number(path), plate))
+                offer.append((title, plate_number(path), dict(plate, made=written(path))))
                 # A check that fails is tried once more: one reading that timed out once dropped the plate being sent. A
                 # printer that gave no reading either time is not asked again for each plate (30 plates, 10 s a try):
                 # its other plates get that answer.
@@ -2157,6 +2176,7 @@ class Guard:
             if beside and offer and not unread and not older:                    # every plate that can go was read: kept, to tell apart the slices a job fits alike
                 try: guard_ledger.note_send(offer)
                 except Exception as e: log(f'the plates that could go at "Send print job" could not be kept ({e.__class__.__name__}: {e})')
+            elif beside: guard_ledger.sends_unknown()                            # one of those not read may be the one that is sent
             return (max(out, key=self.rank) if out else None), unread, out        # the newest of those that most ask to be seen
         def then(found):
             res, unread, out = found
@@ -2200,8 +2220,14 @@ class Guard:
         goes by itself (held, like every such line, while Bambu Studio is minimised). Not when one line for "enough" is
         turned off: quiet was asked for. greeted is set from the start when setup started the guard: its card says so."""
         import guard_ui
-        pid = None if self.greeted else next(iter(guard_ui.studio_windows()), None)
+        pid = None if self.greeted and self.informed else next(iter(guard_ui.studio_windows()), None)
         if pid is None: return
+        if not self.informed:                                                    # an update is said also by a guard that has no start line to say
+            self.informed = True
+            import guard_update
+            text = guard_update.news()
+            if text: self.greeted = True; self.card.line(text, 'ok', self.cfg['ok_seconds'] or DEFAULTS['ok_seconds'], pid, hold=True); return
+        if self.greeted: return
         self.greeted = True
         if self.cfg['ok_seconds'] and not self.card.is_open():
             self.card.line(f'Bambu Filament Guard {VERSION} is watching for sliced plates', 'ok', self.cfg['ok_seconds'], pid, hold=True)
@@ -2255,15 +2281,27 @@ class Guard:
         """A setting changed from the icon's menu. With config.json not writable (the guard's folder read-only, the file
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
-        try: self.keep(key, value)
+        try: self.keep(key, value); self.updates_off(key, None)
         except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
             log(f'setting {key} = {value}: not kept, {e}: in force until the guard stops')
-            self.say('This setting was not kept', [(False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
+            self.say('This setting was not kept', [*self.updates_off(key, value), (False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
         except OSError as e:
             log(f'setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): in force until the guard stops')
-            self.say('This setting was not kept', [(False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
+            self.say('This setting was not kept', [*self.updates_off(key, value), (False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
                                                    (None, 'The setting is in force until the guard stops; at its next start it is as config.json has it.')], 'warn')
         if self.tray: self.tray.refresh()
+
+    def updates_off(self, key, value):
+        """Updates turned off where config.json cannot be written are off all the same: the listener, another process that reads
+        that file alone, goes by this note. value None: config.json has it, and the note goes. Returns what a card has to add."""
+        if key != 'auto_update': return []
+        import guard_update
+        try:
+            if guard_update.kept().get('off') != (True if value is False else None): guard_update.keep(off=True if value is False else None)
+        except Exception as e:
+            log(f'that updates are off could not be noted either ({e.__class__.__name__}: {e})')
+            if value is False: return [(False, 'Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.')]
+        return []
 
     def toggle_warning(self, status):
         on = [s for s in self.popup_on() if s in SEVERITY and s != 'OK']     # a name that is no result is not written back: config.json would not be taken with it
@@ -2274,8 +2312,16 @@ class Guard:
         installed from another folder): removed from here, that copy no longer started with Windows. As for uninstall,
         only a shortcut that points into this folder is removed; another is left alone, and a card says so."""
         starts = autostart()
-        if starts is None: make_shortcut()
-        elif starts is True: os.remove(STARTUP_LNK)
+        if starts is None or (starts is True and switched_off()):               # asked for here, so Windows' own switch goes on too
+            make_shortcut()
+            if switched_off(): approval(bytes([2] + [0] * 11))
+            with contextlib.suppress(FileNotFoundError): os.remove(os.path.join(STATE_DIR, 'stop-listening'))
+            start(start_line=False)
+            if listening():                                                      # unticked a moment ago, it may have read that and be ending
+                threading.Thread(target=lambda: (time.sleep(2 * LISTEN_EVERY), start(start_line=False)), daemon=True).start()
+        elif starts is True:                                                     # the listener goes too, else the guard still came with Bambu Studio until the next logon
+            os.remove(STARTUP_LNK)
+            if listening(): open(os.path.join(STATE_DIR, 'stop-listening'), 'w').close()
         else: self.card.note('The Startup shortcut was left alone', [(None, 'Where it points could not be read, so it was not removed.')] if not starts else [
             (None, f"It starts another copy of the guard, in {starts}: that copy's own menu, or its Uninstall.cmd, removes it."),
             (None, 'To have this copy start with Windows in its place, install it: Install.cmd in its folder, or "install".')])
@@ -2315,7 +2361,7 @@ class Guard:
                     if profile is None: log(f"{title}, {words or 'a plate'}: no per-layer profile ({'; '.join(why)}): a print of it is not counted while it runs")
                 except Exception as e:                                           # the profile is extra: whatever happens to the file, the slice is remembered
                     log(f'{title}, {words or "a plate"}: no per-layer profile ({e.__class__.__name__}: {e}): a print of it is not counted while it runs')
-            remember_slice(title, plate_no, plate, profile, named)
+            remember_slice(title, plate_no, plate, profile, named, made=written(path) or None)
 
     def poll_seconds(self):
         """The watcher's pause between two looks: poll_seconds, or the default when that is no positive number ("2" ended
@@ -2328,12 +2374,13 @@ class Guard:
         happens in a round ends it, its pause included: without this thread no slice is checked and the stop flag is
         never seen, while the icon stays. It notes itself as `watcher`, and pump starts another should it end all the same."""
         self.watcher = threading.current_thread()
-        watcher, stop_flag, told = None, os.path.join(STATE_DIR, 'stop'), set()
+        watcher, stop_flag, told, looked = None, os.path.join(STATE_DIR, 'stop'), set(), False
         while not self.stopping.is_set():
             try:
                 try:
                     if os.path.exists(stop_flag): self.stopping.set(); break
                     watcher = watcher or Watcher()
+                    if not looked: looked = True; self.catch_up(watcher)
                     for path, plate in watcher.new_plates():
                         if os.path.exists(stop_flag): self.stopping.set(); break  # between plates too: "slice all" is a check of seconds for each, and a stop waits 10 s
                         try: self.take_slice(path, plate)
@@ -2349,20 +2396,59 @@ class Guard:
             except Exception as e:                                               # the watcher outlives any one bad file or network hiccup
                 log(f'error: {e.__class__.__name__}: {e}')
 
+    def catch_up(self, watcher):
+        """What happened before this guard started, once, on the watcher's thread: the plates the open Bambu Studio copies
+        have sliced are remembered with the time each was made, without a card, and each printer is asked what it
+        prints. A plate sliced before the guard started and sent after it would else be counted by an earlier slice."""
+        import guard_ui, guard_ledger
+        threading.Thread(target=guard_ledger.look_at_printers, args=(self.cfg,), daemon=True).start()   # a printer that is off takes seconds, and slices are waiting
+        try: open_now = set(guard_ui.studio_windows())
+        except Exception: open_now = set()
+        for path in sorted((p for p in watcher.done if studio_pid(p) in open_now), key=written)[-SEND_MOST:]:
+            if self.stopping.is_set(): return
+            try:
+                plate = plate_at(path)
+                if not plate or not plate['filaments']: continue
+                title, number = project_title(path), plate_number(path)
+                needs = {'title': title, 'layers': plate.get('layers'), 'filaments': plate['filaments']}
+                if any(s['title'] == title and s.get('plate') == number and s.get('profile') and guard_ledger.alike(s, needs) for s in load_state().get('slices', [])): continue
+                with open(path, 'rb') as f: profile = layer_profile(f, plate)
+                remember_slice(title, number, plate, profile, plate_project(path), made=written(path))
+            except Exception as e: log(f'{path}: sliced before the guard started, and not remembered: {e.__class__.__name__}: {e}')
+
     def look_around(self):
-        """Every 0.4 s on the Tk thread: has "Send print job" opened? Is Bambu Studio running (then the icon shows)?
-        Does a printer with entered amounts need following?"""
+        """Every 0.4 s on the Tk thread: has "Send print job" opened? Is Bambu Studio running (then the icon shows; and
+        the guard goes when it has closed)? Does a printer with entered amounts need following?"""
         import guard_ui, guard_ledger
         dialogs = guard_ui.send_dialogs()
         for handle, pid in dialogs.items():
-            if handle not in self.sending and self.cfg['at_send'] and not self.paused: self.check_newest(pid, beside=handle)
+            if handle in self.sending: continue
+            if self.cfg['at_send'] and not self.paused: self.check_newest(pid, beside=handle)
+            else: guard_ledger.sends_unknown()
         self.sending = set(dialogs)
-        if self.ticks % 5 == 0 and self.tray: self.tray.visible(bool(guard_ui.studio_windows()))
+        if self.ticks % 5 == 0:
+            is_open = bool(guard_ui.studio_windows())
+            if self.tray: self.tray.visible(is_open)
+            self.go_with_studio(is_open)
         if self.ticks % 5 == 0: self.greet()
         if self.ticks % 25 == 1:
             for serial in guard_ledger.followed(self.cfg):
                 if serial not in self.jobs or not self.jobs[serial].is_alive():
                     self.jobs[serial] = guard_ledger.JobWatch(serial, self.cfg); self.jobs[serial].start()
+
+    def go_with_studio(self, is_open):
+        """Ends the guard when Bambu Studio has closed: CLOSE_AFTER seconds later, so that one started again at once keeps
+        its guard, and not before a print that is followed has been recorded (JobWatch.at_work). Only where the listener
+        runs, or ran when this guard began: without it nothing would start the guard again with Bambu Studio."""
+        if is_open: self.away = None; return
+        self.listened = self.listened or listening()
+        if not self.listened: return
+        now = time.monotonic(); self.away = self.away or now
+        if now - self.away < CLOSE_AFTER: return
+        if any(job.at_work() for job in self.jobs.values()):
+            if 'at work' not in self.told: self.told.add('at work'); log('Bambu Studio has closed: the guard goes when the print it follows is over')
+            return
+        log('Bambu Studio has closed'); self.closed = True; self.stopping.set()
 
     def pump(self):
         if self.stopping.is_set(): self.root.quit(); return
@@ -2385,6 +2471,7 @@ class Guard:
         try: self.root.after(400, self.pump); self.root.mainloop()
         finally:                                              # whatever ended the loop: the icon's thread is no daemon, and left running it kept a dead guard looking alive
             if self.tray: self.tray.stop()
+            if 'guard_nozzle' in sys.modules: sys.modules['guard_nozzle'].stop()     # a comparison under way: its slicer would run on without the guard
             for job in self.jobs.values(): job.stopped.set()
 
 
@@ -2393,22 +2480,27 @@ def sole_guard(name=MUTEX):
     handle, or None when another process holds it (0 when Windows made none: the guard runs all the same)."""
     k32 = ctypes.WinDLL('kernel32', use_last_error=True); k32.CreateMutexW.restype = ctypes.c_void_p
     handle = k32.CreateMutexW(None, False, name)
-    return None if ctypes.get_last_error() == 183 else handle or 0               # ERROR_ALREADY_EXISTS: one guard is enough
+    if ctypes.get_last_error() != 183: return handle or 0
+    let_go(handle)                                                               # ERROR_ALREADY_EXISTS: one guard is enough. Kept open, this handle would hold the name when the other has gone
+    return None
 
 def let_go(handle):
     """Gives back a mutex sole_guard made: the name is free for the next process as soon as no handle to it is open."""
     if handle: ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 def watch(start_line=True):
-    handle = None
+    handle = guard = None
     try:
         handle = sole_guard()
         if handle is None: return 0
         import guard_ui
         os.makedirs(STATE_DIR, exist_ok=True)
         stop_flag = os.path.join(STATE_DIR, 'stop')
-        if os.path.exists(stop_flag): os.remove(stop_flag)
-        with open(os.path.join(STATE_DIR, 'guard.pid'), 'w', encoding='utf-8') as f: f.write(f'{os.getpid()}\n{HERE}\n')   # the folder: for uninstall (guard_folder)
+        if os.path.exists(stop_flag):
+            if listening() or os.path.getmtime(stop_flag) > BEGAN: return 0      # it is for this guard too, asked while it was starting
+            os.remove(stop_flag)
+        note_folder(); renew_shortcut()
+        update_state(lambda st: st.__setitem__('since', time.time()))            # from now on the guard sees what is sliced and what the printers start
         guard = Guard(load_config(), guard_ui.make_root()); guard.greeted = not start_line
         note = settings_note(guard.cfg)
         if note: guard.todo.put(lambda: guard.card.note(*note))                  # the guard runs on defaults the user did not choose: said at once, not only in the log
@@ -2416,11 +2508,62 @@ def watch(start_line=True):
         threading.Thread(target=guard.watch_slices, daemon=True).start()
         guard.loop()
         log('stopped')
+        with contextlib.suppress(OSError): update_state(lambda st: st.__setitem__('until', time.time()))   # a job first seen by a command after this was not seen to start
         return 0
     except Exception as e:                   # pythonw has no console: without this line, a guard that Tk, the icon or a file ended at its start left no trace
         at = traceback.extract_tb(e.__traceback__)[-1]
         log(f'the guard has stopped on an error: {e.__class__.__name__}: {e} ({os.path.basename(at.filename)}, line {at.lineno})')
         return 1
+    finally:
+        let_go(handle)
+        # The listener saw Bambu Studio open again while this guard still held its mutex, and started none.
+        if handle is not None and guard and guard.closed and studio_open(): start_guard(start_line=False)
+
+def note_folder():
+    """Notes this process and the folder it runs from, for uninstall (guard_folder)."""
+    with open(os.path.join(STATE_DIR, 'guard.pid'), 'w', encoding='utf-8') as f: f.write(f'{os.getpid()}\n{HERE}\n')
+
+def renew_shortcut():
+    """A shortcut of this copy made before 1.5.0 starts the guard itself, which then neither closes with Bambu Studio nor
+    updates itself: it is made to start the listener, and that is started. For files updated without `install`."""
+    try:
+        if not listening() and autostart() is True and shell_link(STARTUP_LNK)[1].split()[-1:] == ['watch']: make_shortcut(); start(start_line=False)
+    except (OSError, ValueError, AttributeError) as e: log(f'the Startup shortcut could not be renewed: {e.__class__.__name__}: {e}')
+
+def studio_open():
+    import guard_ui
+    return bool(guard_ui.studio_windows())
+
+def listen(start_line=True):
+    """What the Startup shortcut runs: waits for Bambu Studio, and starts the guard when it opens. The guard ends by itself
+    when Bambu Studio closes (Guard.go_with_studio). It is started on the change from closed to open, not whenever none
+    runs: a guard that was quit from its menu stays away until Bambu Studio is next opened. start_line: the first guard
+    says that it runs. While Bambu Studio is closed, the listener also sees to updates (guard_update)."""
+    handle = sole_guard(LISTENER)
+    if handle is None: return 0
+    flags = [os.path.join(STATE_DIR, name) for name in ('stop', 'stop-listening')]
+    was_open, said, updater = False, set(), None
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        for flag in flags:
+            with contextlib.suppress(FileNotFoundError): os.remove(flag)
+        note_folder(); log(f'waiting for Bambu Studio (pid {os.getpid()}, guard {VERSION})')
+        while not any(map(os.path.exists, flags)):
+            try:
+                now_open = studio_open()
+                if now_open and not was_open: start_guard(start_line); start_line = False
+                was_open = now_open
+                if updater is None:
+                    import guard_update
+                    updater = guard_update.Updater()
+                updater.look(idle=not now_open and not guard_runs())
+            except Exception as e:                                               # said once each: a listener that ended would leave no guard until the next logon
+                what = f'{e.__class__.__name__}: {e}'
+                if what not in said: said.add(what); log(f'the listener goes on after an error: {what}')
+            time.sleep(LISTEN_EVERY)
+        with contextlib.suppress(FileNotFoundError): os.remove(flags[1])
+        log('no longer waiting for Bambu Studio')
+        return 0
     finally: let_go(handle)
 
 def guard_folder():
@@ -2452,18 +2595,58 @@ def starts_here():
     except OSError: return False
     mark = (STARTUP_LNK, st.st_mtime_ns, st.st_size)
     if _STARTS[0] != mark: _STARTS[:] = [mark, autostart() is True]
-    return _STARTS[1]
+    return _STARTS[1] and not switched_off()
 
-def is_running():
-    import ctypes
-    h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, MUTEX)                # SYNCHRONIZE
+APPROVED = r'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
+
+def approval(new=None):
+    """Windows' own switch for the Startup shortcut (Task Manager, Startup apps): its value in the registry, None where there
+    is none. new: writes that value."""
+    try:
+        import winreg
+        name = os.path.basename(STARTUP_LNK)
+        if new is not None:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as key: winreg.SetValueEx(key, name, 0, winreg.REG_BINARY, new)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED) as key: return winreg.QueryValueEx(key, name)[0]
+    except (OSError, ImportError): return None
+
+def switched_off():
+    """Has the user switched the shortcut off in Windows? It is then there, and Windows does not start it: from 2026-12-23
+    the guard did not run, and "status" said that it starts automatically. The first byte is even for on, odd for off."""
+    value = approval()
+    return bool(value) and value[0] % 2 == 1
+
+SWITCHED_OFF = 'It will not start with Windows: it is switched off in Task Manager, Startup apps. Switch it on there, or tick "Start automatically" in the icon\'s menu.'
+
+def held_by_one(name):
+    h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, name)                 # SYNCHRONIZE
     if h: ctypes.windll.kernel32.CloseHandle(h)
     return bool(h)
 
-def stop(wait=10.0):
-    """Asks the running guard to stop and waits for it to go: 'not running', 'stopped', or 'still running' after `wait`
+def guard_runs():
+    """Does the guard itself run: the one that checks and counts, while Bambu Studio is open?"""
+    return held_by_one(MUTEX)
+
+def listening():
+    """Does the listener run, which starts the guard with Bambu Studio?"""
+    return held_by_one(LISTENER)
+
+def is_running():
+    """Is there anything of the guard to stop: the guard or its listener?"""
+    return guard_runs() or listening()
+
+def let_update_end():
+    """Waits for an update under way, two minutes at most. It stops and starts the listener and moves the shortcut itself: asked
+    in the middle of it, "stop" found nothing to stop, and then one came."""
+    for _ in range(480):
+        if not held_by_one(UPDATING): return
+        time.sleep(0.25)
+
+def stop(wait=10.0, update=True):
+    """Asks the running guard and its listener to stop and waits for both to go: 'not running', 'stopped', or 'still running' after `wait`
     seconds. It is asked by the stop flag, which its watcher looks for between plates: a guard in the middle of a check
     (some 13 s for a printer that is off, and "slice all" brings several) goes when that ends, and the flag stands."""
+    if update: let_update_end()
     if not is_running(): return 'not running'
     open(os.path.join(STATE_DIR, 'stop'), 'w').close()
     for _ in range(int(wait * 4)):
@@ -2525,9 +2708,11 @@ def selftest_lines(cfg, out):
     out.append((True if cfg.get('learn') else None, f"Learning from prints is {'on' if cfg.get('learn') else 'off'}: {len(jobs)} tray record(s) of past prints, "
                 f"{sum(1 for j in jobs if j.get('sound'))} sound (\"learned\" says more)"))
     out.append((True, 'Bambu Studio is running: the card shows in its window') if guard_ui.studio_windows() else (None, 'Bambu Studio is not running: the card shows when it is'))
-    out.append((True, 'The guard is running') if is_running() else (False, 'The guard is not running: "install" starts it'))
+    out.append((True, 'The guard is running') if guard_runs() else (True, 'The guard waits for Bambu Studio to open') if is_running() else (False, 'The guard is not running: "install" starts it'))
+    import guard_update
+    out.append(guard_update.words())
     starts = autostart()
-    out.append((None, 'It does not start automatically') if starts is None else (True, 'It starts automatically') if starts is True
+    out.append((None, 'It does not start automatically') if starts is None else (None, SWITCHED_OFF) if starts is True and switched_off() else (True, 'It starts automatically') if starts is True
                else (None, f'It starts another copy, in {starts}' if starts else 'A Startup shortcut is there, but where it points cannot be read'))
 
 
@@ -2541,9 +2726,15 @@ def own_command(*args):
     """The command line that runs this guard without a console: pythonw (the one beside the running Python) and this script."""
     return [pythonw(), os.path.abspath(__file__), *args]
 
+def spawn(cmd, folder):
+    return subprocess.Popen(cmd, cwd=folder, close_fds=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+
 def start(start_line=True):
-    if is_running(): return
-    subprocess.Popen(own_command('watch', *([] if start_line else ['--no-start-line'])), cwd=HERE, close_fds=True, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+    """Starts the listener, which starts the guard as soon as Bambu Studio is open."""
+    if not listening(): spawn(own_command('listen', *([] if start_line else ['--no-start-line'])), HERE)
+
+def start_guard(start_line=True):
+    if not guard_runs(): spawn(own_command('watch', *([] if start_line else ['--no-start-line'])), HERE)
 
 def shell_link(lnk, make=None):
     """Makes a shortcut file (make: the program, its arguments, the folder it starts in, a description) or reads one,
@@ -2583,10 +2774,12 @@ def shortcut_folder():
     try: return shell_link(STARTUP_LNK)[2]
     except (OSError, ValueError, AttributeError): return ''
 
+SHORTCUT_SAYS = 'Warns when the loaded spools do not hold enough filament for a sliced print'
+
 def make_shortcut():
-    """The Startup shortcut. The guard starts with Windows and waits; its icon shows while Bambu Studio runs."""
-    cmd = own_command('watch')
-    shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, 'Warns when the loaded spools do not hold enough filament for a sliced print'))
+    """The Startup shortcut. It starts the listener, which waits for Bambu Studio and starts the guard with it."""
+    cmd = own_command('listen')
+    shell_link(STARTUP_LNK, (cmd[0], subprocess.list2cmdline(cmd[1:]), HERE, SHORTCUT_SAYS))
 
 def no_printer_yet():
     """What keeps every plate from being checked however well the guard is installed, as a line for setup's card and for
@@ -2636,7 +2829,10 @@ def install(start_line=True):
         time.sleep(1.5); ours = is_running()                                     # still there after its start: one that Tk or the icon ended at once does not run
         print('watcher running' if ours else f'watcher did NOT start: {logfile} may say why, or run it with "watch" to see')
         if not ours: said.append((False, f'The guard did not start. The log may say why: {logfile}.'))
-    else: said.append((False, f"The guard that was already running{f' (from {was})' if was else ''} has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again."))
+    else:
+        start(start_line)                                                        # its listener may have ended, and the next Bambu Studio is this copy's
+        said.append((False, f"The guard that was already running{f' (from {was})' if was else ''} has not stopped, and is still the one that runs. Quit it from its icon's menu, then open Install.cmd again."))
+    if not shortcut and switched_off(): said.append((False, SWITCHED_OFF))
     if shortcut: said.append((False, ('It runs now but will not start with Windows: ' if ours else 'It will not start with Windows: ') + shortcut + '.'))
     for mark, text in said: print(text)
     return ours, said
@@ -2646,7 +2842,7 @@ def uninstall():
     running guard for the Windows user: after an update unzipped beside the old copy and installed, both are the new
     copy's, and the uninstall of the old folder took them, so that no guard ran from then on. What is another folder's,
     or cannot be told, is left alone and named."""
-    points, runs = shortcut_folder(), guard_folder()
+    let_update_end(); points, runs = shortcut_folder(), guard_folder()
     if not os.path.exists(STARTUP_LNK): print('no Startup shortcut')
     elif here(points): os.remove(STARTUP_LNK); print('shortcut removed')
     elif points: print(f'the Startup shortcut starts the guard in {points}, not this copy: left alone')
@@ -2655,7 +2851,7 @@ def uninstall():
     elif here(runs): print(STOP_WORDS[stop()])
     elif runs: print(f'the running guard was started from {runs}, not from this folder: left alone ("stop" stops it)')
     else: print('it is not known from which folder the running guard was started: left alone ("stop" stops it)')
-    print(f'settings, entered amounts, what was learned and the log stay in {STATE_DIR}: delete it, and this folder, to remove every trace')
+    print(f'settings, entered amounts, what was learned and the log stay in {STATE_DIR}: delete it, this folder, and the version before (this folder\'s name with .previous) where there is one, to remove every trace')
 
 def setup():
     """Install, and say so on a card: for someone who started the packaged guard with a double click and sees no console.
@@ -2666,6 +2862,7 @@ def setup():
     finds it held leaves; the line of the first is on the screen."""
     plain_output()                                                               # pythonw has no console to print to
     mutex = sole_guard(MUTEX + '-setup')
+    while mutex is None and held_by_one(UPDATING): time.sleep(0.5); mutex = sole_guard(MUTEX + '-setup')   # an update holds it for a minute; then this install follows
     if mutex is None: return 0
     def installed(start_line=False):         # no console shows it: whatever kept install from its end is said on the card, and in the log
         try: return install(start_line)
@@ -2722,6 +2919,19 @@ def check_all(path, cfg, times=1, seen=None, found=None):
     cut = [label for label, plate in found if not plate]
     if cut: return unread(title, f"the G-code of {', '.join(cut)} is not complete in the file: what all plates need together cannot be told", times)
     return evaluate(plates_together([plate for _, plate in found]), cfg, title, times, seen)
+
+def check_sliced(path, cfg):
+    """The answer for all plates of the project Bambu Studio has open, together: those sliced in the session `path`, one
+    plate's temporary G-code, belongs to. check_all reads a file that holds every plate; given the G-code of one, it
+    answered for that one alone, "enough" for 30 g where the project needs 430 g."""
+    paths = sorted((p for p in temp_gcodes() if os.path.dirname(p) == os.path.dirname(path)), key=lambda p: plate_number(p) or 0) or [path]
+    plates = [(p, plate_at(p)) for p in paths]
+    title = f"{project_title(path)}: {len(paths)} sliced plate{'s' if len(paths) != 1 else ''} together"
+    cut = [plate_words(plate_project(p)) or os.path.basename(p) for p, plate in plates if plate is None]
+    if cut: return unread(title, f"the G-code of {', '.join(cut)} cannot be read: what all plates need together cannot be told")
+    used = [plate for _, plate in plates if plate['filaments']]
+    if not used: return unread(title, 'no sliced plate uses filament')
+    return evaluate(plates_together(used), cfg, title)
 
 def number_of_plate(text):
     """--plate of compare-nozzles: a plate of the project, counted from 1 as Bambu Studio shows them."""
@@ -2782,24 +2992,33 @@ def main(argv=None):
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')
     c.add_argument('--all', action='store_true', help='only all plates of the file together, as one ("Print all plates")')
     n = sub.add_parser('compare-nozzles'); n.add_argument('file', nargs='?'); n.add_argument('--plate', type=number_of_plate); n.add_argument('--json', action='store_true')
-    sub.add_parser('watch').add_argument('--no-start-line', action='store_true')
+    for name in ('watch', 'listen'): sub.add_parser(name).add_argument('--no-start-line', action='store_true')
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
     forgets.add_argument('--forget-weigh', metavar='TRAY', help="take back that tray's latest weigh-in (e.g. C3): the rest of what was learned stays")
     forgets.add_argument('--forget-dry', metavar='TRAY', help="take back that tray's latest run-dry (e.g. C3), when it was none: the rest of what was learned stays")
     learned.add_argument('--printer', help='with --forget TRAY, --forget-weigh TRAY or --forget-dry TRAY: the printer, by model, serial or the last four characters of its serial, when more than one has that tray; with --forget alone: forget that printer only')
+    sub.add_parser('starts'); sub.add_parser('swap').add_argument('folder')     # for an update (guard_update.py), not for a person
     for name in ('install', 'uninstall', 'setup', 'status', 'stop', 'trays', 'selftest'): sub.add_parser(name)
     try: a = ap.parse_args(argv)
     except SystemExit as e: raise SystemExit(3 if e.code == 2 else e.code)        # argparse ends a command line it cannot read with 2, which is "not enough" to a script that gates on `check`
     if a.cmd == 'watch': return watch(start_line=not a.no_start_line)
-    if a.cmd == 'install': return 0 if install()[0] else 1
+    if a.cmd == 'listen': return listen(start_line=not a.no_start_line)
+    if a.cmd in ('starts', 'swap'):
+        import guard_update
+        return guard_update.starts() if a.cmd == 'starts' else guard_update.swap(a.folder)
+    if a.cmd == 'install':
+        let_update_end(); mutex = sole_guard(MUTEX + '-setup')                    # as setup: no update, and no other install, beside it
+        if mutex is None: print('another install is under way'); return 1
+        try: return 0 if install()[0] else 1
+        finally: let_go(mutex)
     if a.cmd == 'uninstall': return uninstall()
     if a.cmd == 'setup': return setup()
     if a.cmd == 'stop': print(STOP_WORDS[stop()]); return 0
     if a.cmd == 'status':
         starts = autostart()
-        print('watcher running' if is_running() else 'watcher not running', '| starts automatically:',
-              'no' if starts is None else 'yes' if starts is True else f'another copy, in {starts}' if starts else 'a shortcut that cannot be read', '| log:', os.path.join(STATE_DIR, 'guard.log'))
+        print('watcher running' if guard_runs() else 'watcher running (waiting for Bambu Studio to open)' if is_running() else 'watcher not running', '| starts automatically:',
+              'no' if starts is None else 'no, switched off in Task Manager, Startup apps' if starts is True and switched_off() else 'yes' if starts is True else f'another copy, in {starts}' if starts else 'a shortcut that cannot be read', '| log:', os.path.join(STATE_DIR, 'guard.log'))
         return 0
     cfg = load_config()
     if a.cmd == 'selftest':

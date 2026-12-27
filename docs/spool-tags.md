@@ -1,5 +1,7 @@
 # Spool tags the guard can write
 
+> **Not in use yet.** The code that reads and builds these tags is in the guard, and tested. No command, card button or reader calls it so far: today nothing on this page happens by itself. It describes what the tags are for.
+
 The guard reads how much is left on a Bambu spool from the spool's own RFID tag, through the printer. For any other spool there is nothing to read, so the amount is weighed and typed in once, and the guard counts it down from the prints it sees. Move that spool to another tray or another printer, re-weigh it, or let the guard miss a print, and the figure drifts.
 
 The obvious fix would be to write the amount back onto the spool's tag. On a Bambu spool that cannot be done. Its data is covered by an RSA-2048 signature made with a key only Bambu Lab holds, and the AMS checks that signature every time it reads a tag, so a tag with one byte changed is rejected. A Bambu tag can be read. It can never be updated.

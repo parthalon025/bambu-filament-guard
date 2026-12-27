@@ -871,7 +871,7 @@ class Card:
                        + (f"The printer reads {tray['reading']:.0f} g; from now on the guard counts this spool with no more than it held, and a spool weighed near empty "
                           'teaches it what the tray reads at empty. Before Save the spool must be back in its tray and read by the printer: Save asks the printer what the tray reads then.' if weigh else
                           'The guard counts down from this with every print it sees start; a print it cannot count makes the amount unknown again.'
-                          + (' The guard is not running: the amount is kept, and counted down only while the guard runs.' if self.alone and not fg.is_running() else '')),
+                          + (' The guard is not running: the amount is kept, and counted down only while the guard runs.' if self.alone and not fg.guard_runs() else '')),
                     'muted', FONT['small'], wrap=WRAP_DIALOG, row=1, column=0, columnspan=3, pady=(self.px(PAD['xs']), self.px(PAD['lg'])))
         last = self.empty_spool                                             # the last weight above 0; a config.json that holds anything else starts as a new one does
         if isinstance(last, bool) or not isinstance(last, (int, float)) or not 0 < last <= 5000: last = fg.DEFAULTS['empty_spool_g']
@@ -1104,9 +1104,12 @@ def badge_spools(res):
     return (str(len(trays)), 'muted') if trays else None
 
 def pair_text(p):
-    """One pair of the purge, as the insights give it: a dict, or a list of the two filaments and the grams."""
-    if isinstance(p, dict): return ', '.join(f'{k}: {v:g}' if number(v) is not None else f'{k}: {v}' for k, v in p.items())
-    return ' → '.join(str(x) for x in p[:2]) + (f' ({p[2]:g} g)' if len(p) > 2 and number(p[2]) is not None else '') if isinstance(p, (list, tuple)) else str(p)
+    """One pair of the purge (guard_insights.purge), in words."""
+    return f"Filament {p['from']} → {p['to']}: {p['grams']:.{0 if p['grams'] >= 10 else 1}f} g"
+
+def inlets_text(inlets):
+    """The swaps of each inlet of the track switch (guard_insights.swaps), in words. The printer counts the inlets from 0."""
+    return ', '.join(f"{x['count']} through inlet {int(n) + 1 if str(n).isdigit() else n} ({', '.join(x['trays'])})" for n, x in inlets.items())
 
 def build_insights(parent, res, card):
     """The purge as a bar of the plate, the restock list as bars of the days left (a warning from RESTOCK_SOON), the
@@ -1158,7 +1161,7 @@ def build_insights(parent, res, card):
             lined(fact_row, PAD['xs'])
     if isinstance(swaps, dict) and number(swaps.get('count')) is not None:
         head('Track switch')
-        line(f"{swaps['count']:.0f} nozzle swap{'s' if swaps['count'] != 1 else ''} through the switch" + (f": {swaps['inlets']}" if swaps.get('inlets') else ''))
+        line(f"{swaps['count']:.0f} nozzle swap{'s' if swaps['count'] != 1 else ''} through the switch" + (f": {inlets_text(swaps['inlets'])}" if swaps.get('inlets') else ''))
 
 def badge_insights(res):
     ins = res.get('insights') or {}
@@ -1230,6 +1233,7 @@ class Tray:
                 Item('Reserve', Menu(*[Item(f'{p} % of the full spool', do(lambda p=p: g.set_option('spool_reserve_pct', p)),
                                             checked=lambda item, p=p: g.cfg['spool_reserve_pct'] == p, radio=True) for p in (2, 3, 5)])),
                 Item('Start automatically', do(g.toggle_autostart), checked=lambda item: fg.starts_here()),   # this copy's own shortcut: one that starts another copy is no tick here
+                option('Install updates automatically', 'auto_update', True, False),
                 Item('Forget what was learned…', do(g.forget_learned)))),      # asks first, and here: beside Quit, one slip of the mouse emptied the history
             Item('Pause checks', do(g.toggle_pause), checked=lambda item: g.paused),
             Menu.SEPARATOR,

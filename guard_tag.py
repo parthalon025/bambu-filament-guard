@@ -16,7 +16,7 @@ Two deliberate choices, both of which matter:
 
 2. **That copy is vendored, never fetched.** Reading it over the network at
    runtime would be the obvious implementation and it would be wrong here: the
-   guard promises it makes no internet connection. The file ships with the
+   guard reaches the internet for its own releases alone. The file ships with the
    code; ``SPEC_VERSION`` records which revision.
 
 Byte order is the trap. OpenTag3D integers are unsigned **big**-endian, the

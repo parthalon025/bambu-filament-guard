@@ -52,9 +52,9 @@ def full(monkeypatch):
                         {'kind': 'nozzle', 'level': 'danger', 'title': 'Wrong nozzle', 'detail': 'CF needs hardened steel.', 'tray': None, 'link': None}]
     res['spools'] = [{'label': 'C2', 'name': 'PLA Basic', 'type': 'PLA', 'colour': '#0A2989', 'grams': 420.0, 'humidity': 3, 'drying': {'temp': 55, 'hours': 8}, 'days_left': 21.0, 'nozzle': None, 'switch': True},
                      {'label': 'C3', 'name': 'PETG', 'type': 'PETG', 'colour': '#FFFFFF', 'grams': 90.0, 'humidity': None, 'nozzle': 'left'}]
-    res['insights'] = {'purge': {'share': 0.25, 'grams': 12.0, 'by_slot': {1: 12.0}, 'pairs': [[1, 2, 7.5]]},
+    res['insights'] = {'purge': {'share': 0.25, 'grams': 12.0, 'by_slot': {1: 12.0}, 'pairs': [{'from': 1, 'to': 2, 'grams': 7.5}]},
                        'restock': [{'label': 'C3', 'name': 'PETG', 'type': 'PETG', 'colour': '#FFFFFF', 'grams': 90.0, 'per_week': 60.0, 'days_left': 5.0, 'note': 'order now'}],
-                       'facts': [{'title': 'Nozzle wear', 'detail': '800 h on the left nozzle.', 'level': 'warn'}], 'swaps': {'count': 4, 'inlets': 'B'}}
+                       'facts': [{'title': 'Nozzle wear', 'detail': '800 h on the left nozzle.', 'level': 'warn'}], 'swaps': {'count': 4, 'inlets': {'0': {'count': 3, 'trays': ['B1', 'B2']}, '1': {'count': 1, 'trays': ['C3']}}}}
     return res
 
 def widgets(parent):
@@ -103,7 +103,7 @@ def test_the_tabs_show_their_data(root, monkeypatch):
     card.select('spools'); labels = texts(card, 'Label')
     assert 'either (track switch)' in labels and 'C3' in labels and '3 (dry 55 °C, 8 h)' in labels and '21 days' in labels and 'C2 + C3' in labels   # backup group
     card.select('insights'); labels = texts(card, 'Label')
-    assert '25 % of this plate is purged (12 g)' in labels and any('5 days left' in x for x in labels) and 'Nozzle wear' in labels and '4 nozzle swaps through the switch: B' in labels
+    assert '25 % of this plate is purged (12 g)' in labels and any('5 days left' in x for x in labels) and 'Nozzle wear' in labels and '4 nozzle swaps through the switch: 3 through inlet 1 (B1, B2), 1 through inlet 2 (C3)' in labels and 'Filament 1 → 2: 7.5 g' in labels
 
 
 def test_the_buttons_and_what_each_asks_the_guard_for(root, monkeypatch):
@@ -355,8 +355,8 @@ def test_act_tab_copy_and_all_plates(state, monkeypatch):
     guard.act('copy', res, 'check'); assert guard.root.clip == fg.report_text(res) and guard.card.told[-1][0] == 'Answer copied.'
     guard.act('copy', res, 'insights'); assert guard.root.clip == 'C3 PETG: 90 g left, 60 g a week, 5 days left (order now)'
     del res['insights']; guard.act('copy', res, 'insights'); assert guard.card.told[-1][0] == 'Nothing to copy.'
-    found = []                                                                                # the guard's own check_all, the one `check --all` runs
-    monkeypatch.setattr(fg, 'check_all', lambda path, cfg: (found.append(path), dict(res, title='All of Benchy'))[1])
+    found = []
+    monkeypatch.setattr(fg, 'check_sliced', lambda path, cfg: (found.append(path), dict(res, title='All of Benchy'))[1])
     monkeypatch.setattr(fg, 'newest_gcode', lambda pid=None: 'plate.gcode')
     guard.act('all_plates', res); queued(guard)
     assert found == ['plate.gcode'] and guard.card.res['title'] == 'All of Benchy'
@@ -373,6 +373,14 @@ def test_apply_fills_send_print_job_when_it_is_open_and_says_what_it_could_not(s
     text, tone = guard.card.told[-1]
     assert 'Put into "Send print job": 1 -> C3' in text and 'pick by hand: 2 -> B3 (tray not offered)' in text and 'Send is yours to press' in text and tone == 'warn'
     assert fg.load_state()['advice']['Benchy']['plan'] == [{'slot': 1, 'tray': 'C3'}] and fg.load_state()['advice']['Benchy']['filled'] is True
+
+
+def test_apply_does_not_set_trays_the_fresh_check_no_longer_recommends(state, monkeypatch):
+    """The card recommends C3, which has gone down to 20 g since: the old advice was set in the dialog, in the tone of success."""
+    res = full(monkeypatch); guard = guard_with(); send = types.ModuleType('guard_send'); send.fill = lambda *a: pytest.fail('it set a tray')
+    monkeypatch.setitem(sys.modules, 'guard_send', send); monkeypatch.setattr(guard_ui, 'send_dialogs', lambda: {77: 1}); running(monkeypatch, blue_reads(20))
+    guard.act('apply', res); queued(guard)
+    assert guard.card.told[-1] == ('There is no recommended plan for this plate.', 'warn')
 
 
 def test_apply_without_the_dialog_shows_the_trays_and_presses_nothing(state, monkeypatch):

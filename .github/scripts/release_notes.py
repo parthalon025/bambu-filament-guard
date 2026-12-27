@@ -44,11 +44,13 @@ The changes of every version are in [CHANGELOG.md](https://github.com/parthalon0
 ## Install, without Python
 
 1. Download `{name}` below and unzip it into a folder of your own where it can stay, inside your user folder: the guard runs from that folder and is started from it each time you log on.
-2. Open `Install.cmd`. The guard starts now and with Windows; `Uninstall.cmd` removes it.
+2. Open `Install.cmd`. From then on the guard opens and closes with Bambu Studio; `Uninstall.cmd` removes it.
 
-Windows may ask twice at the first start. "Windows protected your PC": the file came from the internet and is not signed; choose "More info", then "Run anyway". Windows Firewall, about "Python": allow it on private networks; the guard listens there for your printer announcing its address, and makes no internet connection.
+Windows may ask twice at the first start. "Windows protected your PC": the file came from the internet and is not signed; choose "More info", then "Run anyway". Windows Firewall, about "Python": allow it on private networks; the guard listens there for your printer announcing its address, and its one internet connection is to GitHub, for new versions of itself.
 
 ## Updating
+
+From 1.5.0 the guard installs new versions by itself, while Bambu Studio is closed; Settings, "Install updates automatically" in its icon's menu, turns that off. From 1.4.0 and earlier, or by hand:
 
 1. Quit the old guard from its icon's menu, or leave it running: the new `Install.cmd` stops it. Do not run the old `Uninstall.cmd`.
 2. Unzip the new version into a new folder inside your user folder and open its `Install.cmd`.

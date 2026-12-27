@@ -19,10 +19,11 @@ only the keys it sets itself, and the project's own values stand for the rest. T
 0.42 mm lines and 0.24 mm layers under the 0.6 profile's speeds, and read 8 h 51 m against 5 h 56 m for the 0.4. A
 complete file is taken whole. What a slice's G-code says it was sliced with (nozzle, layer height, line width) is checked
 against what was given, and a slice that did not take its settings is not shown."""
-import os, re, sys, json, glob, time, shutil, zipfile, tempfile, subprocess
+import os, re, sys, json, glob, time, shutil, zipfile, tempfile, threading, subprocess
 import filament_guard as fg
 
 SIZES = ('0.2', '0.4', '0.6', '0.8')        # the nozzle sizes Bambu Lab makes for its printers: one Bambu Studio has no profile for is named
+AT_WORK, STOPPING = {}, threading.Event()    # {id of a comparison under way: its slicer's process, or None}; the guard is ending (stop)
 TIMEOUT = 600                               # seconds one slice may take: a large plate on a 0.2 nozzle takes minutes
 META = {'name', 'from', 'inherits', 'include', 'instantiation', 'setting_id', 'version', 'compatible_printers', 'compatible_printers_condition',
         'print_settings_id', 'printer_settings_id', 'filament_settings_id'}           # what names or places a profile: no setting to carry over
@@ -181,12 +182,16 @@ def run_slicer(exe, project, plate, files):
     'filaments': [...]}, settings files to slice with, or None for the project as it is."""
     out, started, run = tempfile.mkdtemp(prefix='bfg-slice-'), time.time(), None
     def failed(why): return {'seconds': None, 'grams': {}, 'error': why}
+    me = threading.get_ident()
     try:
+        if STOPPING.is_set(): return failed('the guard has stopped')
         command = [exe, '--slice', str(plate), '--outputdir', out]
         if files: command += ['--load-settings', f"{files['printer']};{files['process']}", '--load-filaments', ';'.join(files['filaments'])]
         try: run = subprocess.Popen(command + [project], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     creationflags=0x08000000 if os.name == 'nt' else 0)       # CREATE_NO_WINDOW: no console flashes up from the guard
         except OSError as e: return failed(f'Bambu Studio could not be started ({e.__class__.__name__}: {e})')
+        if me in AT_WORK: AT_WORK[me] = run
+        if STOPPING.is_set(): run.kill()                      # stop() came while it was being started
         try: code = run.wait(timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             run.kill(); run.wait()
@@ -210,6 +215,16 @@ def run_slicer(exe, project, plate, files):
     finally:
         shutil.rmtree(out, ignore_errors=True)
         if run is not None: tidy(run.pid, started)
+
+def stop(wait=10.0):
+    """The guard ends: the slicer of a comparison under way ends with it, and the comparison's thread is given the time to
+    take away what it and the slicer left in the temp folder. The slicer ran on by itself, for minutes, with no one to
+    read its result."""
+    STOPPING.set(); end = time.monotonic() + wait
+    while AT_WORK and time.monotonic() < end:
+        for run in list(AT_WORK.values()):
+            if run is not None and run.poll() is None: run.kill()
+        time.sleep(0.05)
 
 def tidy(pid, since):
     """Takes away the session folder Bambu Studio's command line leaves behind, <temp>/bamboo_model/<day>/<time>#<pid>#<n>:
@@ -272,7 +287,7 @@ def compare(project, plate, slicer, root):
     current, keys = str(config.get('printer_variant') or at(config.get('nozzle_diameter'), 0)), changed(config)
     out = {'project': project, 'title': re.sub(r'(\.gcode)?\.3mf$', '', os.path.basename(project), flags=re.I), 'plate': plate, 'printer': model, 'current': current,
            'saved_at': os.path.getmtime(project), 'changed': keys, 'rows': [], 'left_out': [], 'error': None, 'spools': None}
-    folder = tempfile.mkdtemp(prefix='bfg-nozzles-')
+    folder = tempfile.mkdtemp(prefix='bfg-nozzles-'); AT_WORK[threading.get_ident()] = None
     try:
         for size in sorted(set(SIZES) | set(machines), key=float):
             if size not in machines:
@@ -290,7 +305,7 @@ def compare(project, plate, slicer, root):
             out['rows'].append(row_of(slicer(project, plate, files), size, size == current, False, settings,
                                       number_of(settings['process'].get('layer_height')), number_of(settings['process'].get('line_width')), keys))
         out['rows'].append(row_of(slicer(project, plate, None), current, True, True, None, number_of(config.get('layer_height')), number_of(config.get('line_width')), keys))
-    finally: shutil.rmtree(folder, ignore_errors=True)
+    finally: shutil.rmtree(folder, ignore_errors=True); AT_WORK.pop(threading.get_ident(), None)
     base = next((r for r in out['rows'] if r['now'] and not r['as_saved'] and r['seconds']), None)
     for r in out['rows']:
         if base and r is not base and r['seconds'] is not None:

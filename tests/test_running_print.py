@@ -228,7 +228,7 @@ def test_three_slices_of_a_plate_are_kept_and_none_that_the_job_on_the_printer_m
     for g in (225.0, 100.0, 100.0, 125.0, 150.0): part(g)
     assert grams() == [150.0, 125.0, 100.0] and len(os.listdir(state / 'profiles')) == 3
     job = printing('RUNNING', [spool(0, 300)], layer=10, gcode_file='/data/Metadata/plate_1.gcode')
-    running(monkeypatch, job); fg.evaluate(needing(100), CFG, 'Part'); assert fg.load_state()['on']['SERIAL'] == {'name': 'Part', 'layers': 100}
+    running(monkeypatch, job); fg.evaluate(needing(100), CFG, 'Part'); on = fg.load_state()['on']['SERIAL']; assert (on['name'], on['layers']) == ('Part', 100)
     part(175.0); part(200.0); assert grams() == [200.0, 175.0, 150.0, 125.0, 100.0]      # any of them may be on the printer
     for n in range(30): part(10.0, title=f'Other {n}')
     slices = fg.load_state()['slices']
@@ -240,7 +240,7 @@ def test_the_follower_notes_the_job_on_the_printer_too(state):
     """A printer that is followed has its job noted at every look, also when no check reaches it."""
     part(225.0); gl.enter('SERIAL', {'label': 'A3', 'type': 'PLA', 'colour': '#101010'}, 500)
     watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(printing('RUNNING', [spool(2)], mapping=(2,), layer=1))
-    assert fg.load_state()['on'] == {'SERIAL': {'name': 'Part', 'layers': 100}}
+    on = fg.load_state()['on']; assert list(on) == ['SERIAL'] and (on['SERIAL']['name'], on['SERIAL']['layers']) == ('Part', 100)
     watch.see(printing('FINISH', [spool(2)], mapping=(2,), layer=100)); assert fg.load_state()['on'] == {}
 
 def test_a_job_is_matched_to_the_project_it_is_named_after(state):
@@ -298,7 +298,7 @@ def test_what_the_running_print_owes_a_tray_that_is_gone_is_taken_off_the_spools
     assert res['printer']['beyond'] == {'A1': 200} and "it needs 200 g more of A1's filament than the loaded spools hold" in fg.report_text(res)
     grey = check([{'id': '0'}, spool(1, 400, colour='202020', fid='GFA00')], 100, '#202020')      # no loaded spool is the job's filament: which one it goes on from cannot be told
     assert grey == ('UNKNOWN', {'A2': 400}, False, 'a print the guard could not count is drawing on A2')
-    part(300.0)                                                                                    # a slice kept by an earlier guard: it does not say what the filament is
+    fg.update_state(lambda st: st.pop('slices')); fg.update_state(lambda st: st.pop('on')); part(300.0)   # a slice kept by an earlier guard: it does not say what the filament is
     status, amounts, counted, note = check([{'id': '0'}, a2, red])
     assert (status, amounts, counted, note) == ('UNKNOWN', {'A2': 400}, False, 'a print the guard could not count is drawing on A2')
 
@@ -373,3 +373,66 @@ def test_the_running_print_is_taken_off_a_reading_by_what_the_reading_falls(stat
     row = fg.assess(fil(150.7), [c3], CFG)
     assert row['status'] == 'SHORT' and row['best'] == pytest.approx(152.96, abs=0.01) and 'C3 reads 700 g, of which the running print still needs 547 g' in row['note']
     assert [t['grams'] for t in fg.credit([dict(t) for t in trays], owed, None, 'J')] == [200, 200]
+
+# ---- issue 44: a slice made, or sent, after a job started is not what it prints
+
+def ONE(grams): return {'layers': 100, 'filaments': [{'slot': 1, 'grams': grams}]}
+
+def cut(plate, grams, made=None):
+    """Plate `plate` of the project "Part", sliced to need `grams` in 100 layers."""
+    fg.remember_slice('Part', plate, ONE(grams), kept({1: [0.0] + [grams / 100] * 100}), made=made)
+
+def beside_the_print(monkeypatch, **job):
+    """A 100 g plate checked while "Part" prints at layer 10 of 100 from A1, which reads 300 g: (its result, was the print counted?)."""
+    running(monkeypatch, printing('RUNNING', [spool(0, 300)], layer=10, **job)); res = fg.evaluate(needing(100), CFG, 'Other')
+    return res['rows'][0]['status'], res['printer']['counted']
+
+def test_a_send_after_the_print_started_does_not_change_how_it_is_counted(state, monkeypatch):
+    """225 g of plate 1 print. Plate 2 of the project (40 g, as many layers) is sliced and "Send print job" opens for it
+    alone: the running print was counted by plate 2, 36 g instead of 205 g, and a 100 g plate was "enough"."""
+    cut(1, 225.0); gl.note_send([('Part', 1, ONE(225.0))])
+    assert beside_the_print(monkeypatch) == ('SHORT', True)
+    cut(2, 40.0); gl.note_send([('Part', 2, ONE(40.0))])
+    assert beside_the_print(monkeypatch) == ('SHORT', True)
+
+def test_two_sends_that_may_each_have_started_the_print_count_the_one_that_needs_most(state, monkeypatch):
+    """Both plates were sent before the guard first looked at the printer: which of them prints cannot be told."""
+    cut(1, 225.0); gl.note_send([('Part', 1, ONE(225.0))], now=1000.0); cut(2, 40.0); gl.note_send([('Part', 2, ONE(40.0))], now=2000.0)
+    assert beside_the_print(monkeypatch) == ('SHORT', True)
+
+def test_the_send_after_the_printer_was_last_free_is_the_one_that_started_the_print(state, monkeypatch):
+    cut(1, 40.0); gl.note_send([('Part', 1, ONE(40.0))], now=1000.0)
+    running(monkeypatch, printing('FINISH', [spool(0, 300)])); fg.evaluate(needing(100), CFG, 'Other')       # the printer is free
+    cut(2, 225.0); gl.note_send([('Part', 2, ONE(225.0))])
+    assert beside_the_print(monkeypatch) == ('SHORT', True)
+    assert gl.match_slice('Part', 100, fg.load_state()['slices'], ['A1'], fg.load_state()['on']['SERIAL'])['plate'] == 2     # and learning knows which
+
+def test_a_print_that_ran_before_the_guard_watched_is_not_counted_by_a_later_slice(state, monkeypatch):
+    """The 225 g slice was made and sent with no guard running. The guard starts, and the plate is sliced again at 40 g:
+    the running print was counted by that slice, and a 100 g plate was "enough"."""
+    fg.update_state(lambda st: st.__setitem__('since', time.time()))                            # what the guard notes as it starts
+    running(monkeypatch, printing('RUNNING', [spool(0, 300)], layer=5)); gl.look_at_printers(CFG)
+    cut(1, 40.0)
+    assert beside_the_print(monkeypatch) == ('UNKNOWN', False)
+    assert 'before the guard watched' in gl.unmatched(dict(printing('RUNNING', [spool(0, 300)], layer=5), **{gl.NOTED: fg.load_state()['on']['SERIAL']}), fg.load_state()['slices'])
+
+def test_a_print_the_guard_saw_start_is_still_counted_after_the_guard_is_started_again(state, monkeypatch):
+    fg.update_state(lambda st: st.__setitem__('since', time.time() - 100))
+    running(monkeypatch, printing('IDLE', [spool(0, 300)])); gl.look_at_printers(CFG)
+    cut(1, 225.0); assert beside_the_print(monkeypatch) == ('SHORT', True)
+    fg.update_state(lambda st: st.__setitem__('since', time.time() + 1)); cut(1, 40.0, made=time.time() + 5)
+    assert beside_the_print(monkeypatch) == ('SHORT', True)
+
+def test_a_printer_that_names_every_job_alike_rules_out_no_slice(state, monkeypatch):
+    """In LAN-only mode every job has the key 0: a job seen before may have been followed by another of the same name."""
+    cut(1, 40.0); assert beside_the_print(monkeypatch, task='0') == ('OK', True)
+    cut(1, 225.0); assert beside_the_print(monkeypatch, task='0') == ('SHORT', True)
+
+def test_a_send_that_was_not_kept_lets_the_earlier_ones_go(state, monkeypatch):
+    """With checks paused the dialog opens for plate 1 and nothing of it is kept: the earlier send of plate 2 no longer says what prints."""
+    cut(1, 225.0); cut(2, 40.0); gl.note_send([('Part', 2, ONE(40.0))]); gl.sends_unknown()
+    assert beside_the_print(monkeypatch) == ('SHORT', True)
+
+def test_a_slice_made_again_unchanged_keeps_the_time_it_was_first_made(state):
+    cut(1, 225.0, made=1000.0); cut(1, 225.0, made=5000.0)
+    assert [s['made'] for s in fg.load_state()['slices']] == [1000.0]
