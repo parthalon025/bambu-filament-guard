@@ -1390,11 +1390,14 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
     try:
         import guard_ledger, guard_preflight
         trays, _ = trays_of(status)
+        status = dict(status); guard_ledger.note_job(printer['serial'], status)
+        guard_ledger.before_check(printer['serial'], status)
         guard_ledger.apply(trays, printer['serial'], has_spools(status))   # spools the printer cannot measure get the amount entered for them
         # The answer is for the moment this print could start: what the print running now still needs is not there for
         # it (see credit: an entered amount the ledger has not yet taken it off included).
-        status = dict(status); state = load_state(); guard_ledger.note_job(printer['serial'], status, state)
-        owed, counted = guard_ledger.owed(status, state.get('slices', []))
+        state = load_state()
+        since = guard_ledger.typed_since(state.get('spools', {}).get(printer['serial'], {}), guard_ledger.job_key(status))   # an amount entered during the print, which the ledger has not come to yet
+        owed, counted = guard_ledger.owed(status, state.get('slices', []), since)
         # What is owed to a tray that is no longer loaded: the print has gone on from another spool, of the filament the
         # slice names for that tray. Where it names none, or no loaded spool is of it, the print is not counted.
         absent = [l for l in owed if owed[l] and not any(t['label'] == l for t in trays)]

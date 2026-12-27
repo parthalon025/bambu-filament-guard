@@ -2,6 +2,13 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- An amount entered during a print no longer stays too high by what is printed before the guard's next look at the printer (#50): what the print needs is counted from the layer the printer was last seen at when the amount was entered. That gap was seconds while the printer was followed, and longer with the printer's first amount, when the guard has to connect first. A print that was over by that look has its rest taken off too, and when another print is running by then the amount is out of date.
+- A spool's amount entered again during a print has what the print will take from it by AMS auto refill, once its own tray has run out, taken off again (#51). It read 160 g where 130 g were going to be left, and a check could call a plate "enough" that was not.
+
 ## [1.5.1] - 2026-12-27
 
 ### Fixed

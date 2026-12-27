@@ -501,3 +501,84 @@ def test_a_print_the_guard_cannot_count_makes_the_entered_spools_it_may_go_on_fr
     assert row['status'] == 'SHORT' and 'A2 holds an unknown amount more' in row['note']          # A1 reads 0 g, and A2 is not counted
     assert book['A2']['why'] == 'a print the guard could not count drew on A1 and may have gone on from it'
     assert 'out of date: A2, which the print may go on from: what it draws on A1 cannot be told' in (state / 'guard.log').read_text()
+
+def typing(monkeypatch, spools, name='Part', mapping=(0,), **more):
+    """A printer whose print, "Part" unless named, draws on AMS A, for amounts entered during it. Returns four functions:
+    typed(label, grams); grams(label), the entry's, None once it is out of date; at(state, layer, task), the status, with
+    the spools as they are then; checked(status), {tray: grams} as a check counts the black PLA."""
+    typed = lambda label, grams: gl.enter('SERIAL', {'label': label, 'type': 'PLA', 'colour': '#101010'}, grams)
+    def grams(label): entry = fg.load_state()['spools']['SERIAL'][label]; return None if entry.get('stale') else round(entry['grams'], 2)
+    at = lambda state, layer=0, task='2': printing(state, spools, name=name, mapping=mapping, layer=layer, task=task, **more)
+    def checked(status): running(monkeypatch, status); return {t['label']: t['grams'] and round(t['grams'], 2) for t in fg.evaluate(needing(10), dict(CFG, learn=False), 'Next')['rows'][0]['trays']}
+    return typed, grams, at, checked
+
+def test_an_amount_entered_again_during_a_print_has_what_the_print_takes_from_it_after_its_own_tray_taken_off(state, monkeypatch):
+    """"Two" needs 90 g from A2, which holds 60 g, and 40 g from A1, the same filament: A1 will give 70 g (issue 51).
+    Entered again at the start, A1 comes to 130 g of its 200 g as when the print was counted, at the check that follows
+    and in the ledger; also when the amount was removed first. Entered again at layer 81, when the print has gone on to
+    A1 and needs 18 g and 8 g more, it has those taken off, and not what was printed before."""
+    fg.remember_slice('Two', 1, {'layers': 100, 'filaments': [{'slot': 1, 'grams': 90.0}, {'slot': 2, 'grams': 40.0}]}, kept({1: [0.0] + [.9] * 100, 2: [0.0] + [.4] * 100}))
+    typed, grams, at, checked = typing(monkeypatch, [spool(0), spool(1)], 'Two', (1, 0)); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+    typed('A2', 60); typed('A1', 200); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); assert (grams('A2'), grams('A1')) == (0, 130)
+    typed('A1', 200); assert checked(at('RUNNING', 1)) == {'A1': 130, 'A2': 0}
+    watch.see(at('RUNNING', 1)); assert grams('A1') == 130 and checked(at('RUNNING', 1)) == {'A1': 130, 'A2': 0}
+    typed('A1', None); typed('A1', 200); watch.see(at('RUNNING', 1)); assert grams('A1') == 130
+    watch.see(at('RUNNING', 81)); typed('A1', 156); watch.see(at('RUNNING', 81)); assert grams('A1') == 130
+    watch.see(at('FINISH', 100)); assert grams('A1') == 130
+
+def test_an_amount_entered_again_during_a_print_stands_where_the_backup_group_has_it(state, monkeypatch):
+    """A 100 g job on A1, which holds 20 g, goes on to A2 and then A3 (the printer's group). Counted with 10 g in A2, 70 g
+    come off A3. A2 is then weighed at 500 g: the print goes no further than A2, which has all 80 g taken off. A3 entered
+    again behind an A2 that gives its 10 g has the other 70 g taken off."""
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0), spool(1), spool(2)], home_flag=1 << 10, filam_bak=[0b111])
+    for label, g in (('A1', 20), ('A2', 10), ('A3', 200)): typed(label, g)
+    watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); assert (grams('A2'), grams('A3')) == (0, 130)
+    typed('A3', 200); watch.see(at('RUNNING', 1)); assert grams('A3') == 130
+    typed('A2', 500); assert checked(at('RUNNING', 1))['A2'] == 420 and grams('A2') == 420
+
+def test_an_amount_entered_again_after_the_tray_ran_out_is_lowered_though_another_spool_is_fuller_by_now(state, monkeypatch):
+    """The printer reports no backup groups. A1, measured, is empty; its 150 g job was counted off A2, the fullest at
+    200 g. A2 is weighed at 140 g at layer 41: A3, measured at 180 g, is the fuller of the two now, but the print may be
+    on A2 still. The 90 g left to print come off A2."""
+    part(150.0); typed, grams, at, checked = typing(monkeypatch, [spool(0, 0), spool(1), spool(2, 180)])
+    typed('A2', 200); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False)); watch.see(at('IDLE', task='1')); watch.see(at('RUNNING', 1)); assert grams('A2') == 50
+    watch.see(at('RUNNING', 41)); typed('A2', 140); assert checked(at('RUNNING', 41))['A2'] == 50
+    watch.see(at('RUNNING', 41)); assert grams('A2') == 50
+
+def test_an_amount_entered_during_a_print_loses_what_was_printed_before_the_next_look(state, monkeypatch):
+    """100 g in 100 layers. 200 g are entered with the printer last seen at layer 11, and the next look finds it at 31:
+    the 90 g from layer 11 on come off, not the 70 g from 31 on (issue 50). So they do at a check with no guard running."""
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)]); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+    checked(at('RUNNING', 11)); typed('A1', 200)                                          # the card of a check, and the printer's first amount
+    assert checked(at('RUNNING', 31)) == {'A1': 110} and grams('A1') == 200                  # nothing follows the printer: the check takes it off for itself
+    watch.see(at('RUNNING', 51)); assert grams('A1') == 110 and checked(at('RUNNING', 51)) == {'A1': 110}
+    watch.see(at('RUNNING', 61)); typed('A1', 150); watch.see(at('RUNNING', 63)); assert grams('A1') == 110   # followed: from the look before
+
+def test_the_first_amount_of_a_printer_last_seen_free_has_the_whole_print_taken_off(state, monkeypatch):
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)])
+    checked(at('IDLE', task='1')); typed('A1', 200)
+    gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(at('RUNNING', 9)); assert grams('A1') == 100
+
+def test_an_amount_entered_during_a_print_that_is_over_at_the_next_look(state, monkeypatch):
+    """The print was at layer 81 when 200 g were entered. Found finished, at a check or by the follower, it has the 20 g
+    from there on taken off, once. Another print on the printer then: how the first ended was not seen, and the amount
+    is out of date. An amount entered with the printer seen finished stands."""
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)]); look = lambda status: gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(status)
+    def entered(seen): fg.update_state(lambda st: [st.pop(k, None) for k in ('spools', 'jobs', 'ended', 'on', 'clear', 'followed')]); checked(seen); typed('A1', 200)
+    entered(at('RUNNING', 81)); look(at('FINISH', 100)); assert grams('A1') == 180
+    entered(at('RUNNING', 81)); assert checked(at('FINISH', 100)) == {'A1': 180}; look(at('FINISH', 100)); assert grams('A1') == 180
+    entered(at('RUNNING', 81)); look(at('RUNNING', 1, task='3')); assert grams('A1') is None
+    assert fg.load_state()['spools']['SERIAL']['A1']['why'] == 'the print that ran when it was entered was over before the guard looked at the printer'
+    entered(at('FINISH', 100)); look(at('FINISH', 100)); assert grams('A1') == 200
+
+def test_a_printer_that_names_every_job_alike_at_an_earlier_layer_runs_another_print(state, monkeypatch):
+    """A LAN-only printer was at layer 81 when 200 g were entered, and is at layer 5 at the next look: that is another run,
+    and what the first one drew was not seen. The amount is out of date. At a later layer it is taken for the same run; one
+    last seen ten minutes and more before the amount was entered may be any, and the whole print comes off."""
+    part(100.0); typed, grams, at, checked = typing(monkeypatch, [spool(0)]); look = lambda status: gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(status)
+    def entered(ago=0):
+        fg.update_state(lambda st: [st.pop(k, None) for k in ('spools', 'jobs', 'ended', 'on', 'followed')]); checked(at('RUNNING', 81, '0'))
+        fg.update_state(lambda st: st['on']['SERIAL'].update(seen=time.time() - ago)); typed('A1', 200)
+    entered(); look(at('RUNNING', 5, '0')); assert grams('A1') is None
+    entered(); look(at('RUNNING', 91, '0')); assert grams('A1') == 180
+    entered(ago=gl.GAP + 1); look(at('RUNNING', 91, '0')); assert grams('A1') == 100
