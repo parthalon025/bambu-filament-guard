@@ -39,8 +39,11 @@ def fetch(url, most):
     """The bytes at an HTTPS address, `most` at the most. The one place where the guard reaches the internet."""
     if not url.startswith('https://'): raise UpdateError('the address is not HTTPS')
     request = urllib.request.Request(url, headers={'User-Agent': 'BambuFilamentGuard', 'Accept': 'application/vnd.github+json, application/octet-stream'})
-    with urllib.request.build_opener(HttpsOnly).open(request, timeout=30) as answer: data = answer.read(most + 1)
+    with urllib.request.build_opener(HttpsOnly).open(request, timeout=30) as answer: data, told = answer.read(most + 1), answer.headers.get('Content-Length')
     if len(data) > most: raise UpdateError(f'the answer is larger than {most >> 20} MB')
+    # A read of a given size returns what came before the connection closed, without an error: a fault of the line, not a
+    # file that is not the published one, so no UpdateError, which would have the version refused.
+    if told and told.isdigit() and len(data) < int(told): raise ConnectionError(f'the download was cut short ({len(data)} of {told} bytes)')
     return data
 
 def number(version):
@@ -100,12 +103,17 @@ def kept():
     whether that is worth another try within the day; 'off', that updates were turned off where config.json could not
     be written; 'failed', the versions that did not start here; 'trying', the one
     being put in place; 'installed' and 'told', the one that was, and the one the card has told of."""
-    try: return fg.read_json(os.path.join(fg.STATE_DIR, 'update.json'), {})
+    try: return fg.read_json(kept_file(), {})
     except OSError: return {}
 
+def kept_file():
+    return os.path.join(fg.STATE_DIR, 'update.json')
+
 def keep(**change):
-    path = os.path.join(fg.STATE_DIR, 'update.json')
-    with fg.state_lock(): fg.write_json(path, {k: v for k, v in dict(fg.read_json(path, {}), **change).items() if v is not None})
+    """Changes update.json, and writes it only where that changes something. OSError when it cannot be read or written."""
+    with fg.state_lock():
+        held = fg.read_json(kept_file(), {}); new = {k: v for k, v in dict(held, **change).items() if v is not None}
+        if new != held: fg.write_json(kept_file(), new)
 
 def note(**change):
     """keep, where what follows must happen whether or not it can be kept."""
@@ -123,11 +131,12 @@ def root_of():
     return root if fg.packaged() and whole(root) else None
 
 def wanted():
-    """Is updating on? Read from config.json itself each time: the listener runs on while the guard's menu changes it. On only
-    where the file says so or says nothing of it. load_config puts the default, on, in the place of whatever it cannot
+    """Is updating on? Read from update.json and config.json themselves each time: the listener runs on while the guard's menu
+    changes them. On only where they say so or say nothing of it: an update.json that cannot be read (held by another
+    program) may hold the note that updates are off, and kept() reads it as one without. load_config puts the default, on, in the place of whatever it cannot
     use: "auto_update": "off", or a comma too many elsewhere in the file, and the guard went online all the same."""
     try:
-        if kept().get('off'): return False
+        if fg.read_json(kept_file(), {}).get('off'): return False
         with open(fg.CONFIG, encoding='utf-8-sig') as f: held = json.load(f)
     except FileNotFoundError: return True
     except (OSError, ValueError): return False
@@ -136,8 +145,10 @@ def wanted():
 
 class Updater:
     """The listener's side of it. look() is called every two seconds. The listener stays until the new version asks it to stop:
-    one that ended first left nothing running where the new version did not get that far."""
-    def __init__(self): self.root, self.work, self.ready, self.tidied, self.asked, self.handed = root_of(), None, None, False, None, None
+    one that ended first left nothing running where the new version did not get that far. `refused`: the versions this
+    process could not install, each with why; it does not fetch them again, whether or not update.json can say so."""
+    def __init__(self):
+        self.root, self.work, self.ready, self.tidied, self.asked, self.handed, self.refused = root_of(), None, None, False, None, None, {}
 
     def due(self, now=None):
         now, held = time.time() if now is None else now, kept()
@@ -164,11 +175,12 @@ class Updater:
     def check(self):
         """One look for a new release, on a thread of its own. What goes wrong is noted for the self-test, and said in the log
         once: a computer without internet is no fault."""
-        before, hourly = kept().get('error'), True
+        before, hourly, version, data = kept().get('error'), True, None, None
         try:
             note(looked=time.time())
-            found = newest(); note(latest=found['version'], error=None, hourly=None); hourly = None
-            if number(found['version']) <= number(fg.VERSION) or not self.root or found['version'] in (kept().get('failed') or []): return
+            found = newest(); note(latest=found['version'], error=None, hourly=None); hourly, version = None, found['version']
+            if number(version) <= number(fg.VERSION) or not self.root or version in (kept().get('failed') or []): return
+            if version in self.refused: note(error=self.refused[version]); return   # it is still not installed: the self-test goes on saying why
             data = fetch(found['url'], ZIP_MOST)
             if hashlib.sha256(data).hexdigest() != found['sha256']: raise UpdateError("the download does not match the release's SHA-256")
             root = unpack(data, staging()); flushed(root)
@@ -177,6 +189,7 @@ class Updater:
             self.ready = (root, found['version']); fg.log(f"version {found['version']} is ready: it is installed once Bambu Studio is closed")
         except Exception as e:
             why = str(e) if isinstance(e, UpdateError) else f'{e.__class__.__name__}: {e}'
+            if version and (data is not None or isinstance(e, UpdateError)): self.refused[version] = why   # downloaded and not installed, or refused: a download cut short is not
             note(error=why, hourly=hourly)                                   # a file of 20 MB is not fetched again every hour
             if why != before and why not in SAID: SAID.add(why); fg.log(f'looking for a new version: {why}')
 
@@ -315,7 +328,7 @@ def news():
 def words():
     """(mark, text) for the self-test."""
     held = kept()
-    if not wanted(): return None, 'It does not update itself: turned off in the settings, or config.json cannot be read'
+    if not wanted(): return None, 'It does not update itself: turned off in the settings, or config.json or update.json cannot be read'
     if held.get('error'): return None, f"New versions: the last look failed ({held['error']})"
     if held.get('latest') in (held.get('failed') or []): return None, f"New versions: {held['latest']} is out, but did not start on this computer and is not tried again"
     if not held.get('looked'): return None, 'New versions: not looked for yet'

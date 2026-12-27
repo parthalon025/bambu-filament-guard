@@ -348,13 +348,18 @@ def note_job(serial, status, state=None):
 
 def look_at_printers(cfg):
     """Asks each printer Bambu Studio knows once what it prints, when the guard starts: a job already on it then was
-    started unseen (note_job), and a printer without one is known to be free from now on."""
+    started unseen (note_job), and a printer without one is known to be free from now on. A printer found with a job on it
+    is marked as printing, as a follower marks it (JobWatch.mark_printing): with learning on it is followed (followed()),
+    and the guard does not go before that print is over (fg.Guard.go_with_studio)."""
     try: conf = fg.bs_conf(); printers = fg.known_printers(conf)
     except Exception: return                                                 # the first check says what is wrong with the configuration
     for p in printers:
         try:
             ip = fg.printer_ip(p['serial'], cfg)
-            if ip: note_job(p['serial'], fg.read_status(ip, p['serial'], conf['access_code'][p['serial']]))
+            if not ip: continue
+            status = fg.read_status(ip, p['serial'], conf['access_code'][p['serial']])
+            note_job(p['serial'], status)
+            if status.get('gcode_state') in fg.BUSY: fg.update_state(lambda st: st.setdefault('printing', {}).__setitem__(p['serial'], time.time()))
         except Exception as e: fg.log(f"{p['name']}: what it prints could not be read at the start: {e}")
 
 def sends_unknown():
@@ -557,7 +562,7 @@ class JobWatch(threading.Thread):
         self.serial, self.cfg, self.stopped = serial, cfg, threading.Event()
         state = fg.load_state()
         self.recorder, self.entered, self.said = guard_learn.Recorder(serial), serial in serials(state), set()
-        self.printing = state.get('printing', {}).get(serial) or 0           # when a look last saw it printing (kept in the state file); 0: not printing
+        self.printing = self.marked(state)                                   # when a look last saw it printing (kept in the state file); 0: not printing
         self.counted = state.get('jobs', {}).get(serial)                     # the key of the last job counted; None = take the first sighting as the baseline
         self.ended = bool(state.get('ended', {}).get(serial))                # was that job last seen not running? Then the same key on the printer is another run
         self.followed = state.get('followed', {}).get(serial)                # when the printer last reported, at the last look (kept in the state file, to the minute)
@@ -609,7 +614,7 @@ class JobWatch(threading.Thread):
             if entered and not self.entered: self.restart(state)
             self.entered = entered
             if entered: self.look(status, gap=bool(self.followed) and at - self.followed > GAP, state=state, at=at); self.end(status, state, at)
-            self.mark_followed(at); self.mark_printing(status.get('gcode_state') in fg.BUSY)
+            self.mark_followed(at); self.printing = self.marked(state); self.mark_printing(status.get('gcode_state') in fg.BUSY)   # the look at the guard's start may have marked it since
         except fg.StateBusy as e: self.say(f'following the printer: {e}; tried again at the next look')
         if status.get('gcode_state') in fg.BUSY and job_key(status) != self.told and not self.cfg.get('learn'):
             self.told = job_key(status); why = unmatched(status, state.get('slices', []))
@@ -643,10 +648,14 @@ class JobWatch(threading.Thread):
 
     def at_work(self, now=None):
         """Is a print being followed that the guard must not leave: the printer prints, or the record of its print is not
-        closed yet? Not when it has not been heard of for GAP: a printer that was switched off does not hold the guard."""
+        closed yet? Not when it has not been heard of for GAP: a printer that was switched off does not hold the guard. The
+        state file's mark counts too: this follower may not have heard the printer yet (look_at_printers)."""
         now = time.time() if now is None else now
-        last = self.recorder.last
-        return bool(self.is_alive() and ((self.printing and now - self.printing < GAP) or (self.recorder.job is not None and last and now - last[0] < GAP)))
+        last, printing = self.recorder.last, max(self.printing, self.marked())
+        return bool(self.is_alive() and ((printing and now - printing < GAP) or (self.recorder.job is not None and last and now - last[0] < GAP)))
+
+    def marked(self, state=None):
+        return (fg.load_state() if state is None else state).get('printing', {}).get(self.serial) or 0
 
     def say(self, text):
         """Logs a failure once per follower and reason: a printer that stays away would otherwise fill the log every minute."""

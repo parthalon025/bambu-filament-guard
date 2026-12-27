@@ -61,7 +61,7 @@ A new test goes in the file of what it tests. A helper used by one file stays in
 | `guard_update.py` | installing new releases: the look at GitHub, the checks of the download, the exchange of the folders and the way back; the one file that reaches the internet |
 | `guard_stats.py` | the estimators learning uses: shrinkage, the conformal bound, Kaplan-Meier, change points, Fieller's interval; plain arithmetic |
 | `build.py`, `requirements-bundle.txt` | makes the packaged folder and its zip, from the Python and the wheels they name by SHA-256 |
-| `.github/` | `tests.yml` runs the tests on Windows; `release.yml` builds the zip on every pull request, draws every window of the card (`scripts/card_gallery.py`), starts the guard from it, and publishes the release when run by hand on `main` (it makes the tag) |
+| `.github/` | `tests.yml` runs the tests on Windows; `release.yml` builds the zip on every pull request, draws every window of the card (`scripts/card_gallery.py`), starts the guard from it (`scripts/packaged_run.py`, with GitHub stood in for by `scripts/stand_in_github.py`), and publishes the release when run by hand on `main` (it makes the tag) |
 | `tests/` | the tests: see [Run the tests](#run-the-tests) |
 | `pytest.ini` | where the tests are, and their markers |
 | `docs/` | the documentation beyond the README, and its pictures |
