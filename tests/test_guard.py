@@ -2398,7 +2398,7 @@ def test_a_setting_that_cannot_be_kept_is_in_force_and_said_not_to_be_kept(state
         assert item.how['checked'](item) == (text != 'One line when there is enough')        # in force, and the menu shows it
     assert 'UNKNOWN' in guard.cfg['popup_on'] and guard.cfg['ok_seconds'] == 0
     assert guard.card.shown == [('note', 'This setting was not kept')] * 2
-    assert guard.card.said == ['config.json could not be written (PermissionError): is the folder the guard runs from read-only?',
+    assert guard.card.said == ['config.json could not be written (PermissionError): is it read-only, or held by another program?',
                                'The setting is in force until the guard stops; at its next start it is as config.json has it.']
     assert 'setting ok_seconds = 0: not kept, config.json could not be written (PermissionError): in force until the guard stops' in (state / 'guard.log').read_text()
 
