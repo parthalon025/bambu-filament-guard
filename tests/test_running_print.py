@@ -436,3 +436,7 @@ def test_a_send_that_was_not_kept_lets_the_earlier_ones_go(state, monkeypatch):
 def test_a_slice_made_again_unchanged_keeps_the_time_it_was_first_made(state):
     cut(1, 225.0, made=1000.0); cut(1, 225.0, made=5000.0)
     assert [s['made'] for s in fg.load_state()['slices']] == [1000.0]
+
+@pytest.mark.parametrize('ams', ([], 'x', {'ams': [{'id': None, 'tray': None}]}, {'ams': [{'id': 'x', 'tray': [{}]}]}, {'ams': [{'id': '0', 'tray': [{'id': None, 'tray_type': 'PLA'}]}]}))
+def test_a_report_whose_trays_cannot_be_read_does_not_cost_the_note_of_its_job(state, ams):
+    status = {'gcode_state': 'RUNNING', 'subtask_name': 'Part', 'task_id': '5', 'ams': ams}; gl.note_job('SERIAL', status); assert fg.load_state()['on']['SERIAL']['name'] == 'Part' and status[gl.NOTED]['held']

@@ -110,7 +110,7 @@ A tag whose amount is from before a print, read in while that runs, says what th
 
 A tag you erase and give to another spool is that spool's from then on: the prints kept for the old one are not taken off it, and the old one's tray is no longer tied to the tag. The same goes for a tag you write from another tray: once the guard has seen the write on the tag, it is that tray's. A write that never reached the tag changes nothing of that.
 
-If a print the guard could not count drew on the spool, or may have, the tag's amount is too high by an amount nobody knows. That is also so when the guard did not follow the printer for ten minutes or more and then finds another job on it, as after the computer slept: what makes an entered amount out of date puts its spool's tag in doubt too. The guard then says so and does not enter it: weigh the spool, enter the amount, and write it to the tag.
+If a print the guard could not count drew on the spool, or may have, the tag's amount is too high by an amount nobody knows. That is also so when the guard did not follow the printer for ten minutes or more and then finds another job on it, as after the computer slept: what makes an entered amount out of date puts its spool's tag in doubt too. The guard then says so and does not enter it: weigh the spool, enter the amount, and write it to the tag. Until then an amount that was entered for a tagged spool stays as the most that spool can hold, where only a print made it doubtful: a plate that needs more is "not enough", in words like "A4 holds at most 500 g", and one that needs less is "unknown". After a stretch in which the guard did not follow the printer, another spool may be in the tray, and there is no such limit.
 
 ## When a write is cut short
 

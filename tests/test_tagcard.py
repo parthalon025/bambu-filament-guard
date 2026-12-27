@@ -492,7 +492,7 @@ def test_a_print_over_before_the_first_look_leaves_the_tag_and_the_amount_unknow
     """Read in at the last layer, the tag's amount stood with the whole print in it: a job that is over is not taken off."""
     plug(monkeypatch, on_tag(Ntag())); part(300.0); h2d.update(gcode_state='RUNNING', layer_num=99); tag(capsys, 'read', '--into', 'A1')
     if typed: gl.enter('SERIAL', held(), 445.5)
-    see = follow(h2d)[1]; see(*then, layer_num=100); h2d.update(gcode_state='FINISH', layer_num=100); assert verdict(600) == 'UNKNOWN' and 'was over before the guard looked' in book()['A1']['why']
+    see = follow(h2d)[1]; see(*then, layer_num=100); h2d.update(gcode_state='FINISH', layer_num=100); assert (verdict(440), verdict(600)) == ('UNKNOWN', 'SHORT' if typed else 'UNKNOWN') and 'was over before the guard looked' in book()['A1']['why']
     code, out = tag(capsys, 'read', '--into', 'A1'); assert code == 3 and 'how much less is not known' in out
 
 def test_a_tag_read_in_while_the_printer_prepares_a_job_that_is_then_cancelled_keeps_its_amount(state, h2d, monkeypatch, capsys):
@@ -570,6 +570,52 @@ def test_a_tag_read_in_beside_a_print_that_cannot_have_gone_on_to_its_spool_keep
     a4(h2d, loaded(0, 170 if why == 'it still feeds' else 0, typ='PETG' if why == 'another filament' else 'PLA'))
     h2d.update({'refill off': {'home_flag': 0}, 'prepared': {'gcode_state': 'PREPARE'}, 'over': {'gcode_state': 'FINISH'}}.get(why, {}))
     assert tag(capsys, 'read', '--into', 'A4')[0] == 0; see = follow(h2d)[1]; see(h2d['gcode_state'], layer_num=90); assert not book()['A4'].get('stale') and verdict(100) != 'UNKNOWN'
+
+A1_NOW = {'gone': {'id': '0', 'state': 0}, 'swapped': loaded(0, 900, typ='PETG'), 'swapped for one without a reading': loaded(0, typ='PETG'), 'at 0 g': loaded(0, 0)}
+
+@pytest.mark.parametrize('how', A1_NOW)
+def test_an_amount_in_doubt_is_still_the_most_its_spool_holds(state, h2d, monkeypatch, capsys, how):
+    """Dropped with the doubt, 500 g for a plate of 900 g read "unknown": no warning, and an exit code that passes."""
+    plug(monkeypatch, on_tag(Ntag(), 500.0)); part(300.0, type='PLA', colour='#101010'); a4(h2d, loaded(0, 300)); gl.note_job('SERIAL', dict(h2d, layer_num=1)); a4(h2d, A1_NOW[how])
+    assert tag(capsys, 'read', '--into', 'A4')[0] == 0; see = follow(h2d)[1]
+    for look in range(2):
+        res = fg.evaluate(needing(900.0), NO_LEARNING, 'Plate'); row = res['rows'][0]; assert (res['worst'], 'A4 holds at most 500 g' in row['note']) == ('SHORT', True), row
+        if how != 'at 0 g': assert 'short by at least 400 g' in row['note'] and fg.has_text(row) == 'at most 500 g' and verdict(400) == 'UNKNOWN'
+        see('RUNNING', layer_num=90)
+
+def test_a_print_that_cannot_be_counted_leaves_the_tags_amount_as_the_most_there_is_and_a_gap_does_not(state, h2d, monkeypatch, capsys):
+    plug(monkeypatch, on_tag(Ntag(), 500.0)); tag(capsys, 'read', '--into', 'A1'); watch, see = follow(h2d); see('IDLE', '1'); see('RUNNING', subtask_name='Not sliced here'); see('FINISH', subtask_name='Not sliced here')
+    assert (verdict(400), verdict(600)) == ('UNKNOWN', 'SHORT')
+    watch.followed = time.time() - 8 * 3600; see('FINISH', '7'); assert verdict(600) == 'UNKNOWN'                      # another spool may be in the tray by now
+
+def test_an_amount_without_a_tag_that_is_out_of_date_is_no_limit(state, h2d):
+    gl.enter('SERIAL', held(), 500.0); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', subtask_name='Not sliced here'); assert verdict(600) == 'UNKNOWN' and 'most' not in book()['A1']
+
+def test_spools_in_doubt_are_short_together_only_as_far_as_the_ams_goes_on_between_them():
+    doubtful = lambda label, most: {'label': label, 'type': 'PLA', 'fid': '', 'colour': '#101010', 'name': '', 'grams': None, 'weight': None, 'nozzle': None, 'stale': 1.0, 'why': 'x', 'most': most}
+    fil = {'slot': 1, 'type': 'PLA', 'fid': '', 'colour': '#101010', 'name': 'PLA', 'grams': 700.0, 'nozzle': None}
+    said = lambda *spools, **refill: (lambda r: (r['status'], r['note']))(fg.assess(fil, list(spools), NO_LEARNING, refill=refill or None)); a, b = doubtful('A1', 400.0), doubtful('A2', 400.0)
+    assert said(a, b)[0] == 'UNKNOWN' and said(a, b, on=True, groups=[['A1', 'A2']])[0] == 'UNKNOWN' and said(a, doubtful('A2', 200.0))[0] == 'SHORT'
+    for refill in ({'on': False, 'groups': None}, {'on': True, 'groups': []}): status, note = said(a, b, **refill); assert status == 'SHORT' and 'short by at least 300 g' in note and 'does not go on between them' in note
+    assert said(a, {k: v for k, v in b.items() if k != 'most'}, on=False, groups=None)[0] == 'UNKNOWN'                # of one spool nothing is known
+
+def test_whether_a_print_has_gone_on_goes_by_all_it_needs_beyond_its_spool(state, h2d, monkeypatch, capsys):
+    """A2 had room for the 240 g, and was counted for them; the AMS may have gone on to A4 all the same."""
+    plug(monkeypatch, on_tag(Ntag(), 500.0)); part(300.0, type='PLA', colour='#101010'); h2d['ams']['ams'][0]['tray'] = [loaded(0), loaded(1), loaded(3)]
+    gl.enter('SERIAL', held('A1'), 60.0); gl.enter('SERIAL', held('A2'), 300.0); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=0); assert 'over' not in book()['A1'] and book()['A2']['grams'] == 60
+    h2d.update(gcode_state='RUNNING', layer_num=90); assert tag(capsys, 'read', '--into', 'A4')[0] == 0
+    for look in range(2): row = fg.evaluate(needing(400.0), NO_LEARNING, 'Plate')['rows'][0]; assert row['status'] == 'SHORT' and 'A4 holds at most 500 g more' in row['note'], row; see('RUNNING', layer_num=90)
+    assert book()['A4']['stale']
+
+def test_all_a_print_needs_beyond_a_tagged_spool_is_kept_with_its_tag(state, h2d, monkeypatch, capsys):
+    plug(monkeypatch, on_tag(Ntag(), 60.0)); part(300.0, type='PLA', colour='#101010'); h2d['ams']['ams'][0]['tray'][1] = loaded(1); tag(capsys, 'read', '--into', 'A1'); gl.enter('SERIAL', held('A2'), 300.0)
+    see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1); taken_out(h2d, see, 'PAUSE', layer_num=2); h2d.update(gcode_state='PAUSE', layer_num=2)
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and book()['A1']['excess'] == 240 and 'over' not in book()['A1']
+
+def test_what_a_print_was_only_guessed_to_take_does_not_lower_the_most_a_spool_holds(state, h2d, monkeypatch, capsys):
+    """240 g beyond A1 were taken off A2, and then A3, of unknown amount, made A2 doubtful: the 240 g may have come from elsewhere."""
+    plug(monkeypatch, on_tag(Ntag(), 500.0)); h2d['ams']['ams'][0]['tray'] = [loaded(0), loaded(1), loaded(2)]; two_parts(300.0, 50.0); tag(capsys, 'read', '--into', 'A2'); gl.enter('SERIAL', held('A1'), 60.0)
+    see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1, mapping=[0, 2]); assert book()['A2']['stale'] and (book()['A2']['grams'], book()['A2']['most']) == (260, 500)
 
 def test_an_excess_nobody_kept_is_not_taken_for_none(state, h2d, monkeypatch, capsys):
     t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE')
