@@ -2281,15 +2281,27 @@ class Guard:
         """A setting changed from the icon's menu. With config.json not writable (the guard's folder read-only, the file
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
-        try: self.keep(key, value)
+        try: self.keep(key, value); self.updates_off(key, None)
         except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
             log(f'setting {key} = {value}: not kept, {e}: in force until the guard stops')
-            self.say('This setting was not kept', [(False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
+            self.say('This setting was not kept', [*self.updates_off(key, value), (False, f'{e}.'), (None, f'The setting is in force until the guard stops. To keep it, put the file right and change the setting again: {CONFIG}')], 'warn')
         except OSError as e:
             log(f'setting {key} = {value}: not kept, config.json could not be written ({e.__class__.__name__}): in force until the guard stops')
-            self.say('This setting was not kept', [(False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
+            self.say('This setting was not kept', [*self.updates_off(key, value), (False, f'config.json could not be written ({e.__class__.__name__}): is the folder the guard runs from read-only?'),
                                                    (None, 'The setting is in force until the guard stops; at its next start it is as config.json has it.')], 'warn')
         if self.tray: self.tray.refresh()
+
+    def updates_off(self, key, value):
+        """Updates turned off where config.json cannot be written are off all the same: the listener, another process that reads
+        that file alone, goes by this note. value None: config.json has it, and the note goes. Returns what a card has to add."""
+        if key != 'auto_update': return []
+        import guard_update
+        try:
+            if guard_update.kept().get('off') != (True if value is False else None): guard_update.keep(off=True if value is False else None)
+        except Exception as e:
+            log(f'that updates are off could not be noted either ({e.__class__.__name__}: {e})')
+            if value is False: return [(False, 'Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.')]
+        return []
 
     def toggle_warning(self, status):
         on = [s for s in self.popup_on() if s in SEVERITY and s != 'OK']     # a name that is no result is not written back: config.json would not be taken with it
@@ -2468,7 +2480,9 @@ def sole_guard(name=MUTEX):
     handle, or None when another process holds it (0 when Windows made none: the guard runs all the same)."""
     k32 = ctypes.WinDLL('kernel32', use_last_error=True); k32.CreateMutexW.restype = ctypes.c_void_p
     handle = k32.CreateMutexW(None, False, name)
-    return None if ctypes.get_last_error() == 183 else handle or 0               # ERROR_ALREADY_EXISTS: one guard is enough
+    if ctypes.get_last_error() != 183: return handle or 0
+    let_go(handle)                                                               # ERROR_ALREADY_EXISTS: one guard is enough. Kept open, this handle would hold the name when the other has gone
+    return None
 
 def let_go(handle):
     """Gives back a mutex sole_guard made: the name is free for the next process as soon as no handle to it is open."""
@@ -2621,14 +2635,18 @@ def is_running():
     """Is there anything of the guard to stop: the guard or its listener?"""
     return guard_runs() or listening()
 
+def let_update_end():
+    """Waits for an update under way, two minutes at most. It stops and starts the listener and moves the shortcut itself: asked
+    in the middle of it, "stop" found nothing to stop, and then one came."""
+    for _ in range(480):
+        if not held_by_one(UPDATING): return
+        time.sleep(0.25)
+
 def stop(wait=10.0, update=True):
     """Asks the running guard and its listener to stop and waits for both to go: 'not running', 'stopped', or 'still running' after `wait`
     seconds. It is asked by the stop flag, which its watcher looks for between plates: a guard in the middle of a check
     (some 13 s for a printer that is off, and "slice all" brings several) goes when that ends, and the flag stands."""
-    if update:                               # an update stops and starts the listener itself: asked in the middle of it, "stop" found nothing to stop, and then one came
-        for _ in range(480):
-            if not held_by_one(UPDATING): break
-            time.sleep(0.25)
+    if update: let_update_end()
     if not is_running(): return 'not running'
     open(os.path.join(STATE_DIR, 'stop'), 'w').close()
     for _ in range(int(wait * 4)):
@@ -2824,7 +2842,7 @@ def uninstall():
     running guard for the Windows user: after an update unzipped beside the old copy and installed, both are the new
     copy's, and the uninstall of the old folder took them, so that no guard ran from then on. What is another folder's,
     or cannot be told, is left alone and named."""
-    points, runs = shortcut_folder(), guard_folder()
+    let_update_end(); points, runs = shortcut_folder(), guard_folder()
     if not os.path.exists(STARTUP_LNK): print('no Startup shortcut')
     elif here(points): os.remove(STARTUP_LNK); print('shortcut removed')
     elif points: print(f'the Startup shortcut starts the guard in {points}, not this copy: left alone')
@@ -2989,7 +3007,11 @@ def main(argv=None):
     if a.cmd in ('starts', 'swap'):
         import guard_update
         return guard_update.starts() if a.cmd == 'starts' else guard_update.swap(a.folder)
-    if a.cmd == 'install': return 0 if install()[0] else 1
+    if a.cmd == 'install':
+        let_update_end(); mutex = sole_guard(MUTEX + '-setup')                    # as setup: no update, and no other install, beside it
+        if mutex is None: print('another install is under way'); return 1
+        try: return 0 if install()[0] else 1
+        finally: let_go(mutex)
     if a.cmd == 'uninstall': return uninstall()
     if a.cmd == 'setup': return setup()
     if a.cmd == 'stop': print(STOP_WORDS[stop()]); return 0

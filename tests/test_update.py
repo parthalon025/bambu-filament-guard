@@ -83,7 +83,7 @@ def test_a_zip_with_a_path_outside_its_folder_is_refused(state, github, path):
 
 def test_without_internet_nothing_changes_and_the_log_says_it_once(state, github, monkeypatch):
     def gone(url, most): raise OSError('no route')
-    monkeypatch.setattr(gu, 'fetch', gone); looked(); gu.keep(looked=0); looked()
+    monkeypatch.setattr(gu, 'fetch', gone); monkeypatch.setattr(gu, 'SAID', set()); looked(); gu.keep(looked=0); looked()
     assert (state / 'guard.log').read_text().count('no route') == 1
 
 def test_turned_off_it_asks_nothing(state, github):
@@ -198,9 +198,7 @@ def test_after_a_power_cut_the_next_logon_takes_the_exchange_up_again(exchange, 
     monkeypatch.setattr(gu, 'renamed', renamed)
     def off(root): raise Off
     if at.startswith('after'): monkeypatch.setattr(gu, 'comes_up', off)
-    monkeypatch.setattr(fg, 'log', lambda text: None); went = []
-    monkeypatch.setattr(fg, 'listening', lambda: True)                                          # so that the way out does nothing: the computer is off
-    with pytest.raises(Off): gu.swap(str(x.root))
+    with pytest.raises(Off): gu.exchange(str(x.root), gu.root_of())                              # not swap: a computer that is off tidies nothing up
     assert x.link[0][1].split()[0:1] != ['listen'] and 'swap' in x.link[0][1] and x.link[0][2] == fg.HERE
     monkeypatch.setattr(gu, 'renamed', real); monkeypatch.setattr(gu, 'comes_up', up); monkeypatch.setattr(fg, 'listening', lambda: x.runs[0]); x.runs[0] = False
     if at.endswith('lost'): gu.shutil.rmtree(str(x.root) + '.new')
@@ -218,3 +216,53 @@ def test_a_listener_that_hangs_is_ended_and_its_folder_let_go(state, tmp_path, m
 
 def test_an_install_under_way_is_not_disturbed(exchange, monkeypatch):
     monkeypatch.setattr(fg, 'sole_guard', lambda name=fg.MUTEX: None); assert gu.swap(str(exchange.root)) == 1 and exchange.started == [] and exchange.version() == '1.0.0'
+
+def test_an_exchange_taken_up_again_and_not_finished_leaves_no_shortcut_to_what_is_deleted(exchange, monkeypatch):
+    """The computer went off before the first rename; at the next logon Bambu Studio is open. The shortcut went on starting the
+    unpacked copy, which the listener then deletes: no guard from the next logon on."""
+    x = exchange; x.link[0] = (str(x.root), 'swap', fg.HERE); monkeypatch.setattr(fg, 'studio_open', lambda: True)
+    assert gu.swap(str(x.root)) == 1 and x.runs[0] and x.linked()
+
+def test_the_unpacked_copy_stays_while_the_shortcut_starts_it(state, github, monkeypatch):
+    kept = os.path.join(gu.staging(), 'BambuFilamentGuard', 'app'); os.makedirs(kept); (state / 'config.json').write_text('{"auto_update": false}')
+    monkeypatch.setattr(fg, 'shortcut_folder', lambda: kept); u = gu.Updater(); u.look(False); assert os.path.isdir(kept)
+    monkeypatch.setattr(fg, 'shortcut_folder', lambda: github.root); u.look(False); assert not os.path.exists(kept)
+
+def test_a_version_windows_does_not_start_is_taken_back(state, monkeypatch):
+    def refused(cmd, folder): raise PermissionError('blocked')
+    monkeypatch.setattr(fg, 'spawn', refused); assert gu.comes_up('C:/Guard') is False
+
+def test_with_no_way_back_to_its_name_the_old_version_runs_from_where_it_is(exchange, monkeypatch):
+    x, real = exchange, gu.renamed
+    def renamed(old, new):
+        if new == str(x.root): raise PermissionError('held')
+        real(old, new)
+    monkeypatch.setattr(gu, 'renamed', renamed); assert gu.swap(str(x.root)) == 1
+    assert x.started == ['1.0.0'] and x.runs[0] and x.link[0][2] == os.path.join(str(x.root) + '.previous', 'app') and x.link[0][1].split()[-1] == 'listen'
+
+def test_updates_unticked_while_the_settings_cannot_be_written_are_off(state, github, monkeypatch):
+    guard = fg.Guard(dict(fg.DEFAULTS), type('Root', (), {'quit': None})(), standing=False); said = []; monkeypatch.setattr(guard, 'say', lambda head, lines, *a, **k: said.append(lines))
+    def full(*a, **k): raise PermissionError('held')
+    with monkeypatch.context() as m: m.setattr(fg, 'save_config', full); guard.set_option('auto_update', False)
+    assert gu.wanted() is False and said and looked().ready is None and github.asked == []
+    guard.set_option('auto_update', True); assert gu.wanted() is True
+    with monkeypatch.context() as m: m.setattr(fg, 'save_config', full); m.setattr(gu, 'keep', full); guard.set_option('auto_update', False)
+    assert 'Updates stay on' in said[-1][0][1]
+
+def test_a_note_that_cannot_be_written_does_not_make_it_ask_every_two_seconds(state, github, monkeypatch):
+    def full(*a, **k): raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(fg, 'write_json', full); monkeypatch.setattr(gu, 'SAID', set()); u = looked(); u.ready = None
+    for _ in range(20):
+        u.look(False)
+        if u.work: u.work.join(10)
+    assert github.asked.count(gu.LATEST) == 1 and (state / 'guard.log').read_text().count('No space') <= 2
+
+def test_a_settings_file_with_a_byte_order_mark_is_read(state):
+    (state / 'config.json').write_text('\ufeff{"auto_update": true}', encoding='utf-8'); assert gu.wanted() is True
+
+@pytest.mark.windows
+def test_one_that_finds_a_mutex_held_does_not_hold_it_too():
+    """setup waits for an update by trying again: its own first try then stood in its way."""
+    name = f'Local\\BambuFilamentGuard-test-{os.getpid()}'; first = fg.sole_guard(name)
+    assert first and fg.sole_guard(name) is None
+    fg.let_go(first); again = fg.sole_guard(name); assert again; fg.let_go(again)
