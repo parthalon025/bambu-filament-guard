@@ -28,6 +28,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(fg, 'STARTUP_LNK', str(tmp_path / 'Startup' / 'Bambu Filament Guard.lnk'))    # nor this computer's own shortcut
     monkeypatch.setattr(fg, 'approval', lambda new=None: None)           # nor Windows' switch for this computer's Startup shortcut
     monkeypatch.setattr(fg, 'spawn', lambda cmd, folder: pytest.fail(f'a test started a program: {cmd}'))
+    if 'guard_nozzle' in sys.modules: sys.modules['guard_nozzle'].STOPPING.clear()    # set for good by a test whose guard ended, as in a process that ends
     monkeypatch.setattr(guard_update, 'fetch', lambda url, most: pytest.fail(f'a test asked the internet for {url}'))
     return tmp_path
 
