@@ -91,6 +91,12 @@ def test_a_job_is_recorded_from_its_slice_whatever_plate_the_printer_names(state
         'job "Pot_140mm" (plate 1, 12 layers, 1 filament) is matched to no slice: none of the slices of "Pot" fits it: a plate, 10 layers, 41 g; '
         'learning records only how low its trays fed') == 1
 
+def test_a_job_whose_layer_count_comes_after_it_is_not_learned_from(state):
+    """While it prepares, a job may show the layer count of the one before: the slice it was matched by is then another's."""
+    benchy(); early = lambda st, layer, status, t: (dict(status, total_layer_num=12) if st == 'RUNNING' else status, t)
+    run_job(gn.Recorder('SERIAL'), fault=early); job = gn.load()['SERIAL']['C3']['jobs'][0]
+    assert not job['sound'] and any('layer count changed' in why for why in job['why'])
+
 def test_the_end_reading_is_the_one_a_minute_after_the_print_finished(state):
     """The end routine unloads the filament, and the AMS may correct its figure then: both readings are kept."""
     benchy(); rec, seen = gn.Recorder('SERIAL'), []

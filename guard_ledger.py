@@ -59,6 +59,8 @@ LOOKED = 1800                                              # seconds a printer a
 PRINTING = 2 * 3600                                        # seconds a printer last seen printing is still followed for learning: while it
                                                            # answers, every look renews it; past this, a printer gone offline mid-print
                                                            # (or whose access code changed) is no longer tried every minute for ever
+UNDER_WAY = 600                                            # seconds the printer may go on reading as free after a send: the owner's H2D shows the job
+                                                           # some two minutes after Send is pressed, and the dialog may have stood open before
 SENDS_KEPT = 10                                            # "Send print job"s kept in the state file ('sent'), each with the plates that could go
 SAME_GRAMS = 0.05                                          # grams: a plate offered at a send and a slice kept need the same when each filament's
                                                            # grams agree this far (both are the G-code header's, given to the hundredth)
@@ -152,6 +154,10 @@ def enter(serial, tray, grams, source=None):
     how = {'tag': ' read from its tag'}.get(source, '')
     fg.log(f"{tray['label']}: amount " + ('removed' if grams is None else f'entered{how}, {float(grams):.0f} g'))
 
+def layers_of(status):
+    """The job's layer count; None while the printer prepares it, when it may still show that of the job before."""
+    return status.get('total_layer_num') if status.get('gcode_state') not in ('PREPARE', 'SLICING') else None
+
 def job_key(status):
     return [str(status.get('task_id') or status.get('subtask_id') or status.get('job_id') or ''), status.get('subtask_name') or '']
 
@@ -228,6 +234,12 @@ def note_send(plates, now=None):
         state['sent'] = (state.get('sent', []) + [send])[-SENDS_KEPT:]
         for s in state.get('slices', []):
             if offered(s, [send]): s['sent'] = now
+        # A plate sent before the guard has remembered its slice ("slice all", and it is still at the plates before): kept
+        # as it is, without a profile. The job was else counted by the plate's earlier slice, or by another plate's.
+        for title, no, plate in plates:
+            if plate.get('made') and not any(s['title'] == title and alike(s, plate) for s in state.get('slices', [])):
+                state.setdefault('slices', []).insert(0, {'title': title, 'plate': no, 'layers': plate.get('layers'), 'at': now, 'made': plate['made'], 'sent': now,
+                    'filaments': [{k: f[k] for k in ('slot', 'grams', 'type', 'colour', 'fid', 'nozzle') if k in f} for f in plate['filaments']]})
     fg.update_state(change)
 
 def project_slices(name, slices):
@@ -249,15 +261,19 @@ def candidates(name, layers, slices, labels=None, noted=None):
     noted: what the guard knows of when the job started (note_job). A slice made after the job was seen on the printer
     is not what it prints, and a send after that did not start it: the plate sent next, 40 g, once counted for the
     225 g plate that was printing, and the answer was "enough" (issue 44). So a job that ran before the guard could
-    see its slice fits none. Where a slice was offered again since, or more than one send may have started the job, the
-    sends tell nothing, and all that fit stand."""
-    fit, noted = [s for s in project_slices(name, slices) if fits(s, name, layers, labels)], noted or {}
+    see its slice fits none. The sends tell which slice it is only where exactly one of them can have started the job:
+    after the job before it was seen, and not longer than UNDER_WAY before the printer was last free, as it reads free
+    for minutes after Send. Else all that fit stand; so they do where a slice was offered again since the job was seen,
+    and for a printer that names every job alike, whose jobs have no such time."""
+    fit, told, noted = [s for s in project_slices(name, slices) if fits(s, name, layers, labels)], noted is not None, noted or {}
     if noted.get('unseen'): return []
     if noted.get('at'): fit = [s for s in fit if made(s) <= noted['at']]
     sends = {s['sent'] for s in fit if s.get('sent')}
-    if not sends or (noted.get('at') and max(sends) > noted['at']): return fit
-    if noted and sum(at > (noted.get('clear') or 0) for at in sends) > 1: return fit
-    return [s for s in fit if s.get('sent') == max(sends)]
+    if told:                                                                 # a caller that knows nothing of the job goes by the latest send
+        if not noted.get('at') or (sends and max(sends) > noted['at']): return fit
+        sends = {at for at in sends if at > max(noted.get('before') or 0, (noted.get('clear') or 0) - UNDER_WAY)}
+        if len(sends) != 1: return fit
+    return [s for s in fit if s.get('sent') == max(sends)] if sends else fit
 
 def match_slice(name, layers, slices, labels=None, noted=None):
     """The slice a job was made from: the newest of its candidates when they all need the same (alike) or are all slices
@@ -276,15 +292,15 @@ def versions(status, slices):
     plates that fit it too, which fg.remember_slice keeps: with the newest alone, a plate sliced again while it prints
     (fewer copies for the next run) has the running job counted by the new slice, 91 g where it needs 205 g. Which of
     them the printer runs cannot be read, so owed() and draws() take the largest need among them."""
-    name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
+    name, layers, labels = status.get('subtask_name') or '', layers_of(status), mapped_labels(status)
     plates = {(s['title'], s.get('plate')) for s in candidates(name, layers, slices, labels, status.get(NOTED))}
     until = (status.get(NOTED) or {}).get('at')                              # an earlier slice of the plate may be the one that prints, a later one not
     return [x for x in slices if (x['title'], x.get('plate')) in plates and fits(x, name, layers, labels) and not (until and made(x) > until)]
 
 def unmatched(status, slices):
     """Why the job the printer shows is matched to no slice (match_slice), in one line for the log; '' when it is."""
-    name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
-    noted = status.get(NOTED) or {}
+    name, layers, labels = status.get('subtask_name') or '', layers_of(status), mapped_labels(status)
+    noted = status.get(NOTED)
     if match_slice(name, layers, slices, labels, noted): return ''
     told = lambda some: '; '.join(f"{fg.plate_words(dict(s, plate=s)) or 'a plate'}, {s.get('layers')} layers, " + ' + '.join('?' if f['grams'] is None else f"{f['grams']:.0f} g" for f in s.get('filaments') or [])
                                   for s in some[:6]) + ('; ...' if len(some) > 6 else '')
@@ -292,6 +308,7 @@ def unmatched(status, slices):
     job = f'job "{name}" (' + ', '.join(x for x in (f'plate {plate}' if plate else '', f'{layers} layers' if layers else '',
                                                      '' if used is None else f"{used} filament{'s' if used != 1 else ''}") if x) + ') is matched to no slice: '
     own, c = project_slices(name, slices), candidates(name, layers, slices, labels, noted)
+    noted = noted or {}
     if noted.get('unseen'): return job + 'it was on the printer before the guard watched, so which slice it prints cannot be told'
     if not own: return job + 'no project of that name was sliced on this computer while the guard watched'
     if not c and noted.get('at') and candidates(name, layers, slices, labels): return job + f'the slices of "{own[0]["title"]}" that fit it were made after it started'
@@ -302,9 +319,10 @@ def note_job(serial, status, state=None):
     """Keeps in the state file the job the printer has on it, or that it has none, and puts what is known of when the
     job started into the status (NOTED), where candidates reads it. fg.remember_slice does not let go of a slice such a
     job may be printed from.
-    Kept of a job ('on'): name, layers, key; 'at', when it was first seen; 'clear', when the printer was last seen
+    The printer's own number of a job tells it from others, whatever its layer count, which may come later than the job.
+    Kept of a job ('on'): name, layers, key; 'before', when the job before it was first seen ('began'); 'at', when it was first seen; 'clear', when the printer was last seen
     without it; 'seen', when it was last seen, to the minute; 'unseen': the guard has not seen the printer without it
-    since it began to watch ('since', fg.watch), so its slice may be one the guard never saw. Kept of a printer without
+    since it began to watch ('since' to 'until', fg.watch), so its slice may be one the guard never saw. Kept of a printer without
     a job ('clear'): when it was last seen so, to the minute. A printer that names every job alike does not say whether
     this is the job seen before: nothing is told of when it started. A state file that cannot be written now leaves
     the note as it was."""
@@ -312,17 +330,18 @@ def note_job(serial, status, state=None):
     old, clear, job = state.get('on', {}).get(serial), state.get('clear', {}).get(serial), None
     if status.get('gcode_state') in fg.BUSY:
         job = {'name': status.get('subtask_name') or '', 'layers': status.get('total_layer_num'), 'key': job_key(status)}
-        if old and all(old.get(k, job[k]) == job[k] for k in job): job = dict(old, **job)
+        if old and (all(old.get(k, job[k]) == job[k] for k in job) or (job['key'][0] not in ('0', '') and (old.get('key') or [None])[0] == job['key'][0])): job = dict(old, **job)
         else:
             job['clear'] = max(clear or 0, (old or {}).get('seen') or 0) or None
             if job['key'][0] not in ('0', ''):
                 job['at'] = now
-                if state.get('since') and (job['clear'] or 0) < state['since']: job['unseen'] = True
+                if state.get('began', {}).get(serial): job['before'] = state['began'][serial]
+                if state.get('since') and ((job['clear'] or 0) < state['since'] or (state.get('until') or 0) > state['since']): job['unseen'] = True
         if now - job.get('seen', 0) > 60: job['seen'] = now
-        status[NOTED] = {k: job[k] for k in ('at', 'clear', 'unseen') if job.get(k)}
+        status[NOTED] = {k: job[k] for k in ('at', 'clear', 'before', 'unseen') if job.get(k)}
     else: status.pop(NOTED, None)
     try:
-        if job and job != old: fg.update_state(lambda st: st.setdefault('on', {}).__setitem__(serial, job))
+        if job and job != old: fg.update_state(lambda st: (st.setdefault('on', {}).__setitem__(serial, job), job.get('at') and st.setdefault('began', {}).__setitem__(serial, job['at'])))
         elif not job and (old or now - (clear or 0) > 60):
             fg.update_state(lambda st: (st.get('on', {}).pop(serial, None), st.setdefault('clear', {}).__setitem__(serial, now)))
     except OSError: pass
@@ -355,7 +374,7 @@ def paired(status, slices, all_labels):
     if labels is None and len(all_labels) != 1: return None, [], set(all_labels)   # no mapping and several trays: any of them may be in use
     if labels is not None and None in labels: return None, [], set(all_labels)     # a tray that cannot be named: none is certain
     used = set(all_labels) if labels is None else {l for l in labels if l}
-    s = match_slice(status.get('subtask_name') or '', status.get('total_layer_num'), slices, labels, status.get(NOTED))
+    s = match_slice(status.get('subtask_name') or '', layers_of(status), slices, labels, status.get(NOTED))
     if not s: return None, [], used                                                # not sliced on this computer, or which slice cannot be told: the trays are known, the grams are not
     fils = s['filaments']
     if labels is None: pairs = [(all_labels[0], f) for f in fils]
@@ -405,7 +424,7 @@ def owed(status, slices):
     trays, _ = fg.trays_of(status)
     try: layer = int(status.get('layer_num'))
     except (TypeError, ValueError): layer = 0
-    start, out = layer if status['gcode_state'] != 'PREPARE' and layer >= 1 else 0, {}
+    start, out = layer if status['gcode_state'] in RUN and layer >= 1 else 0, {}
     for v in versions(status, slices) or [None]:
         s, pairs, _ = paired(status, [v] if v else [], [t['label'] for t in trays])
         profile = fg.load_profile(s) if pairs else None

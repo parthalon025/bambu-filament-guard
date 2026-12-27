@@ -689,7 +689,7 @@ def emptied(status):
 
 def layer_of(status):
     """The layer the printer is on; 0 before layer 1 and while it prepares (it may still show the job before's)."""
-    if status.get('gcode_state') == 'PREPARE': return 0
+    if status.get('gcode_state') in ('PREPARE', 'SLICING'): return 0
     try: return max(0, int(status.get('layer_num')))
     except (TypeError, ValueError): return 0
 
@@ -725,6 +725,7 @@ class Recorder:
         job = self.job
         if job is None: return
         if last and now - last[0] > gl.GAP: job['gap'] = True; self.unsound(f'not followed for {(now - last[0]) / 60:.0f} minutes')
+        if state in ('RUNNING', 'PAUSE') and status.get('total_layer_num') != job['layers']: self.unsound('its layer count changed: which slice it prints was told by another')
         if status.get('mapping') != job['mapping'] and not job.get('remapped'):        # an AMS that refills from another tray may do this: the trace shows it
             job['remapped'] = [layer, status.get('mapping')]; self.unsound(f'its trays changed at layer {layer}')
         # Objects skipped on the printer: the print draws less than it was sliced for, and its record, sound and whole,
@@ -774,6 +775,7 @@ class Recorder:
         (gl.unmatched) is said in the log, with why: only how low its trays fed is recorded of it. Up to now that went
         unsaid, and learning had nothing of most prints of a project with several plates."""
         trays, slices = fg.trays_of(status)[0], fg.load_state().get('slices', [])
+        status = dict(status, gcode_state='RUNNING')                            # the layer count it shows counts here also while it prepares: a check takes the largest of all that may fit, a record has to be of one
         s, pairs, _ = gl.paired(status, slices, [t['label'] for t in trays])
         why = '' if s or key == self.told else gl.unmatched(status, slices)
         self.told = key
@@ -785,7 +787,7 @@ class Recorder:
         parts = {part: fg.load_profile(s, part) for part in ('layers', 'purge', 'pushed')} if pairs else {}
         if not parts.get('layers') or any(f['slot'] not in parts['layers'] for _, f in pairs): parts = None
         by_label = {t['label']: t for t in trays}
-        return {'key': key, 'name': status.get('subtask_name') or '', 'opened': now, 'mapping': status.get('mapping'), 'profile': parts,
+        return {'key': key, 'name': status.get('subtask_name') or '', 'layers': status.get('total_layer_num'), 'opened': now, 'mapping': status.get('mapping'), 'profile': parts,
                 'slots': {l: [f['slot'] for m, f in pairs if m == l] for l in drawn}, 'sound': not again, 'why': again, 'finished': None,
                 'trays': {l: {'spool': spool(by_label[l]), 'before': None, 'start': None, 'samples': [], 'stride': 1, 'end_first': None, 'end': None,
                               'last': None, 'fed': None} for l in drawn if l in by_label and by_label[l]['grams'] is not None}}

@@ -105,7 +105,7 @@ Uninstalling leaves your settings, the amounts you entered, what was learned and
 
 ### Updating
 
-From 1.5.0 the packaged guard updates itself. It asks GitHub once a day for a new version, checks the download, and installs it while Bambu Studio is closed; the next time you open Bambu Studio a line says which version you now have. If the new version does not start, the old one is put back and that version is not tried again. The guard stays in its folder, so keep nothing of your own there; the version before is beside it, in `<folder>.previous`. To turn this off, untick Settings, "Install updates automatically" in the icon's menu. A guard run from source is not changed: a line tells you once that a new version is out.
+From 1.5.0 the packaged guard updates itself. It asks GitHub once a day (hourly while that fails) for a new version, checks the download, and installs it while Bambu Studio is closed; the next time you open Bambu Studio a line says which version you now have. If the new version does not start, the old one is put back and that version is not tried again. The guard stays in its folder, so keep nothing of your own there; the version before is beside it, in `<folder>.previous`. To turn this off, untick Settings, "Install updates automatically" in the icon's menu. A guard run from source is not changed: a line tells you once that a new version is out.
 
 To update by hand, or from 1.4.0 and earlier:
 

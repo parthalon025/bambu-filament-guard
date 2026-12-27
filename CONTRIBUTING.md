@@ -35,6 +35,7 @@ Tests marked `windows` drive the card, the icon or the state file's named mutex,
 | `tests/test_stats.py` | the estimators learning uses, against known values |
 | `tests/test_simulation.py` | the simulated printer behind the tables in [docs/learning.md](docs/learning.md) (marked `simulation`); `python tests/test_simulation.py` prints those tables, in some minutes |
 | `tests/test_guard.py` | the watcher, the card and the commands, as the running guard drives them |
+| `tests/test_job_matching.py`, `tests/test_job_flow.py` | which slice a running job was printed from, whatever the order of slices, sends and reports |
 | `tests/test_follow_studio.py` | the listener, the guard's end with Bambu Studio, Windows' switch for its start |
 | `tests/test_update.py` | installing new releases, with GitHub stood in for |
 | `tests/test_state.py` | settings and the state file, with two processes writing it at once |

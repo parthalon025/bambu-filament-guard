@@ -104,7 +104,7 @@ DEFAULTS = {
     'auto_update': True,
 }
 SEVERITY = {'OK': 0, 'UNKNOWN': 1, 'TIGHT': 2, 'SPLIT': 3, 'SHORT': 4, 'MISSING': 4, 'COLOUR': 4}
-BUSY = ('RUNNING', 'PAUSE', 'PREPARE')                    # a job is on the printer: it draws, or is about to draw, on the spools
+BUSY = ('RUNNING', 'PAUSE', 'PREPARE', 'SLICING')         # a job is on the printer: it draws, or is about to draw, on the spools (SLICING: in Bambu's cloud, for this printer)
 STATE_LOCK = threading.RLock()                            # where Windows' named mutexes are not to be had (see state_lock)
 LINK_NUMBER = itertools.count(1)
 
@@ -2140,7 +2140,8 @@ class Guard:
         if key in self.busy: self.checking(key, self.busy[key][1]); return     # asked again while its check runs: it says so, and starts nothing
         newest = newest_gcode(pid)
         if not newest:
-            if not beside: self.say('No sliced plate found', [(None, 'Slice a plate in Bambu Studio first.')])
+            if beside: guard_ledger.sends_unknown()                              # a sliced file opened from the disk: what is sent is not known
+            else: self.say('No sliced plate found', [(None, 'Slice a plate in Bambu Studio first.')])
             return
         folder = os.path.dirname(newest)
         plates = sorted((p for p in temp_gcodes() if os.path.dirname(p) == folder), key=written, reverse=True) if beside else [newest]
@@ -2161,7 +2162,7 @@ class Guard:
                     continue
                 if not plate['filaments']: continue
                 title, model = project_title(path), plate['printer_model']
-                offer.append((title, plate_number(path), plate))
+                offer.append((title, plate_number(path), dict(plate, made=written(path))))
                 # A check that fails is tried once more: one reading that timed out once dropped the plate being sent. A
                 # printer that gave no reading either time is not asked again for each plate (30 plates, 10 s a try):
                 # its other plates get that answer.
@@ -2493,6 +2494,7 @@ def watch(start_line=True):
         threading.Thread(target=guard.watch_slices, daemon=True).start()
         guard.loop()
         log('stopped')
+        with contextlib.suppress(OSError): update_state(lambda st: st.__setitem__('until', time.time()))   # a job first seen by a command after this was not seen to start
         return 0
     except Exception as e:                   # pythonw has no console: without this line, a guard that Tk, the icon or a file ended at its start left no trace
         at = traceback.extract_tb(e.__traceback__)[-1]

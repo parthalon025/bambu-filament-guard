@@ -2,11 +2,7 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Not ready
-
-- 1.5.0 is not ready to be released. A print that is running can still be counted by too small a slice of its project, which can end in "enough" for a print that will run out; and the corrections to entered amounts, the watcher, learning and job matching from the last review are not merged yet, nor has the final review run, which must also read what is listed below. The release workflow publishes nothing while an entry stands under this heading; this one is removed when they are done.
+## [1.5.0] - 2026-12-27
 
 ### Added
 
@@ -27,17 +23,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A slice's profile keeps its filament changes (which filament replaced which, at which layer, and what it purged).
 - `guard_send.fill`, for "Apply recommended": puts the recommended trays into an open "Send print job" dialog. It presses each filament's box and its tray, then opens the tray list again and reads Bambu Studio's check mark: a filament counts as set only when the mark is on the tray asked for, and one that Bambu Studio set to another tray is put back. It never presses Send or Print, sends the printer nothing and changes nothing in the project. What it does not set it names, with why, to pick by hand (`guard_send.summary`). Bambu Studio 2.9 only; on another version, with the dialog closed, or with another plate chosen there, it sets nothing. `python guard_send.py` shows what it reads in the open dialog without pressing anything. Not yet run on Bambu Studio's own dialog: see "Limits".
 - Spool tags the guard can write: an [OpenTag3D](https://opentag3d.info/) NFC sticker you put on a spool of your own holds how much is left, and the guard reads it in place of a weighed amount typed by hand. A Bambu spool's own tag is signed and the AMS rejects any tag whose signature does not match, so it can be read but never updated; this is a second tag the AMS ignores, on an ordinary NTAG215 that any phone or a cheap reader can also read. The tag also keeps what the spool has delivered against what it claimed (this spool's own accuracy, which unlike the tray's travels with the spool), how often it has been dried and when, what it cost, and when it was opened. A reading goes in as an amount the printer cannot measure, so the check, the reserve and the subtraction for a print already running are unchanged, and a tag whose filament is not the tray's is refused rather than entered. The field layout is read from `opentag3d_spec.json`, which ships beside the guard and is never fetched: tag support adds no internet connection. See [Spool tags](docs/spool-tags.md).
-
-### Fixed
-
-- "Check all plates" on the card checked one plate and called it all of them: 30 g "enough" for a project that needs 430 g. It adds up every plate sliced in the open project.
-- "Apply recommended" set the card's trays also when the fresh check it makes no longer recommends any.
-- The Spools tab shows the humidity, the drying setting and the days left it was to show, and the Insights tab words in place of raw data.
-- A nozzle comparison under way ends with the guard; Bambu Studio's slicer ran on without it.
+- A weigh-in more than 50 g from the printer's reading, either way, is not saved at the first Save. The window says both numbers and how far apart they are; Save again takes the weight as right. A slipped key or another spool on the scale was kept as what the tray reads at empty, and counted every tray of the printer lower.
+- `learned --forget-weigh TRAY` takes back that tray's latest weigh-in and leaves the rest of what was learned (`--printer` where two printers have the tray).
 
 ### Changed
 
-- A running print is no longer counted by a slice made, or sent, after it started (#44). With 225 g on the printer, a 40 g plate of the same project sent next, or the same plate sliced again after a print the guard had not seen start, made another plate "enough" that was not. A print that was on the printer before the guard watched is now not counted, and what rests on its spools is "unknown".
+- A running print is no longer counted by a slice made, or sent, after it started (#44). With 225 g on the printer, a 40 g plate of the same project sent next, or the same plate sliced again after a print the guard had not seen start, made another plate "enough" that was not. A print that was on the printer before the guard watched is now not counted, and what rests on its spools is "unknown". The latest "Send print job" says which plate prints only where no other send can have started the job. A job being sliced in Bambu's cloud (SLICING) counts as a job on the printer.
 - The plates Bambu Studio had sliced before the guard started are remembered, without a card.
 - `status`, the self-test and the menu's tick say when the start is switched off in Task Manager, Startup apps: they said that the guard starts automatically, and it did not. Ticking "Start automatically" switches it on there too.
 - Every window of the guard is drawn anew in Bambu Studio's look. The answer opens in a band tinted with its result, with a drawn mark whose shape says the result as well as its colour does; each row has a bar of its spool against the need, with the reserve's tick, and its result in a pill; the tabs have an accent rule and their marks are pills; "Apply recommended" is the one filled button. Spools shows each AMS with its four trays as rings as full as the spools; Insights shows the purge and the days left as bars; findings are panels with their level's mark. On Windows 11 the card has round corners, a border and the system's shadow, and fades in; the amount window's title bar takes the card's colours. Every colour, size, distance, font and duration is a token, in both themes; light mode's green is deepened (`#007F38`) and dark mode's grey text and red are lightened, so that every pair of colours the card uses meets WCAG AA (the old light green on the light theme's raised grey was 4.1 to 1, the old red on the dark theme's 4.05 to 1). The amount window's keyboard ring is drawn in the text's colour, as Windows 11 draws it, and its empty lines no longer leave a gap above Save.
@@ -47,16 +38,6 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - What the running print needs beyond its tray comes off the spools the printer pairs with that tray, in the order it lists them, and off none while auto refill is off: the card then says the print needs that much more than its tray holds, and that auto refill is off. It came off the fullest spool of the same filament, which the AMS may not go on to. Amounts entered by hand are counted down the same way.
 - README: brought up to date with AMS auto refill, the pre-flight checks, insights, `check --all`, the card's tabs and buttons, Apply recommended and spool tags, and tightened. It now says that Apply recommended presses buttons in Bambu Studio's "Send print job" dialog (never Send) and that spool tags are written, OpenTag3D stickers only, as SECURITY.md does.
 - The guard writes one thing, and only when you ask it to: an OpenTag3D tag you have added to a spool. It still sends the printer no command that changes it. The README's "Privacy and security" says so.
-
-## [1.5.0] - 2026-11-24
-
-### Added
-
-- A weigh-in more than 50 g from the printer's reading, either way, is not saved at the first Save. The window says both numbers and how far apart they are; Save again takes the weight as right. A slipped key or another spool on the scale was kept as what the tray reads at empty, and counted every tray of the printer lower.
-- `learned --forget-weigh TRAY` takes back that tray's latest weigh-in and leaves the rest of what was learned (`--printer` where two printers have the tray).
-
-### Changed
-
 - The measured reserve is off unless you turn it on: "Measure the reserve from past prints (experimental)" in the icon's settings (`measured_reserve`). 1.4.0 had it on. It loosens a check on evidence that cannot see a change in what spools read at empty: in an independent review's simulation, once spools read 25 g more at empty, 5 of the 31 answers it had loosened to "enough" ran dry, where 1.3.0's rules had no failure. Nothing of the learning has yet followed a real print. Off, no answer is looser than the fixed reserve and 1.3.0's rules give: learning only makes a check stricter. Where the printer's past forecasts fell further short than the fixed reserve covers, the larger figure is the reserve, on or off, and the card says so; that counts from 19 scored prints on, where one print no longer sets it. It does not make every answer as strict as 1.4.0's: against 66,000 random checks, 11 answers are looser than 1.4.0 gave as it came, all where 1.4.0's measured reserve was the larger one on the strength of the largest of 9 to 18 scores, which no longer raises a reserve. With the setting off in both, no answer is looser than 1.4.0's. `docs/learning.md` has the cases and the numbers, under "What the measured reserve cannot see".
 - The reserve's share of a spool's full weight (3 %) is taken from the largest spool the filament could be printed from, not from the fullest one. With a 250 g and a 1 kg spool of one filament loaded, that share is 30 g whichever is the fullest, so a check can be "tight" where it was "enough".
 - No weigh-in is offered while a job is on the printer: the readings are moving then.
@@ -70,6 +51,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- "Check all plates" on the card checked one plate and called it all of them: 30 g "enough" for a project that needs 430 g. It adds up every plate sliced in the open project.
+- "Apply recommended" set the card's trays also when the fresh check it makes no longer recommends any.
+- The Spools tab shows the humidity, the drying setting and the days left it was to show, and the Insights tab words in place of raw data.
+- A nozzle comparison under way ends with the guard; Bambu Studio's slicer ran on without it.
 - The card, the icon's tooltip, "Send print job" and the log name a plate by its place and name in its project ("plate 5 (140mm)"), no longer by the count of Bambu Studio's temporary G-code file (`.<pid>.<n>.gcode`), which counts every plate that copy has sliced since it started, of any project (#27). The guard reads the place from the project file Bambu Studio writes beside the G-code, or from a saved one-plate project; when it can read neither it says the plate's name, or what it holds. The count stays what slices and ignored findings are kept under, so nothing kept is lost. `compare-nozzles` and the card's button slice the project's plate, not the plate that count named.
 - With AMS auto refill off, what the guard kept as "what auto refill reaches" for an ignore was the sum of the spools the printer would pair, though the printer feeds one spool and stops when it runs out. It is now the fullest spool, so "short by" in an ignore is measured against it. Results and notes are unchanged, and with auto refill on nothing changes (#35).
 - With learning on, a check could answer "enough" where 1.3.0's rules said "tight", before any reserve was measured. Which spool is the fullest changes with what was learned of the trays: a 1 kg spool counted lower for another tray's run-dry left a 250 g spool the fullest, and the reserve fell from 30 g to 7.5 g. The reserve no longer depends on which spool is the fullest.

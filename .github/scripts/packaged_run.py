@@ -81,7 +81,7 @@ wait('the guard runs when its Startup shortcut is opened', lambda: 'watcher runn
 comes_and_goes(2)
 if said('starts') != (0, version_of(folder) + '\n'): stop_at('"starts" did not say the version')          # what an update asks the unpacked copy first
 swapped(copy_as('newer', '98.0.0'), 0, '98.0.0')
-swapped(copy_as('broken', '99.0.0', lambda code: code.replace('    handle = sole_guard(LISTENER)\n', '    return 1\n', 1)), 1, '98.0.0')
+swapped(copy_as('broken', '99.0.0', lambda code: code.replace('    handle = sole_guard(LISTENER)\n', '    time.sleep(600)\n', 1)), 1, '98.0.0')     # it hangs, with its folder held
 if '99.0.0 did not start: 98.0.0 is put back' not in log(): stop_at('the log does not say that the version was taken back')
 comes_and_goes(3)
 code, text = said('uninstall')
