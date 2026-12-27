@@ -126,7 +126,8 @@ def test_the_last_tab_is_kept_for_the_session_and_the_card_keeps_its_place(root,
 
 @pytest.mark.desktop
 def test_a_card_that_no_window_owns_is_shown_on_the_screen(root, monkeypatch):
-    card = card_of(root, full(monkeypatch)); card.select('spools'); card.select('check'); card.win.update()
+    res = full(monkeypatch); card = card_of(root, res)
+    card.select('spools'); card.show(res); card.select('check'); card.win.update()          # shown a second time, as by the next check
     assert card.win.winfo_ismapped() and card.win.winfo_x() >= 0 and card.win.winfo_y() >= 0
 
 
