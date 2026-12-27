@@ -856,7 +856,10 @@ def take_off(book, trays, need, now, fils=None, groups=None, late=False, still=N
         own, who, pairs = e if e and not e.get('stale') else None, t or (fils or {}).get(label), groups if t else None
         typed_empty = own and label in now and not own['grams']
         mates = [o['label'] for o in trays if o['label'] in now and o['label'] != label and not book[o['label']].get('stale') and (fg.same_filament(who, o, pairs) if who else not own)]
+        # A tag's spool whose entry is out of date already is not counted down, and may be the one the print goes on to: what its tag says holds no longer either.
+        behind = [o['label'] for o in trays if o['label'] in now and o['label'] != label and book[o['label']].get('stale') and book[o['label']].get('tag') and (fg.same_filament(who, o, pairs) if who else not own)]
         if n is None:
+            doubt += [(l, f'what it draws on {label} cannot be told') for l in behind]
             for l in mates: lapse(book[l], f'a print the guard could not count drew on {label} and may have gone on from it', most(l)); doubt.append((l, f'what it draws on {label} cannot be told'))
             continue
         lent, spent = {l: g for l, g in ((own or {}).get('lent') or {}).items() if l not in now and l in book and l in by}, 0.0   # what the entries that stand gave; what is drawn of it
@@ -869,8 +872,10 @@ def take_off(book, trays, need, now, fils=None, groups=None, late=False, still=N
             excess, lent = max(0.0, n - t['grams']), {l: x['gave'][label] for l, x in book.items() if l not in now and l in by and (x.get('gave') or {}).get(label)}
             if not t['grams']: spent = sum(lent.values())                    # run out: how much of it is drawn is not known, and may be all
         else:
+            doubt += [(l, f"{label}'s amount is not known") for l in behind]
             for l in mates: lapse(book[l], f'a print on {label}, whose amount is not known, may have gone on from it', most(l)); doubt.append((l, f"{label}'s amount is not known"))
             continue
+        if excess > 1e-6: doubt += [(l, f'it needs more than {label} holds') for l in behind]
         spare = {l: x['grams'] for l, x in book.items() if late and who and l in by and l not in now and l not in lent and l != label and not x.get('stale') and fg.same_filament(who, by[l], pairs)}
         have = {o['label']: book[o['label']]['grams'] + lent.get(o['label'], 0.0) if o['label'] in book else o['grams'] for o in trays       # in the trays' order, as credit takes equals
                 if o['label'] in mates or o['label'] in lent or o['label'] in spare or (who and o['grams'] is not None and o['label'] not in book and fg.same_filament(who, o, pairs))}

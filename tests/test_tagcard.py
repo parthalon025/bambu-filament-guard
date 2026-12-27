@@ -636,6 +636,24 @@ def test_what_another_entered_spool_gave_for_a_tags_is_taken_off_it_when_it_is_e
     if 'lifted' in way: taken_out(h2d, see, 'PAUSE', layer_num=0)
     assert tag(capsys, 'read', '--into', 'A1')[0] == 0; gl.enter('SERIAL', held('A2'), 400.0); assert verdict(300) == 'SHORT'; see('RUNNING', layer_num=0); assert book()['A2']['grams'] == 160 and verdict(300) == 'SHORT'
 
+@pytest.mark.parametrize('when', ('during', 'after'))
+@pytest.mark.parametrize('a1, own', ((60.0, 10.0), (60.0, None), (None, 10.0)))
+def test_a_print_that_may_go_on_to_a_tagged_spool_out_of_date_puts_its_tag_in_doubt(state, h2d, monkeypatch, capsys, a1, own, when):
+    """A2's tag says 500 g, weighed, and its tray's amount is out of date. A print needs 300 g of A1, which holds 60 g or an unknown amount, and
+    draws 10 g on A2 itself, or nothing: with the 10 g alone kept for the tag, it gave 490 g where 250 g were left."""
+    h2d['ams']['ams'][0]['tray'] = [loaded(0), loaded(1)]; plug(monkeypatch, on_tag(Ntag(), 600.0)); tag(capsys, 'read', '--into', 'A2'); see = follow(h2d)[1]; see('IDLE', '1')
+    for s in ('RUNNING', 'FINISH', 'IDLE'): see(s, '5', subtask_name='Not sliced here', mapping=[1])
+    assert tag(capsys, 'write', '--grams', '500')[0] == 0 and gl.tag_note(UID) == {} and book()['A2']['stale']
+    if a1: gl.enter('SERIAL', held('A1'), a1)
+    two_parts(300.0, own) if own else part(300.0, type='PLA', colour='#101010'); job = dict(mapping=[0, 1] if own else [0]); see('IDLE', '6'); see('RUNNING', '7', layer_num=0, **job); see('RUNNING', '7', layer_num=5, **job)
+    if when == 'after': see('FINISH', '7', layer_num=100, **job); see('IDLE', '7', **job)
+    else: h2d.update(gcode_state='RUNNING', task_id='7', layer_num=5, **job)
+    code, out = tag(capsys, 'read', '--into', 'A2'); assert code == 3 and 'how much less is not known' in out and verdict(400) not in ('OK', 'TIGHT')
+
+def test_a_print_whose_own_spool_holds_it_leaves_the_tag_of_one_out_of_date_as_it_is(state, h2d, monkeypatch, capsys):
+    h2d['ams']['ams'][0]['tray'] = [loaded(0), loaded(1)]; plug(monkeypatch, on_tag(Ntag(), 500.0)); tag(capsys, 'read', '--into', 'A2'); gl.enter('SERIAL', held('A1'), 400.0); part(300.0, type='PLA', colour='#101010')
+    fg.update_state(lambda st: gl.lapse(st['spools']['SERIAL']['A2'], 'x')); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1); see('FINISH', layer_num=100); assert tag(capsys, 'read', '--into', 'A2')[0] == 0 and book()['A2']['grams'] == 500
+
 def test_an_excess_nobody_kept_is_not_taken_for_none(state, h2d, monkeypatch, capsys):
     t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE')
     fg.update_state(lambda st: [p.pop('over') for m in st['tags'][UID]['known'].values() for p in m.get('used', [])]); assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(400) == 'SHORT'
