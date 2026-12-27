@@ -99,6 +99,11 @@ class Write:
     new: bool = False
     again: bool = False
 
+    @property
+    def dated(self):
+        """When the amount in it was so, or None."""
+        return guard_tag.when(guard_tag.decode_tag(self.area).guard.remaining_at)
+
 def filled(scan, image, holds=(), **how): return Write(guard_tag.place(scan.dump.area, image), list(holds), **how)
 
 def not_while_printing(scan, state):
@@ -108,19 +113,21 @@ def not_while_printing(scan, state):
 
 def with_amount(scan, state, tray, grams, filament=None, at=None, **how):
     """What is on the spool now (grams), with the prints kept for it. tray: the one it is in, for a tag that
-    holds no spool yet; None leaves the tag's own filament unquestioned. at: when that was so (now, when not given).
+    holds no spool yet; None leaves the tag's own filament unquestioned. at: when that was so (now, when not given; 0: not
+    known, and the tag then does not say: dated now, it would pass for one weighed during the print that runs).
     how: the rest of the Write."""
+    stamped = guard_tag.stamp(at) if at != 0 else None
     if scan.contents is None:
         if not scan.free: raise guard_tag.OpenTagError('a write to this tag was cut short: finish it first' if scan.cut else scan.why)
         if tray is None: raise guard_tag.OpenTagError('there is no spool on this tag yet: name the tray its spool is in')
-        record = guard_tag.GuardRecord(remaining_g=round(grams, 1), remaining_at=guard_tag.stamp(at), claimed_g=round(grams, 1))
+        record = guard_tag.GuardRecord(remaining_g=round(grams, 1), remaining_at=stamped, claimed_g=round(grams, 1))
         return filled(scan, guard_tag.new_tag(tray, record, filament, tag_type=scan.dump.kind), settles=True, new=True, **how)
     why = guard_tag.mismatch(scan.contents, tray) if tray else None
     if why: raise guard_tag.OpenTagError(f"this tag is another spool's: {why}. To use it for this one, erase it with a phone app first")
     if how.get('typed'): not_while_printing(scan, state)
     used = scan.noted(state).get('used', [])
     record = guard_tag.with_prints(scan.contents, used)
-    record.remaining_g, record.remaining_at = round(grams, 1), guard_tag.stamp(at)
+    record.remaining_g, record.remaining_at = round(grams, 1), stamped
     if record.claimed_g is None: record.claimed_g = round(grams + (record.delivered_g or 0.0), 1)    # what the spool was said to hold when the tag was first written: its own accuracy is what it gave of that
     return filled(scan, guard_tag.rewrite(scan.contents, record, tag_type=scan.dump.kind), used, settles=True, **how)
 

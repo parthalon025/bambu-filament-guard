@@ -51,7 +51,7 @@ def taken_out(h2d, see, state='FINISH', task='2', **more):
 def a_minute_ago(serial='SERIAL'):
     """The running job was first seen, and its slice made, a minute earlier than it was, and each kept print two: a tag's date has whole seconds."""
     def change(st):
-        st['on'][serial]['at'] -= 60
+        for k in ('at', 'held'): st['on'][serial][k] -= 60
         for s in st['slices']: s['at'] -= 300
         for p in [p for m in st.get('tags', {}).get(UID, {}).get('known', {}).values() for p in m.get('used', [])]: p['at'] -= 120
     fg.update_state(change)
@@ -178,7 +178,7 @@ def test_on_a_lan_only_printer_a_second_print_of_the_same_name_comes_off_too(sta
     see = follow(h2d)[1]; see('IDLE', '0'); see('RUNNING', '0', layer_num=1); see('FINISH', '0')
     out = {'ams': {'ams': [{'id': '0', 'tray': [{'id': '0', 'state': 0}, *h2d['ams']['ams'][0]['tray'][1:]]}]}}
     for _ in range(3): see('FINISH', '0', **out)
-    assert 'A1' not in book(); see('IDLE', '0'); see('RUNNING', '0', layer_num=1)
+    assert 'A1' not in book(); see('IDLE', '0'); see('RUNNING', '0', layer_num=1); h2d.update(gcode_state='RUNNING', task_id='0', layer_num=1)
     assert tag(capsys, 'read', '--into', 'A1')[0] == 0; see('RUNNING', '0', layer_num=2)
     assert book()['A1']['grams'] == pytest.approx(142.5, abs=3.1) and verdict(400) == 'SHORT'     # 742.5 less twice 300, but for the one layer it had printed
     assert tag(capsys, 'read', '--into', 'A1')[0] == 0; see('RUNNING', '0', layer_num=3)
@@ -233,14 +233,14 @@ def test_a_refused_write_leaves_the_trays_the_tags_they_had(state, h2d, monkeypa
 
 def test_a_tag_written_during_a_print_and_read_back_has_that_print_off_once(state, h2d, monkeypatch, capsys):
     t = on_tag(Ntag()); plug(monkeypatch, t); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]
-    see('IDLE', '1'); see('RUNNING', layer_num=1)
+    see('IDLE', '1'); see('RUNNING', layer_num=1); h2d.update(gcode_state='RUNNING', layer_num=1)
     for way in (['--prints'], ['--from', 'A1'], ['--dried']):
         assert tag(capsys, 'write', *way)[0] == 0 and tag(capsys, 'read', '--into', 'A1')[0] == 0; see('RUNNING', layer_num=2)
         assert (book()['A1']['grams'], used(), says(t).guard.remaining_g, says(t).guard.prints) == (442.5, [], 442.5, 1), way
     see('FINISH'); see('RUNNING', '3', layer_num=1); assert used() == [300.0]                 # the next print is another
 
 def test_a_new_tag_written_during_a_print_and_read_back_has_that_print_off_once(state, h2d, monkeypatch, capsys):
-    t = Ntag(); plug(monkeypatch, t); part(300.0); gl.enter('SERIAL', held(), 742.5); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1)
+    t = Ntag(); plug(monkeypatch, t); part(300.0); gl.enter('SERIAL', held(), 742.5); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1); h2d.update(gcode_state='RUNNING', layer_num=1)
     assert tag(capsys, 'write', '--from', 'A1')[0] == 0 and tag(capsys, 'read', '--into', 'A1')[0] == 0; see('RUNNING', layer_num=2)
     assert (book()['A1']['grams'], used()) == (442.5, [])
 
@@ -269,7 +269,7 @@ def test_a_weighed_amount_is_not_written_while_the_spool_prints(state, h2d, monk
 def test_a_print_not_heard_of_for_ten_minutes_does_not_hold_a_weighed_amount(state, h2d, monkeypatch, capsys):
     """The guard was closed during a print: its end was never seen, and the tag must not be refused for good."""
     t = on_tag(Ntag()); plug(monkeypatch, t); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1)
-    fg.update_state(lambda st: st['followed'].update(SERIAL=time.time() - gl.GAP - 60)); assert tag(capsys, 'write', '--grams', '430')[0] == 0 and says(t).guard.remaining_g == 430
+    fg.update_state(lambda st: st['on']['SERIAL'].update(seen=time.time() - gl.GAP - 60)); assert tag(capsys, 'write', '--grams', '430')[0] == 0 and says(t).guard.remaining_g == 430
 
 def test_another_message_is_written_over_only_when_asked(state, h2d, monkeypatch, capsys):
     t = Ntag(); plug(monkeypatch, t); link = ot.wrap_tlv(ot.build_ndef_message([ot.NdefRecord(1, b'U', b'\x04example.org/door')])); t.memory[16:16 + len(link)] = link
@@ -356,6 +356,7 @@ def test_a_tag_taken_out_and_read_in_again_during_one_print_has_it_off_once(stat
     for _ in range(2):
         taken_out(h2d, see, 'PAUSE', layer_num=50); h2d.update(gcode_state='PAUSE', layer_num=50); assert tag(capsys, 'read', '--into', 'A1')[0] == 0
         see('RUNNING', layer_num=51); assert book()['A1']['grams'] == 442.5 and used() == [300.0]
+    gl.enter('SERIAL', held(), 590.0); see('RUNNING', layer_num=51); assert book()['A1']['grams'] == pytest.approx(440) and used() == [300.0]     # nor is it kept twice for an amount typed since
 
 @pytest.mark.parametrize('had', (None, 900.0))
 def test_a_weighed_amount_written_from_a_tray_is_entered_there_and_counted_down(state, h2d, monkeypatch, capsys, had):
@@ -387,7 +388,7 @@ def test_the_printers_own_reading_is_not_replaced_by_a_weighed_amount(state, h2d
 
 def test_an_amount_typed_during_a_print_and_written_before_it_is_off_keeps_the_rest_of_the_print_for_the_tag(state, h2d, monkeypatch, capsys):
     t = on_tag(Ntag()); plug(monkeypatch, t); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=10)
-    h2d.update(gcode_state='RUNNING', layer_num=10); gl.enter('SERIAL', held(), 700.0); assert tag(capsys, 'write', '--from', 'A1')[0] == 0 and says(t).guard.remaining_g == 700
+    h2d.update(gcode_state='RUNNING', layer_num=10); a_minute_ago(); gl.enter('SERIAL', held(), 700.0); assert tag(capsys, 'write', '--from', 'A1')[0] == 0 and says(t).guard.remaining_g == 700
     see('RUNNING', layer_num=10); assert book()['A1']['grams'] == pytest.approx(427) and used() == [273.0]
     assert tag(capsys, 'read', '--into', 'A1')[0] == 0; see('RUNNING', layer_num=11); assert book()['A1']['grams'] == 427 and verdict(600) == 'SHORT'
 
@@ -410,6 +411,98 @@ def test_a_missed_print_puts_the_tag_in_doubt_with_the_amount(state, h2d, monkey
 def test_a_tag_read_in_long_before_a_guard_followed_the_printer_is_in_doubt_with_the_amount(state, h2d, monkeypatch, capsys):
     plug(monkeypatch, on_tag(Ntag())); tag(capsys, 'read', '--into', 'A1'); fg.update_state(lambda st: st['spools']['SERIAL']['A1'].update(at=time.time() - 3600))
     follow(h2d)[1]('IDLE', '5'); assert book()['A1']['stale'] and tag(capsys, 'read', '--into', 'A1')[0] == 3 and 'may have printed since' in gl.tag_note(UID)['doubt']
+
+def while_followed(h2d, watch, looks):
+    """The looks a guard has at the printer, which ends its follower when nothing is to be followed any more (JobWatch.run)."""
+    for state, more in looks:
+        if watch.wanted(): watch.see(dict(h2d, gcode_state=state, **more))
+
+def test_on_a_lan_only_printer_a_tag_read_in_late_in_a_second_run_has_all_of_that_run_off(state, h2d, monkeypatch, capsys):
+    """Such a printer does not say when a job started: only the rest of the run came off, and the check said "enough"."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]
+    see('IDLE', '0'); see('RUNNING', '0', layer_num=1); see('FINISH', '0', layer_num=100); taken_out(h2d, see, 'IDLE', '0')
+    see('IDLE', '0'); see('RUNNING', '0', layer_num=1); see('RUNNING', '0', layer_num=90); h2d.update(gcode_state='RUNNING', task_id='0', layer_num=90)
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(300) == 'SHORT'
+    see = follow(h2d)[1]; see('RUNNING', '0', layer_num=90); assert book()['A1']['grams'] == 142.5 and used() == [300.0, 300.0]
+    see('FINISH', '0', layer_num=100); h2d.update(gcode_state='FINISH'); assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and book()['A1']['grams'] == 142.5 and verdict(300) == 'SHORT'
+
+def test_on_a_lan_only_printer_a_run_known_to_be_the_one_off_the_tag_comes_off_once(state, h2d, monkeypatch, capsys):
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '0'); see('RUNNING', '0', layer_num=1)
+    taken_out(h2d, see, 'PAUSE', '0', layer_num=50); h2d.update(gcode_state='PAUSE', task_id='0', layer_num=50); assert tag(capsys, 'read', '--into', 'A1')[0] == 0
+    see('RUNNING', '0', layer_num=51); assert book()['A1']['grams'] == 442.5 and used() == [300.0]
+
+@pytest.mark.parametrize('task', ('2', '0'))
+@pytest.mark.parametrize('how', ('lifted', 'removed'))
+def test_with_learning_off_a_print_off_a_tag_is_followed_to_its_end_without_an_entry(state, h2d, monkeypatch, capsys, how, task):
+    """Its last entry gone, nobody followed the printer: the end of the run was not seen, and the next one under its number passed for it."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); watch = follow(h2d)[0]; job = dict(task_id=task)
+    while_followed(h2d, watch, [('IDLE', {}), ('RUNNING', dict(job, layer_num=1)), ('RUNNING', dict(job, layer_num=40))])
+    if how == 'removed': gl.enter('SERIAL', held(), None)
+    else: while_followed(h2d, watch, [('PAUSE', dict(job, layer_num=50, **tray_out(h2d)))] * 3)
+    assert not book() and gl.followed(NO_LEARNING) == ['SERIAL']
+    while_followed(h2d, watch, [('RUNNING', dict(job, layer_num=60)), ('FINISH', dict(job, layer_num=100))]); assert gl.followed(NO_LEARNING) == []       # its end is what it was followed for
+    h2d.update(gcode_state='RUNNING', layer_num=90, **job); assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(400) == 'SHORT'
+    while_followed(h2d, follow(h2d)[0], [('RUNNING', dict(job, layer_num=91)), ('FINISH', dict(job, layer_num=100))]); assert book()['A1']['grams'] == 142.5 and used() == [300.0, 300.0]
+
+def test_a_printer_is_not_followed_for_ever_for_a_print_off_a_tag(state, h2d, monkeypatch, capsys):
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1); gl.enter('SERIAL', held(), None)
+    assert gl.followed(NO_LEARNING) == ['SERIAL']; fg.update_state(lambda st: st['printing'].update(SERIAL=time.time() - gl.PRINTING - 60)); assert gl.followed(NO_LEARNING) == []
+
+def test_a_print_no_tag_has_off_it_is_not_followed_without_learning(state, h2d):
+    part(300.0); gl.enter('SERIAL', held(), 742.5); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1); gl.enter('SERIAL', held(), None); assert gl.followed(NO_LEARNING) == []
+
+@pytest.mark.parametrize('entered', (False, True))
+def test_a_job_not_heard_of_for_ten_minutes_may_have_been_started_again_and_comes_off_a_tag_read_in(state, h2d, monkeypatch, capsys, entered):
+    """No guard ran meanwhile, or the computer slept. The run on the printer is taken for another one than the one that is off the tag."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); watch, see = follow(h2d); see('IDLE', '1'); see('RUNNING', layer_num=1)
+    if entered: gl.enter('SERIAL', held('A3', 'PETG'), 500.0); see('RUNNING', layer_num=2)
+    taken_out(h2d, see, 'PAUSE', layer_num=50); fg.update_state(lambda st: st['on']['SERIAL'].update(seen=time.time() - gl.GAP - 60)); watch.followed = time.time() - gl.GAP - 60
+    h2d.update(gcode_state='RUNNING', layer_num=90)
+    if entered: see('RUNNING', layer_num=90); assert not book()['A3'].get('stale')
+    for _ in range(2):
+        assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(400) == 'SHORT'; see('RUNNING', layer_num=91)
+        assert book()['A1']['grams'] == 142.5 and used() == [300.0, 300.0]                   # and once it was taken off, it is known
+
+def test_a_tag_read_in_on_a_card_from_long_ago_does_not_go_by_what_the_printer_did_then(state, h2d, monkeypatch, capsys):
+    """The card enters the amount without asking the printer first."""
+    t = on_tag(Ntag()); plug(monkeypatch, t); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=1); taken_out(h2d, see, 'PAUSE', layer_num=50)
+    fg.update_state(lambda st: st['on']['SERIAL'].update(seen=time.time() - gl.GAP - 60)); ot.enter_reading('SERIAL', held(), says(t), uid=UID); assert 'job' not in book()['A1']
+    h2d.update(gcode_state='RUNNING', layer_num=90); assert verdict(400) == 'SHORT'
+
+def test_a_job_prepared_again_is_another_run_also_when_the_end_of_the_one_before_was_not_seen(state, h2d, monkeypatch, capsys):
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '1'); see('RUNNING', layer_num=99); taken_out(h2d, see, 'PAUSE', layer_num=99)
+    see('PREPARE'); see('RUNNING', layer_num=1); h2d.update(gcode_state='RUNNING', layer_num=1); assert tag(capsys, 'read', '--into', 'A1')[0] == 0
+    see('RUNNING', layer_num=1); assert book()['A1']['grams'] == 142.5
+
+def test_an_amount_typed_over_a_tags_before_the_first_look_keeps_the_whole_print_for_the_tag(state, h2d, monkeypatch, capsys):
+    """What is left of the print comes off what was typed, but the tag's amount is from before all of it."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); h2d.update(gcode_state='RUNNING', layer_num=90); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]
+    gl.enter('SERIAL', held(), 472.5); see('RUNNING', layer_num=90); assert book()['A1']['grams'] == pytest.approx(439.5) and used() == [300.0]
+    see('FINISH', layer_num=100); h2d.update(gcode_state='FINISH'); assert tag(capsys, 'read', '--into', 'A1')[0] == 0; see('FINISH', layer_num=100); assert book()['A1']['grams'] == 442.5 and verdict(600) == 'SHORT'
+
+@pytest.mark.parametrize('typed', (False, True))
+@pytest.mark.parametrize('then', (('FINISH', '2'), ('IDLE', '2'), ('RUNNING', '3')))
+def test_a_print_over_before_the_first_look_leaves_the_tag_and_the_amount_unknown(state, h2d, monkeypatch, capsys, then, typed):
+    """Read in at the last layer, the tag's amount stood with the whole print in it: a job that is over is not taken off."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); h2d.update(gcode_state='RUNNING', layer_num=99); tag(capsys, 'read', '--into', 'A1')
+    if typed: gl.enter('SERIAL', held(), 445.5)
+    see = follow(h2d)[1]; see(*then, layer_num=100); h2d.update(gcode_state='FINISH', layer_num=100); assert verdict(600) == 'UNKNOWN' and 'was over before the guard looked' in book()['A1']['why']
+    code, out = tag(capsys, 'read', '--into', 'A1'); assert code == 3 and 'how much less is not known' in out
+
+def test_a_tag_read_in_while_the_printer_prepares_a_job_that_is_then_cancelled_keeps_its_amount(state, h2d, monkeypatch, capsys):
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); h2d.update(gcode_state='PREPARE'); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]
+    see('PREPARE'); see('IDLE'); assert book()['A1']['grams'] == 742.5 and not book()['A1'].get('stale')
+
+def test_a_tag_of_the_spool_a_print_has_gone_on_to_is_never_called_enough(state, h2d, monkeypatch, capsys):
+    """A1 ran out and its tray is empty: how much of the print came off the spool it went on to is not known."""
+    h2d['ams']['ams'][0]['tray'].append(loaded(3)); plug(monkeypatch, on_tag(Ntag())); part(300.0, type='PLA', colour='#101010'); h2d.update(gcode_state='RUNNING', layer_num=90, **tray_out(h2d))
+    assert tag(capsys, 'read', '--into', 'A4')[0] == 0 and verdict(600) == 'SHORT'
+    see = follow(h2d)[1]; see('RUNNING', layer_num=90); assert verdict(600) == 'UNKNOWN' and tag(capsys, 'read', '--into', 'A4')[0] == 3
+
+def test_a_tag_that_does_not_say_when_its_amount_was_so_is_not_given_the_date_of_a_running_print(state, h2d, monkeypatch, capsys):
+    t = on_tag(Ntag(), at=None); plug(monkeypatch, t); part(300.0); h2d.update(gcode_state='RUNNING', layer_num=90); assert tag(capsys, 'read', '--into', 'A1')[0] == 0; a_minute_ago()
+    assert tag(capsys, 'write', '--from', 'A1')[0] == 0 and (says(t).guard.remaining_g, says(t).guard.remaining_at) == (742.5, None)
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(600) == 'SHORT'; follow(h2d)[1]('RUNNING', layer_num=90); assert book()['A1']['grams'] == 442.5
 
 
 # ---------------------------------------------------------------- the phone way

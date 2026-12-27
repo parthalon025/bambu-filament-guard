@@ -534,10 +534,10 @@ def test_a_tag_read_while_its_spool_prints_has_the_whole_print_taken_off(state):
     """The tag was written before the print started, so what the print had drawn by the time it was read is not off it either."""
     import guard_tag as ot
     part(300.0); now = lambda layer: printing('RUNNING', [spool(0)], layer=layer)
-    for tag, left in ((tag_says(742.5), 442.5), (tag_says(742.5, ot.stamp(time.time() + 5)), 592.5)):   # the second as written during the print: only what is left of it
+    for tag, left in ((tag_says(742.5), 442.5), (tag_says(742.5, ot.stamp()), 592.5), (tag_says(742.5, ot.stamp(time.time() + 3600)), 442.5), (tag_says(742.5, None), 442.5)):   # the second as written during the print: only what is left of it; a date to come, or none, tells nothing
         gl.enter('SERIAL', tagged(), None); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False))
         gl.enter('SERIAL', tagged('A4'), 100.0); watch.see(printing('IDLE', [spool(0), spool(3)], task='1')); watch.see(now(1))
-        fg.update_state(lambda st: st.pop('tags', None))
+        fg.update_state(lambda st: (st.pop('tags', None), st['on']['SERIAL'].update(held=time.time() - 60)))   # a tag's date has whole seconds
         ot.enter_reading('SERIAL', tagged(), tag, uid='04AA'); watch.see(now(51))
         assert abs(fg.load_state()['spools']['SERIAL']['A1']['grams'] - left) < 3.1, left           # the layer it is at counts whole
         assert abs(sum(p['g'] for p in gl.tag_note('04AA')['used']) - (742.5 - left)) < 3.1          # and the same is kept for the tag
