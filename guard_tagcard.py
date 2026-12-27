@@ -51,6 +51,11 @@ class Scan:
         return guard_ledger.tag_note(self.uid, self.message, state)
 
     @property
+    def unmade(self):
+        """Was a write to it begun of which it took nothing? It is whole, as it was, and the write can still be made."""
+        return bool(self.contents and (self.note.get('pending') or {}).get('unmade'))
+
+    @property
     def free(self):
         """May it be made a spool's tag? Not one that says it is of a newer OpenTag3D (that is a spool's, and only this
         guard cannot read it), nor one whose write can still be finished."""
@@ -70,7 +75,7 @@ def look(dump, path='', data=b''):
     """What a tag that was read says, as a Scan. A write begun and not yet seen (guard_ledger.begin_write) is done when
     the tag holds its message: the read back of a reader's write, or a phone that wrote the file."""
     scan, found = Scan(dump, path=path, data=data), guard_tag.find_ndef(dump.area)
-    if scan.uid: guard_ledger.arrived(scan.uid, scan.message, not path)
+    if scan.uid and (scan.message or found): guard_ledger.arrived(scan.uid, scan.message, not path)
     if found and not found[2]: scan.cut = guard_tag.cut_short(dump.area) or bool(scan.note.get('pending')); scan.blank = not scan.cut
     elif not found and not any(dump.area): scan.blank = True
     else:
@@ -211,7 +216,7 @@ def corrected(scan, state, typed, opened, note):
 def finishing(scan, state):
     """The write that was cut short, once more. Of a write begun on another computer nothing is kept here."""
     pending = scan.noted(state).get('pending')
-    if not scan.cut: raise guard_tag.OpenTagError('no write to this tag was cut short')
+    if not (scan.cut or pending and pending.get('unmade')): raise guard_tag.OpenTagError('no write to this tag was cut short')
     if not pending: raise guard_tag.OpenTagError("what was being written is not known on this computer: write a tray's amount to it, and it is that spool's again")
     return Write(bytes.fromhex(pending['area']), again=True)
 
@@ -297,6 +302,8 @@ def state_text(scan):
 
 def plain_long(text): return ' '.join(str(text).split()).rstrip('.')
 
+UNMADE = 'The last write did not reach the tag: nothing was written, and it is as it was. Lay it back and press Finish the write.'
+
 def left_of(scan): return guard_tag.left_on(scan.contents, scan.note) if scan and scan.contents else None
 
 def measured(tray): return tray.get('grams') is not None and not tray.get('entered')
@@ -333,6 +340,12 @@ def apart(scan, tray):
     d = reading_of(tray) - left
     return d if abs(d) >= APART else None
 
+def counted_in(res, tray):
+    """What the guard counts a tray's spool with for this plate, None where that is not known: what the answer counted, as what
+    the running print still needs is off that, or what is counted by now where that is less."""
+    now = amount_in(res, tray)[0]
+    return None if now is None or tray.get('grams') is None else min(now, tray['grams'])
+
 def need_of(res, label):
     """The answer's row this tray counts for, or None."""
     return next((r for r in res.get('rows') or [] if any(t['label'] == label for t in r['trays'])), None)
@@ -352,7 +365,7 @@ def badge(res):
     if not scan: return None
     if scan.cut or scan.contents and scan.note.get('doubt'): return '!', 'danger'
     where = places(scan, res)
-    if len(where) == 1 and apart(scan, where[0]) is not None: return '!', 'warn'
+    if scan.unmade or len(where) == 1 and apart(scan, where[0]) is not None: return '!', 'warn'
     used = scan.note.get('used', []) if scan.contents else []
     return (str(len(used)), 'warn') if used else None
 
@@ -381,6 +394,7 @@ def build_tab(parent, res, card):
         card.swatch(head, colour_of(contents), row=0, column=0, padx=(0, px(ui.PAD['sm'])))
         card._label(head, spool_name(contents), 'text', ui.FONT['body'], True, row=0, column=1)
         for text, tone in amount_lines(scan): line(text, tone, pady=(px(ui.PAD['xs']), 0))
+        if scan.unmade: line(UNMADE, 'warn', pady=(px(ui.PAD['xxs']), 0))
         if history_text(scan): line(history_text(scan), pady=(px(ui.PAD['xxs']), 0))
         for text in contents.warnings: line(plain_long(text)[:1].upper() + plain_long(text)[1:] + '.', pady=(px(ui.PAD['xxs']), 0))
         if scan.note.get('saved'): line(f"A changed copy was saved {at_text(scan.note['saved'])}: the guard has not yet read it on the tag.", 'warn', pady=(px(ui.PAD['xxs']), 0))
@@ -403,9 +417,9 @@ def build_tab(parent, res, card):
         for col, text in ((0, f"{tray['label']}  {tray.get('name') or tray['type']}"), (1, '?' if grams is None else f'{grams:.0f} g'),
                           (2, '-' if left is None else f'{left:.0f} g'), (3, '-' if need is None else f'{need:.0f} g')):
             card._label(table, text, 'text', ui.FONT['body'], row=at, column=col, sticky='e' if col in right else 'w', padx=(0, gap), pady=(top, 0))
-        have = left if left is not None else grams
+        have = counted_in(res, tray)                                    # never the tag's own figure: the guard may not count that one, and green says that it is enough
         tone = 'muted' if have is None or need is None else 'ok' if have >= need + reserve else 'warn' if have >= need else 'danger'
-        card.meter(table, have, need, reserve, tone, row=at, column=4, padx=(0, gap), pady=(top, 0))
+        card.meter(table, have if have is not None else left, need, reserve, tone, row=at, column=4, padx=(0, gap), pady=(top, 0))
         if not busy:
             if left is not None and not measured(tray) and not scan.note.get('doubt'):
                 card._button(table, f"Read into {tray['label']}", lambda label=tray['label']: card.act('tag_enter', res, label), row=at, column=5, padx=(0, px(ui.PAD['sm'])), pady=(top, 0))
@@ -441,12 +455,12 @@ def said(guard, text, tone='ok'):
     SEEN['said'] = (text[:1].upper() + text[1:] + ('' if text.endswith('.') else '.'), tone); fg.log(f'tag: {text}'); redraw(guard)
 
 def run(guard, busy, work):
-    """work() -> (the tag as it is now or None, what to say) on a thread of its own, with `busy` beside the turning ring
+    """work() -> (the tag as it is now or None, what to say, its tone where that is not 'ok') on a thread of its own, with `busy` beside the turning ring
     meanwhile. One at a time: a press while one is under way does nothing. After a write that was cut short the tag shows as that."""
     if SEEN['busy']: return
     SEEN.update(busy=busy, said=None); redraw(guard)
     def safely():
-        try: return work() + ('ok',)
+        try: return (*work(), 'ok')[:3]
         except (guard_tag.OpenTagError, OSError) as e: return e, str(e), 'danger'
     def then(out):
         scan, text, tone = out; SEEN['busy'] = None
@@ -510,10 +524,15 @@ def write_prints(guard, res, arg=None): write(guard, with_prints, 'the prints si
 def note_drying(guard, res, arg=None): write(guard, with_drying, "today's drying")
 
 def finish(guard, res, arg=None):
-    """The write that was cut short once more. The tag is read anew first: which of its pages are new is not known."""
+    """The write that was cut short once more. The tag is read anew first: which of its pages are new is not known. When it
+    turns out that the tag took none, that is said, and the write is made at the next press."""
+    known = SEEN['scan'].unmade
     def work():
-        scan = look(guard_reader.read())
-        if scan.contents and not scan.cut: return scan, 'the tag is whole'
+        begun = SEEN['scan'].note.get('pending') or {}; scan = look(guard_reader.read())
+        if scan.contents and not scan.cut and not (known and scan.unmade):
+            if scan.unmade: return scan, 'nothing was written: the tag is as it was. Press Finish the write to write it', 'warn'
+            if scan.uid == SEEN['scan'].uid and scan.message == begun.get('id'): return scan, 'the write is on the tag: there is nothing left to finish'
+            return scan, 'the write was not finished: the tag holds something else by now', 'warn'
         return put(scan, finishing)[0], 'the write is finished: written to the tag and read back'
     run(guard, LAY, work)
 
@@ -607,6 +626,7 @@ def tag_text(scan):
     lines = [f"{scan.dump.kind}" + (f', number {scan.uid}' if scan.uid else '')]
     if not scan.contents: return '\n'.join(lines + ['  ' + state_text(scan)])
     lines += ['  ' + spool_name(scan.contents)] + ['  ' + text for text, _ in amount_lines(scan)]
+    if scan.unmade: lines.append('  ' + UNMADE)
     if history_text(scan): lines.append('  ' + history_text(scan))
     return '\n'.join(lines + [f'  {plain_long(w)}' for w in scan.contents.warnings])
 
@@ -657,7 +677,7 @@ if sys.platform == 'win32':                     # the card is Windows' own: guar
     guard_ui.register_button('tag_read', 'Read tag', 'tag_read', lambda res: not res['error'] and not SEEN['busy'] and bool(guard_reader.readers()), tab='tag')
     guard_ui.register_button('tag_open', 'Open tag file…', 'tag_open', lambda res: not res['error'] and not SEEN['busy'], tab='tag')
     guard_ui.register_button('tag_prints', 'Write prints to tag', 'tag_prints', has(lambda scan: scan.contents and scan.note.get('used')), tab='tag')
-    guard_ui.register_button('tag_finish', 'Finish the write', 'tag_finish', has(lambda scan: scan.cut and not scan.path and scan.note.get('pending')), tab='tag')
+    guard_ui.register_button('tag_finish', 'Finish the write', 'tag_finish', has(lambda scan: not scan.path and (scan.cut and scan.note.get('pending') or scan.unmade)), tab='tag')
     guard_ui.register_button('tag_dried', 'Note a drying', 'tag_dried', has(lambda scan: scan.contents), tab='tag')
     guard_ui.register_button('tag_correct', 'Correct…', 'tag_correct', has(lambda scan: scan.contents), tab='tag')
 for name, fn in {'tag_read': read, 'tag_open': open_file, 'tag_enter': enter, 'tag_write': write_tray, 'tag_prints': write_prints, 'tag_finish': finish, 'tag_dried': note_drying,

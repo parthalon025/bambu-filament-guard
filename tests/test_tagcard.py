@@ -1,6 +1,7 @@
 """A spool's own tag before the user (guard_tagcard): the card's Tag tab, its buttons and what they do, and the `tag` command. The
 reader and the tag on it are stand-ins (fake_reader.py); the card is a real one, and a machine without a screen skips it."""
 import json
+import pathlib
 import time
 
 import pytest
@@ -15,6 +16,11 @@ from test_guard_reader import flipper
 
 UID = '04A7B862C21B90'
 
+NAMES = gl.GONE
+
+def page(*path):
+    """A page of the documentation."""
+    return pathlib.Path(__file__).parent.parent.joinpath(*path).read_text(encoding='utf-8')
 def says(tag): return ot.decode_tag(tag.area())
 def book(serial='SERIAL'): return fg.load_state().get('spools', {}).get(serial, {})
 
@@ -504,6 +510,90 @@ def test_a_tag_that_does_not_say_when_its_amount_was_so_is_not_given_the_date_of
     assert tag(capsys, 'write', '--from', 'A1')[0] == 0 and (says(t).guard.remaining_g, says(t).guard.remaining_at) == (742.5, None)
     assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(600) == 'SHORT'; follow(h2d)[1]('RUNNING', layer_num=90); assert book()['A1']['grams'] == 442.5
 
+@pytest.mark.parametrize('doubt', (False, True))
+def test_a_print_counted_as_the_tag_is_read_in_is_off_the_amount_or_said(state, h2d, monkeypatch, capsys, doubt):
+    """What is not on the tag yet was asked for a step ahead of the entry: a print counted in between passed for one that was off it."""
+    plug(monkeypatch, on_tag(Ntag(), 500.0)); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE'); real = gl.enter
+    def late(*args, **how): see('RUNNING', layer_num=1, **({'subtask_name': 'Not sliced here'} if doubt else {})); return real(*args, **how)
+    monkeypatch.setattr(gl, 'enter', late); code, out = tag(capsys, 'read', '--into', 'A1'); monkeypatch.setattr(gl, 'enter', real)
+    if doubt: assert code == 3 and 'how much less is not known' in out and book()['A1']['stale']; return
+    assert code == 0 and 'A1 holds 200 g' in out; see('RUNNING', layer_num=50); see('FINISH'); assert book()['A1']['grams'] == 200 and used() == [300.0]
+
+def same_filament_twice(h2d, monkeypatch, capsys):
+    """A1 with a tag that says 60 g and A2, which the printer reads at 500 g, hold the same black PLA. The print needs 300 g of A1, so 240 g come from A2."""
+    h2d['ams']['ams'][0]['tray'][1] = loaded(1, 500); t = on_tag(Ntag(), 60.0); plug(monkeypatch, t); part(300.0, type='PLA', colour='#101010'); tag(capsys, 'read', '--into', 'A1'); watch, see = follow(h2d)
+    see('IDLE'); see('RUNNING'); h2d.update(gcode_state='RUNNING', task_id='2'); assert verdict(400) == 'SHORT' and book()['A1']['over'] == 240; return t, see
+
+@pytest.mark.parametrize('way', ('again', 'lifted', 'written', 'written and lifted'))
+def test_what_the_print_takes_of_another_spool_is_still_counted_after_the_tag_was_read_in_again(state, h2d, monkeypatch, capsys, way):
+    """The entry was replaced by one that said nothing of it, and the next plate had "enough" on the spool the print goes on to."""
+    t, see = same_filament_twice(h2d, monkeypatch, capsys)
+    if 'written' in way: assert tag(capsys, 'write', '--from', 'A1')[0] == 0 and says(t).guard.remaining_g == 0
+    if 'lifted' in way: taken_out(h2d, see, 'PAUSE')
+    for _ in range(2):
+        assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and (book()['A1']['grams'], book()['A1']['over'], verdict(400)) == (0, 240, 'SHORT'); see('RUNNING', layer_num=1); assert verdict(400) == 'SHORT'
+    see('FINISH', layer_num=100); h2d.update(gcode_state='FINISH'); h2d['ams']['ams'][0]['tray'][1] = loaded(1, 260); assert verdict(240) != 'SHORT'     # and no longer than the print
+
+def test_what_the_print_takes_of_another_spool_is_still_counted_when_the_tag_is_read_into_another_tray(state, h2d, monkeypatch, capsys):
+    t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE'); h2d['ams']['ams'][0]['tray'] = [{'id': '0', 'state': 0}, *h2d['ams']['ams'][0]['tray'][1:], loaded(3)]
+    assert tag(capsys, 'read', '--into', 'A4')[0] == 0 and book()['A4']['grams'] == 0 and verdict(400) == 'SHORT'; see('RUNNING', layer_num=1); assert verdict(400) == 'SHORT'
+
+def test_an_excess_nobody_kept_is_not_taken_for_none(state, h2d, monkeypatch, capsys):
+    t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE')
+    fg.update_state(lambda st: [p.pop('over') for m in st['tags'][UID]['known'].values() for p in m.get('used', [])]); assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and verdict(400) == 'SHORT'
+
+def test_the_excess_is_the_one_of_the_entry_the_tag_replaces(state, h2d, monkeypatch, capsys):
+    """5 g were typed for the spool during the print: what it needs beyond them is more than was kept with the tag."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE'); see('RUNNING', layer_num=1); assert 'over' not in book()['A1']
+    h2d.update(gcode_state='RUNNING', layer_num=1); gl.enter('SERIAL', held(), 5.0); see('RUNNING', layer_num=1); assert book()['A1']['over'] == pytest.approx(295)
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and book()['A1']['over'] == pytest.approx(295)
+
+def test_a_spool_the_print_goes_on_to_does_not_give_twice_after_its_tag_was_read_in_again(state, h2d, monkeypatch, capsys):
+    """The print needs 300 g of A2, read at 100 g: 200 g come from the tagged spool in A1, once."""
+    h2d['ams']['ams'][0]['tray'][1] = loaded(1, 100); plug(monkeypatch, on_tag(Ntag())); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; h2d.update(mapping=[1])
+    see('IDLE'); see('RUNNING'); h2d.update(gcode_state='RUNNING', task_id='2'); assert (book()['A1']['grams'], book()['A1']['gave'], verdict(470)) == (542.5, {'A2': 200}, 'OK')
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and (book()['A1']['grams'], book()['A1']['gave'], verdict(470)) == (542.5, {'A2': 200}, 'OK')
+
+@pytest.mark.parametrize('way', (['--dried'], ['--prints']))
+def test_a_first_page_whose_answer_was_lost_is_a_write_to_finish_and_costs_the_tag_nothing(state, h2d, monkeypatch, capsys, way):
+    """Taken for a refusal, what was being written was dropped, and the tag, emptied by that page, had lost its history."""
+    t = on_tag(Ntag(), 500.0, cost=24.99, prints=4, delivered_g=300.0); plug(monkeypatch, t); part(50.0); tag(capsys, 'read', '--into', 'A1'); print_part(h2d, gl.JobWatch('SERIAL', CFG), '2'); raw, lost = t.raw, []
+    def unheard(command):
+        out = raw(command)
+        if command[0] == 0xA2 and not lost: lost.append(1); return None
+        return out
+    t.raw = unheard; code, out = tag(capsys, 'write', *way); assert code == 3 and 'cut short after 0' in out and 'whether the tag took the first is not known' in out
+    assert 'Nothing was written' not in out and gl.tag_note(UID)['pending'] and 'cut short' in tag(capsys, 'read')[1]
+    assert tag(capsys, 'write', '--again')[0] == 0 and (says(t).guard.cost, says(t).guard.dry_cycles, says(t).guard.remaining_g) == ((24.99, 1, 500) if way == ['--dried'] else (24.99, None, 450))
+
+def test_a_write_that_never_reached_the_tag_can_still_be_made(state, h2d, monkeypatch, capsys):
+    t = on_tag(Ntag(), dry_cycles=1); reader = plug(monkeypatch, t); part(300.0); tag(capsys, 'read', '--into', 'A1'); n = len(reader.apdus); tc.guard_reader.read(0); reader.takes = 2 * (len(reader.apdus) - n)
+    assert 'cut short after 0' in tag(capsys, 'write', '--dried')[1]; reader.tag = t
+    for _ in range(2): code, out = tag(capsys, 'read'); assert code == 0 and 'nothing was written, and it is as it was' in out and 'The tag says 742 g' in out
+    print_part(h2d, gl.JobWatch('SERIAL', NO_LEARNING), '2')
+    assert tag(capsys, 'write', '--again')[0] == 0 and says(t).guard.dry_cycles == 2 and used() == [300.0] and 'pending' not in gl.tag_note(UID)
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and book()['A1']['grams'] == 442.5 and tag(capsys, 'write', '--again')[0] == 3
+
+def test_a_write_made_again_and_cut_short_in_the_middle_is_still_kept(state, h2d, monkeypatch, capsys):
+    t = on_tag(Ntag(), dry_cycles=1); reader = plug(monkeypatch, t); tc.guard_reader.read(0); n = len(reader.apdus); reader.takes = 2 * n; tag(capsys, 'write', '--dried'); reader.tag = t; tag(capsys, 'read')
+    reader.takes = 2 * n + 4; assert 'cut short after' in tag(capsys, 'write', '--again')[1]; reader.tag = t
+    assert 'cut short' in tag(capsys, 'read')[1] and tag(capsys, 'write', '--again')[0] == 0 and says(t).guard.dry_cycles == 2
+
+def test_a_weighed_amount_stays_entered_when_the_write_was_cut_short(state, h2d, monkeypatch, capsys):
+    """Only a refusal takes it back, and docs/spool-tags.md says so where it says what a cut write leaves."""
+    assert 'stays entered for that tray when the write is cut short' in page('docs', 'spool-tags.md').split('## When a write is cut short')[1].split('\n## ')[0]
+    t = on_tag(Ntag()); reader = plug(monkeypatch, t); gl.enter('SERIAL', held(), 300.0); tc.guard_reader.read(0); reader.takes = 2 * len(reader.apdus); before = t.area()
+    assert 'cut short after 0' in tag(capsys, 'write', '--from', 'A1', '--grams', '650')[1] and t.area() == before and book()['A1']['grams'] == 650
+
+def test_the_names_of_old_messages_are_not_kept_without_end_and_a_copy_older_than_they_are_is_refused(state, h2d, monkeypatch, capsys, tmp_path):
+    t = on_tag(Ntag()); plug(monkeypatch, t); part(300.0); tag(capsys, 'read', '--into', 'A1'); see = follow(h2d)[1]; see('IDLE', '1'); old, new = tmp_path / 'old.bin', tmp_path / 'new.bin'; old.write_bytes(bytes(t.memory))
+    assert tag(capsys, 'file', str(old), '--dried', '--save', str(new))[0] == 0; see('RUNNING', layer_num=1); see('FINISH'); monkeypatch.setattr(gl, 'GONE', 5)
+    for day in range(1, 20): assert tag(capsys, 'write', '--dried', f'2027-01-{day:02}')[0] == 0
+    assert (gl.KNOWN, NAMES) == (10, 50) and 'fifty messages before those' in page('SECURITY.md') and 'fifty before those' in page('docs', 'spool-tags.md')
+    kept = fg.load_state()['tags'][UID]; assert len(kept['gone']) == 5 and len(kept['known']) <= gl.KNOWN + 4
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and book()['A1']['grams'] == 442.5                    # the one on it is known
+    t.memory[:] = new.read_bytes(); code, out = tag(capsys, 'read', '--into', 'A1'); assert code == 3 and 'may be a copy from before the last 10 changes' in out
+
 
 # ---------------------------------------------------------------- the phone way
 
@@ -773,3 +863,35 @@ def test_after_a_missed_print_the_card_does_not_offer_the_tags_amount(guard, h2d
     plug(monkeypatch, on_tag(Ntag())); part(300.0); opened(guard, 600.0); press(guard, 'Read tag'); press(guard, 'Read into A1'); watch, see = follow(h2d); see('IDLE', '1')
     watch.followed = time.time() - 8 * 3600; h2d.update(gcode_state='FINISH', layer_num=100); see('FINISH', layer_num=100); res = opened(guard, 600.0)
     assert res['worst'] == 'UNKNOWN' and 'Read into A1' not in texts(guard, 'Button') and mark(res) == ('!', 'danger') and any('how much less is not known' in x for x in texts(guard))
+
+def meters(guard, monkeypatch):
+    """The tones of the meters drawn from now on."""
+    import guard_ui
+    tones, real = [], guard_ui.Card.meter
+    monkeypatch.setattr(guard_ui.Card, 'meter', lambda self, parent, have, need, reserve=None, tone='ok', **grid: (tones.append(tone), real(self, parent, have, need, reserve, tone, **grid))[1]); return tones
+
+@windows
+def test_the_meter_has_the_colour_of_what_the_guard_counts_not_of_what_the_tag_says(guard, h2d, monkeypatch):
+    plug(monkeypatch, on_tag(Ntag())); part(300.0); tones = meters(guard, monkeypatch); h2d.update(gcode_state='RUNNING', layer_num=1)
+    opened(guard, 600.0); press(guard, 'Read tag'); assert set(tones) == {'muted'}; tones.clear()                     # not read in, and the spool prints
+    press(guard, 'Read into A1'); assert tones[-1] == 'danger'; see = follow(h2d)[1]; see('RUNNING', layer_num=1); tones.clear(); opened(guard, 600.0); assert set(tones) == {'danger'}
+    see('FINISH'); h2d.update(gcode_state='FINISH'); tones.clear(); opened(guard, 300.0); assert set(tones) == {'ok'}   # 442 g: enough, and counted
+    see('RUNNING', '9', subtask_name='Not sliced here'); see('FINISH', '9', subtask_name='Not sliced here'); tones.clear(); opened(guard, 300.0); assert set(tones) == {'muted'}      # in doubt
+
+@windows
+def test_the_meter_of_a_tray_the_printer_measures_goes_by_its_reading(guard, h2d, monkeypatch):
+    plug(monkeypatch, on_tag(Ntag(), 900.0, colour='FFFFFF')); guard.card.tab = 'tag'; guard.deliver(fg.evaluate(needing(800.0, colour='#FFFFFF'), guard.cfg, 'Part'), full=True)
+    tones = meters(guard, monkeypatch); press(guard, 'Read tag'); assert set(tones) == {'danger'}
+
+@windows
+def test_finish_the_write_says_when_nothing_was_written_and_makes_it_at_the_next_press(guard, monkeypatch):
+    """It said that the tag was whole, and let go of the write."""
+    t = on_tag(Ntag(), dry_cycles=1); reader = plug(monkeypatch, t); res = opened(guard); press(guard, 'Read tag'); reader.takes = len(reader.apdus)
+    press(guard, 'Note a drying'); assert any(x.startswith('The write was cut short after 0') for x in texts(guard)); reader.tag = t; press(guard, 'Finish the write')
+    assert any(x.startswith('Nothing was written: the tag is as it was') for x in texts(guard)) and says(t).guard.dry_cycles == 1 and 'Finish the write' in texts(guard, 'Button') and mark(res) == ('!', 'warn')
+    press(guard, 'Finish the write'); assert says(t).guard.dry_cycles == 2 and 'Finish the write' not in texts(guard, 'Button') and mark(res) is None
+
+@windows
+def test_finish_the_write_says_when_the_tag_holds_something_else_by_now(guard, monkeypatch):
+    t = on_tag(Ntag(), dry_cycles=1); reader = plug(monkeypatch, t); opened(guard); press(guard, 'Read tag'); reader.takes = len(reader.apdus); press(guard, 'Note a drying')
+    on_tag(t, 100.0); reader.tag = t; press(guard, 'Finish the write'); assert 'The write was not finished: the tag holds something else by now.' in texts(guard) and 'Finish the write' not in texts(guard, 'Button')

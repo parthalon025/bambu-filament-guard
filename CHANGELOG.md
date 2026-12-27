@@ -19,6 +19,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A change to a tag leaves its OpenTag3D record as it was, byte for byte, but for the full weight where you correct it; fields of a newer revision of the standard are not lost. Values on a tag that no spool can have are left out, with a warning.
 - An update is put in place only when the Nozzles and Tag tabs of the new version load too.
 
+### Fixed
+
+- An amount removed and typed again while a print ran, with no other amount entered for the printer, and the guard then started anew with the next job already printing: that job is now taken off the amount. The guard took it for the job the amount was entered in, and only what was left of it came off.
+
 ## [1.5.1] - 2026-12-27
 
 ### Fixed

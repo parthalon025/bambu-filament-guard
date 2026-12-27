@@ -154,6 +154,35 @@ def test_a_page_the_tag_does_not_take_is_said(monkeypatch):
     with pytest.raises(gr.CutShort, match='cut short after 1 of'): gr.write(dump, area, 0)
     assert ot.cut_short(tag.area())
 
+def unheard(tag, nth):
+    """The tag takes its nth page written from now on, and the reader does not hear that it did: it answers 63 00, as for a refusal."""
+    raw, seen = tag.raw, []
+    def answer(command):
+        out = raw(command)
+        if command[0] == 0xA2:
+            seen.append(1)
+            if len(seen) == nth: return None
+        return out
+    tag.raw = answer
+
+def test_a_page_whose_answer_was_lost_is_not_taken_for_a_refusal(monkeypatch):
+    tag = spool(); plug(monkeypatch, tag); dump = gr.read(0); area = changed(dump, 99.0); unheard(tag, 1)
+    with pytest.raises(gr.CutShort, match='cut short after 0 of .* whether the tag took the first is not known'): gr.write(dump, area, 0)
+    assert ot.cut_short(tag.area())
+
+def test_a_last_page_whose_answer_was_lost_leaves_a_whole_tag(monkeypatch):
+    tag = spool(); plug(monkeypatch, tag); dump = gr.read(0); area = changed(dump, 99.0); unheard(tag, len(gr.steps(dump.memory, dump.holding(area))))
+    assert ot.decode_tag(gr.write(dump, area, 0).area).guard.remaining_g == 99.0
+
+def test_a_refusal_that_cannot_be_checked_is_a_write_cut_short(monkeypatch):
+    """The tag answers nothing more after the page: whether it took it is not known."""
+    tag = spool(); plug(monkeypatch, tag); dump = gr.read(0); area, raw, gone = changed(dump, 99.0), tag.raw, []
+    def silent(command):
+        if command[0] == 0xA2: gone.append(1)
+        return None if gone else raw(command)
+    tag.raw = silent
+    with pytest.raises(gr.CutShort, match='cut short after 0'): gr.write(dump, area, 0)
+
 def test_a_page_the_tag_took_and_did_not_keep_is_found_on_reading_it_back(monkeypatch):
     tag = spool(); plug(monkeypatch, tag); dump = gr.read(0); area = changed(dump, 99.0)
     tag.worn = {gr.steps(dump.memory, dump.holding(area))[1][0]}

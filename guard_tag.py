@@ -989,29 +989,33 @@ def enter_reading(
     """
     import guard_ledger  # here, not at import time: guard_ledger pulls in the guard itself
 
-    note = guard_ledger.tag_note(uid, message)
-    grams = left_on(contents, note)
-    if grams is None:
-        raise OpenTagError(
-            "this tag carries no remaining amount yet; weigh the spool and write it first"
-        )
-    if not force:
-        why = mismatch(contents, tray)
-        if why is not None:
-            raise OpenTagError(f"this tag is not for this tray: {why}")
-        if tray.get("grams") is not None and not tray.get("entered"):
+    def left(state: dict) -> float:
+        # In the step that writes the entry (guard_ledger.enter): what is known of
+        # the tag may change until then.
+        note = guard_ledger.tag_note(uid, message, state)
+        grams = left_on(contents, note)
+        if grams is None:
             raise OpenTagError(
-                f"the printer measures {tray['label']} itself: the guard counts its reading, not the tag"
+                "this tag carries no remaining amount yet; weigh the spool and write it first"
             )
-        if note.get("doubt"):
-            raise OpenTagError(
-                f"the spool may hold less than its tag says, and how much less is not known ({note['doubt']}): "
-                "weigh it, enter the amount and write it to the tag"
-            )
-    guard_ledger.enter(
-        serial, tray, grams, source="tag", tag=uid, written=when(contents.guard.remaining_at), message=message
+        if not force:
+            why = mismatch(contents, tray)
+            if why is not None:
+                raise OpenTagError(f"this tag is not for this tray: {why}")
+            if tray.get("grams") is not None and not tray.get("entered"):
+                raise OpenTagError(
+                    f"the printer measures {tray['label']} itself: the guard counts its reading, not the tag"
+                )
+            if note.get("doubt"):
+                raise OpenTagError(
+                    f"the spool may hold less than its tag says, and how much less is not known ({note['doubt']}): "
+                    "weigh it, enter the amount and write it to the tag"
+                )
+        return grams
+
+    return guard_ledger.enter(
+        serial, tray, left, source="tag", tag=uid, written=when(contents.guard.remaining_at), message=message
     )
-    return grams
 
 
 def after_print(

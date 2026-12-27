@@ -579,3 +579,17 @@ def test_the_notes_say_that_an_amount_was_read_from_a_tag(state, monkeypatch):
     gl.enter('SERIAL', tagged(), 742.5)
     typed = fg.evaluate(needing(700.0), CFG, 'Part')['rows'][0]
     assert 'A1 as entered on ' in typed['note'] and typed['status'] == 'TIGHT'                     # and the check is the same
+
+def test_a_job_seen_over_is_not_put_back_on_the_printer_by_a_check_that_began_before(state):
+    """The check had read the state file ahead of the job's end and wrote its note after it: started again, the job passed for the run before."""
+    watch, now = gl.JobWatch('SERIAL', dict(CFG, learn=False)), lambda s, layer=1: printing(s, [spool(0)], layer=layer); part(300.0)
+    watch.see(now('RUNNING')); held = fg.load_state()['on']['SERIAL']['held']; early = fg.load_state(); early['on']['SERIAL']['seen'] -= 61        # due to be written
+    watch.see(now('FINISH')); assert 'SERIAL' not in fg.load_state()['on']; status = now('RUNNING', 2); gl.note_job('SERIAL', status, early)
+    assert fg.load_state()['on']['SERIAL']['held'] > held and status[gl.NOTED]['held'] > held
+
+def test_an_amount_removed_and_typed_again_during_a_print_has_the_next_job_taken_off_after_a_restart(state):
+    """No tag is in it. The guard that started anew took the job it found for the one its amounts begin with, and only what was left of it came off."""
+    part(300.0); part(200.0, 'Next'); see = lambda w, s, layer=0, **job: w.see(printing(s, [spool(0), spool(1)], layer=layer, **job)); a1 = {'label': 'A1', 'type': 'PLA', 'colour': '#101010'}
+    gl.enter('SERIAL', a1, 800); w = gl.JobWatch('SERIAL', dict(CFG, learn=False)); see(w, 'IDLE'); see(w, 'RUNNING'); see(w, 'RUNNING', 50); gl.enter('SERIAL', a1, None); gl.enter('SERIAL', a1, 650)
+    see(w, 'RUNNING', 51); left = fg.load_state()['spools']['SERIAL']['A1']['grams']; w = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+    see(w, 'RUNNING', 90, task='3', name='Next'); assert fg.load_state()['spools']['SERIAL']['A1']['grams'] == left - 200

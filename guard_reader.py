@@ -297,8 +297,9 @@ def read(seconds=WAIT):
 def write(dump, area, seconds=WAIT):
     """Writes area to the tag that dump was read from, and gives the tag as it was read back. area: the bytes, or what gives
     them, called once the tag lies there, is the same and can be written, and ahead of its first page: what is written is
-    then as it is at that moment, not as it was when the wait began. Refused, with nothing written, when another tag lies
-    there or this one has changed since. CutShort when the tag went in the middle."""
+    then as it is at that moment, not as it was when the wait began. Refused when the tag did not take the first page and,
+    read again, holds what it held; a ReaderError, with nothing written, when another tag lies there or this one has changed
+    since. CutShort when the tag went in the middle, or may have."""
     with tag(seconds) as t:
         now = t.read()
         if now.uid != dump.uid: raise ReaderError('another tag lies on the reader: read it first, or lay the first one back')
@@ -309,13 +310,15 @@ def write(dump, area, seconds=WAIT):
         try:
             for page, data in todo:
                 if not t.write(page, data):
-                    if not done: raise Refused(f'the tag did not take page {page}. Nothing was written')
-                    raise ReaderError(f'the tag did not take page {page}')
+                    holds = t.read().memory                                 # the reader says the same (63 00) of a page the tag took and whose answer was lost
+                    if holds == new: break
+                    if not done and holds == now.memory: raise Refused(f'the tag did not take page {page}. Nothing was written')
+                    raise ReaderError(f'the tag did not take page {page}, or its answer was lost')
                 done += 1
             back = t.read()
         except Refused: raise
         except ReaderError as e:                                            # also at the first page: whether the tag took it before it went is not known
-            raise CutShort(f'the write was cut short after {done} of {len(todo)} pages ({e}): the tag is not whole. Lay it back and finish the write') from None
+            raise CutShort(f'the write was cut short after {done} of {len(todo)} pages ({e}): ' + ('the tag is not whole' if done else 'whether the tag took the first is not known') + '. Lay it back and finish the write') from None
         finally: WRITING.clear()
         if back.memory != new: raise CutShort('the tag does not hold what was written: lay it back and finish the write')
         return back
