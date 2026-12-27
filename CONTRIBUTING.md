@@ -9,7 +9,7 @@ pip install -r requirements-dev.txt
 python filament_guard.py selftest
 ```
 
-`selftest` says whether the guard can read your Bambu Studio and reach your printers. If you already use an installed guard, do not run `watch`, `install` or `setup` from a checkout: they act on that install.
+`selftest` says whether the guard can read your Bambu Studio and reach your printers. If you already use an installed guard, do not run `listen`, `watch`, `install` or `setup` from a checkout: they act on that install.
 
 ## Run the tests
 
@@ -35,6 +35,8 @@ Tests marked `windows` drive the card, the icon or the state file's named mutex,
 | `tests/test_stats.py` | the estimators learning uses, against known values |
 | `tests/test_simulation.py` | the simulated printer behind the tables in [docs/learning.md](docs/learning.md) (marked `simulation`); `python tests/test_simulation.py` prints those tables, in some minutes |
 | `tests/test_guard.py` | the watcher, the card and the commands, as the running guard drives them |
+| `tests/test_follow_studio.py` | the listener, the guard's end with Bambu Studio, Windows' switch for its start |
+| `tests/test_update.py` | installing new releases, with GitHub stood in for |
 | `tests/test_state.py` | settings and the state file, with two processes writing it at once |
 | `tests/helpers.py`, `tests/conftest.py` | what several files share: G-code, trays and printer statuses, and the `state` fixture |
 
@@ -50,6 +52,7 @@ A new test goes in the file of what it tests. A helper used by one file stays in
 | `guard_ledger.py` | the prints that draw on the spools: entered amounts counted down, what the running print still needs; the link that follows a printer |
 | `guard_learn.py` | learning from previous prints, per tray: the record, the model and its scores, what they change, weigh-ins, `learned` |
 | `guard_insights.py` | the reports of a check: purge share, spool forecast, track switch swaps, printer facts (`res['insights']`); plain functions |
+| `guard_update.py` | installing new releases: the look at GitHub, the checks of the download, the exchange of the folders and the way back; the one file that reaches the internet |
 | `guard_stats.py` | the estimators learning uses: shrinkage, the conformal bound, Kaplan-Meier, change points, Fieller's interval; plain arithmetic |
 | `build.py`, `requirements-bundle.txt` | makes the packaged folder and its zip, from the Python and the wheels they name by SHA-256 |
 | `.github/` | `tests.yml` runs the tests on Windows; `release.yml` builds the zip on every pull request, draws every window of the card (`scripts/card_gallery.py`), starts the guard from it, and publishes the release when run by hand on `main` (it makes the tag) |

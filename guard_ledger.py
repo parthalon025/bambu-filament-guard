@@ -47,6 +47,7 @@ import filament_guard as fg
 STARTED = ('RUNNING', 'PAUSE', 'FINISH', 'FAILED')        # states in which a job has drawn filament and its tray mapping is its own
 RUN = ('RUNNING', 'PAUSE')                                 # states in which a job runs
 NO_JOB = ['-', '-']
+NOTED = '_noted'                                           # where note_job puts, in a status, what is known of when its job started
 GAP = 600                                                  # seconds without a report from the printer after which jobs may have been missed
 SILENT = 60                                                # seconds without a report after which the status held is no longer the printer's:
                                                            # the link is ended and made anew (up to 1.4.0 a link gone silent was read on as
@@ -237,15 +238,28 @@ def project_slices(name, slices):
     title = name if name in titles else max(titles, key=len, default=None)
     return [s for s in slices if s['title'] == title]
 
-def candidates(name, layers, slices, labels=None):
+def made(s):
+    """When slice s was made: its G-code's own time where that is kept, else when the guard remembered it."""
+    return s.get('made') or s.get('at') or 0
+
+def candidates(name, layers, slices, labels=None, noted=None):
     """The slices a job may have been made from, newest first: those of the project it is named after (project_slices)
     that fit it (fits), and of those, when "Send print job" offered any, the ones offered at the latest such send. A job
-    is not matched to another project's slice: nothing of that project fits, nothing does."""
-    fit = [s for s in project_slices(name, slices) if fits(s, name, layers, labels)]
-    last = max((s['sent'] for s in fit if s.get('sent')), default=None)
-    return [s for s in fit if s.get('sent') == last] if last else fit
+    is not matched to another project's slice: nothing of that project fits, nothing does.
+    noted: what the guard knows of when the job started (note_job). A slice made after the job was seen on the printer
+    is not what it prints, and a send after that did not start it: the plate sent next, 40 g, once counted for the
+    225 g plate that was printing, and the answer was "enough" (issue 44). So a job that ran before the guard could
+    see its slice fits none. Where a slice was offered again since, or more than one send may have started the job, the
+    sends tell nothing, and all that fit stand."""
+    fit, noted = [s for s in project_slices(name, slices) if fits(s, name, layers, labels)], noted or {}
+    if noted.get('unseen'): return []
+    if noted.get('at'): fit = [s for s in fit if made(s) <= noted['at']]
+    sends = {s['sent'] for s in fit if s.get('sent')}
+    if not sends or (noted.get('at') and max(sends) > noted['at']): return fit
+    if noted and sum(at > (noted.get('clear') or 0) for at in sends) > 1: return fit
+    return [s for s in fit if s.get('sent') == max(sends)]
 
-def match_slice(name, layers, slices, labels=None):
+def match_slice(name, layers, slices, labels=None, noted=None):
     """The slice a job was made from: the newest of its candidates when they all need the same (alike) or are all slices
     of one plate, else None. None also when nothing fits it: not sliced on this computer while the guard watched, and
     not counted. Two plates that fit alike and need differently (two plates of one project with the same layers) are
@@ -253,7 +267,7 @@ def match_slice(name, layers, slices, labels=None):
     guessed: owed() and draws() count the one that needs most (versions), and learning records none
     (guard_learn.Recorder). A plate sliced again to need differently is matched to its newest slice as before:
     owed() and draws() count the one of its slices that needs most, and learning keeps its record as not sound."""
-    c = candidates(name, layers, slices, labels)
+    c = candidates(name, layers, slices, labels, noted)
     one_plate = len({(s['title'], s.get('plate')) for s in c}) == 1
     return c[0] if c and (one_plate or all(alike(s, c[0]) for s in c)) else None
 
@@ -263,32 +277,75 @@ def versions(status, slices):
     (fewer copies for the next run) has the running job counted by the new slice, 91 g where it needs 205 g. Which of
     them the printer runs cannot be read, so owed() and draws() take the largest need among them."""
     name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
-    plates = {(s['title'], s.get('plate')) for s in candidates(name, layers, slices, labels)}
-    return [x for x in slices if (x['title'], x.get('plate')) in plates and fits(x, name, layers, labels)]
+    plates = {(s['title'], s.get('plate')) for s in candidates(name, layers, slices, labels, status.get(NOTED))}
+    until = (status.get(NOTED) or {}).get('at')                              # an earlier slice of the plate may be the one that prints, a later one not
+    return [x for x in slices if (x['title'], x.get('plate')) in plates and fits(x, name, layers, labels) and not (until and made(x) > until)]
 
 def unmatched(status, slices):
     """Why the job the printer shows is matched to no slice (match_slice), in one line for the log; '' when it is."""
     name, layers, labels = status.get('subtask_name') or '', status.get('total_layer_num'), mapped_labels(status)
-    if match_slice(name, layers, slices, labels): return ''
+    noted = status.get(NOTED) or {}
+    if match_slice(name, layers, slices, labels, noted): return ''
     told = lambda some: '; '.join(f"{fg.plate_words(dict(s, plate=s)) or 'a plate'}, {s.get('layers')} layers, " + ' + '.join('?' if f['grams'] is None else f"{f['grams']:.0f} g" for f in s.get('filaments') or [])
                                   for s in some[:6]) + ('; ...' if len(some) > 6 else '')
     plate, used = job_plate(status), None if labels is None else sum(1 for label in labels if label != '')
     job = f'job "{name}" (' + ', '.join(x for x in (f'plate {plate}' if plate else '', f'{layers} layers' if layers else '',
                                                      '' if used is None else f"{used} filament{'s' if used != 1 else ''}") if x) + ') is matched to no slice: '
-    own, c = project_slices(name, slices), candidates(name, layers, slices, labels)
+    own, c = project_slices(name, slices), candidates(name, layers, slices, labels, noted)
+    if noted.get('unseen'): return job + 'it was on the printer before the guard watched, so which slice it prints cannot be told'
     if not own: return job + 'no project of that name was sliced on this computer while the guard watched'
+    if not c and noted.get('at') and candidates(name, layers, slices, labels): return job + f'the slices of "{own[0]["title"]}" that fit it were made after it started'
     if not c: return job + f'none of the slices of "{own[0]["title"]}" fits it: ' + told(own)
     return job + 'it fits these alike, ' + ('offered together at the last "Send print job"' if c[0].get('sent') else 'and no "Send print job" told them apart') + ': ' + told(c)
 
 def note_job(serial, status, state=None):
-    """Keeps in the state file the job the printer has on it (name, layers), or that it has none: fg.remember_slice
-    does not let go of a slice such a job may be printed from. A state file that cannot be written now leaves the note
-    as it was."""
-    job = {'name': status.get('subtask_name') or '', 'layers': status.get('total_layer_num')} if status.get('gcode_state') in fg.BUSY else None
+    """Keeps in the state file the job the printer has on it, or that it has none, and puts what is known of when the
+    job started into the status (NOTED), where candidates reads it. fg.remember_slice does not let go of a slice such a
+    job may be printed from.
+    Kept of a job ('on'): name, layers, key; 'at', when it was first seen; 'clear', when the printer was last seen
+    without it; 'seen', when it was last seen, to the minute; 'unseen': the guard has not seen the printer without it
+    since it began to watch ('since', fg.watch), so its slice may be one the guard never saw. Kept of a printer without
+    a job ('clear'): when it was last seen so, to the minute. A printer that names every job alike does not say whether
+    this is the job seen before: nothing is told of when it started. A state file that cannot be written now leaves
+    the note as it was."""
+    now, state = time.time(), fg.load_state() if state is None else state
+    old, clear, job = state.get('on', {}).get(serial), state.get('clear', {}).get(serial), None
+    if status.get('gcode_state') in fg.BUSY:
+        job = {'name': status.get('subtask_name') or '', 'layers': status.get('total_layer_num'), 'key': job_key(status)}
+        if old and all(old.get(k, job[k]) == job[k] for k in job): job = dict(old, **job)
+        else:
+            job['clear'] = max(clear or 0, (old or {}).get('seen') or 0) or None
+            if job['key'][0] not in ('0', ''):
+                job['at'] = now
+                if state.get('since') and (job['clear'] or 0) < state['since']: job['unseen'] = True
+        if now - job.get('seen', 0) > 60: job['seen'] = now
+        status[NOTED] = {k: job[k] for k in ('at', 'clear', 'unseen') if job.get(k)}
+    else: status.pop(NOTED, None)
     try:
-        if (fg.load_state() if state is None else state).get('on', {}).get(serial) != job:
-            fg.update_state(lambda st: st.setdefault('on', {}).__setitem__(serial, job) if job else st.get('on', {}).pop(serial, None))
+        if job and job != old: fg.update_state(lambda st: st.setdefault('on', {}).__setitem__(serial, job))
+        elif not job and (old or now - (clear or 0) > 60):
+            fg.update_state(lambda st: (st.get('on', {}).pop(serial, None), st.setdefault('clear', {}).__setitem__(serial, now)))
     except OSError: pass
+
+def look_at_printers(cfg):
+    """Asks each printer Bambu Studio knows once what it prints, when the guard starts: a job already on it then was
+    started unseen (note_job), and a printer without one is known to be free from now on."""
+    try: conf = fg.bs_conf(); printers = fg.known_printers(conf)
+    except Exception: return                                                 # the first check says what is wrong with the configuration
+    for p in printers:
+        try:
+            ip = fg.printer_ip(p['serial'], cfg)
+            if ip: note_job(p['serial'], fg.read_status(ip, p['serial'], conf['access_code'][p['serial']]))
+        except Exception as e: fg.log(f"{p['name']}: what it prints could not be read at the start: {e}")
+
+def sends_unknown():
+    """"Send print job" opened and what it offers is not kept (checks paused, "at_send" off, a plate that could not be
+    read): the sends kept no longer tell which plate was sent last, so they are let go, and a job is counted by the one
+    that needs most of all that fit it."""
+    def change(state):
+        state.pop('sent', None)
+        for s in state.get('slices', []): s.pop('sent', None)
+    fg.update_state(change)
 
 def paired(status, slices, all_labels):
     """The job the printer shows, filament by filament: (the slice it was made from, [(tray label, filament of that
@@ -298,7 +355,7 @@ def paired(status, slices, all_labels):
     if labels is None and len(all_labels) != 1: return None, [], set(all_labels)   # no mapping and several trays: any of them may be in use
     if labels is not None and None in labels: return None, [], set(all_labels)     # a tray that cannot be named: none is certain
     used = set(all_labels) if labels is None else {l for l in labels if l}
-    s = match_slice(status.get('subtask_name') or '', status.get('total_layer_num'), slices, labels)
+    s = match_slice(status.get('subtask_name') or '', status.get('total_layer_num'), slices, labels, status.get(NOTED))
     if not s: return None, [], used                                                # not sliced on this computer, or which slice cannot be told: the trays are known, the grams are not
     fils = s['filaments']
     if labels is None: pairs = [(all_labels[0], f) for f in fils]
@@ -528,11 +585,12 @@ class JobWatch(threading.Thread):
         (unmatched): with learning on, by the Recorder, which records nothing of the print then."""
         state, at = fg.load_state() if state is None else state, time.time() if at is None else at
         entered = self.serial in serials(state)
+        status = dict(status); note_job(self.serial, status, state)          # first: what is counted below goes by when the job started
         try:
             if entered and not self.entered: self.restart(state)
             self.entered = entered
             if entered: self.look(status, gap=bool(self.followed) and at - self.followed > GAP, state=state, at=at); self.end(status, state, at)
-            self.mark_followed(at); self.mark_printing(status.get('gcode_state') in fg.BUSY); note_job(self.serial, status, state)
+            self.mark_followed(at); self.mark_printing(status.get('gcode_state') in fg.BUSY)
         except fg.StateBusy as e: self.say(f'following the printer: {e}; tried again at the next look')
         if status.get('gcode_state') in fg.BUSY and job_key(status) != self.told and not self.cfg.get('learn'):
             self.told = job_key(status); why = unmatched(status, state.get('slices', []))
@@ -563,6 +621,13 @@ class JobWatch(threading.Thread):
     def wanted(self, state=None):
         """Still to be followed: an entered amount, or learning has a reason (followed()), or a job it is recording."""
         return self.serial in followed(self.cfg, state) or bool(self.cfg.get('learn') and self.recorder.job is not None)
+
+    def at_work(self, now=None):
+        """Is a print being followed that the guard must not leave: the printer prints, or the record of its print is not
+        closed yet? Not when it has not been heard of for GAP: a printer that was switched off does not hold the guard."""
+        now = time.time() if now is None else now
+        last = self.recorder.last
+        return bool(self.is_alive() and ((self.printing and now - self.printing < GAP) or (self.recorder.job is not None and last and now - last[0] < GAP)))
 
     def say(self, text):
         """Logs a failure once per follower and reason: a printer that stays away would otherwise fill the log every minute."""

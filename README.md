@@ -10,7 +10,7 @@
 
 Bambu Filament Guard is a Windows companion to Bambu Studio. Each time you slice a plate, it works out how many grams of each filament the print needs, purge and prime tower included. It asks the printer how much each spool has left, takes off what the print already running still needs, and shows the result in a card inside Bambu Studio's window, before you send the job. It also reads what the printer reports about damp filament, the nozzle and its errors, and names the tray to pick for each filament.
 
-It does not change the project or the printer: it reads the printer's status over your local network and makes no internet connection. The two things it does beyond reading are in [Privacy and security](#privacy-and-security).
+It does not change the project or the printer: it reads the printer's status over your local network. Its one internet connection is to GitHub, for new versions of itself, and can be turned off. The two things it does beyond reading are in [Privacy and security](#privacy-and-security).
 
 ![The guard's "Filament check" card: "Not enough filament for this print", with a red cross, plate 1 on a Bambu Lab H2D, on its Check tab. Five filaments, each with what it needs, its spool, what that spool has, a bar of the spool against the need, the result in a pill and the tray to use: blue and red not enough, green tight, white and grey enough. Under each row a note gives the spool's reading and what the print running on the printer still needs of it.](docs/card-warning.png)
 
@@ -32,7 +32,9 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md). A spool can also carry an OpenTag3D sticker that holds its remaining amount: the guard's tag code reads it as an entered amount and builds the tag to write back; no card button, command or reader driver uses that code yet. See [Spool tags](docs/spool-tags.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
 - **Compares nozzle sizes.** The card's Nozzles tab ("Compare nozzles") and `compare-nozzles` slice the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and show the print time and grams against your current nozzle.
-- **Local, and it never changes the printer.** Sends the printer no command that changes it, and makes no internet connection. See [Privacy and security](#privacy-and-security).
+- **Opens and closes with Bambu Studio.** However you open it. A print it is following is recorded to its end first.
+- **Keeps itself up to date.** Installs new versions while Bambu Studio is closed, goes back to the old one if a new one does not start, and has a switch to turn this off. See [Updating](#updating).
+- **Local, and it never changes the printer.** Sends the printer no command that changes it, and nothing about you, your printer or your projects to the internet. See [Privacy and security](#privacy-and-security).
 
 ## Contents
 
@@ -97,11 +99,15 @@ python filament_guard.py install      # start automatically, and now
 
 `python filament_guard.py uninstall` removes the shortcut and stops it.
 
-Either way, the guard starts with Windows and waits. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
+Either way, the guard opens when Bambu Studio opens and closes when it closes; a small listener, started when you log on, waits for that. Closed during a print it follows, the guard's icon goes at once and the guard itself when the print is over and recorded. Its icon, a spool, is in the notification area while Bambu Studio runs. Windows 11 keeps a new icon behind the arrow of the notification area ("Show hidden icons"): drag it from there onto the taskbar to keep it in view.
 
 Uninstalling leaves your settings, the amounts you entered, what was learned and the log in `%LOCALAPPDATA%\BambuFilamentGuard`: delete that folder as well to remove them.
 
 ### Updating
+
+From 1.5.0 the packaged guard updates itself. It asks GitHub once a day for a new version, checks the download, and installs it while Bambu Studio is closed; the next time you open Bambu Studio a line says which version you now have. If the new version does not start, the old one is put back and that version is not tried again. The guard stays in its folder, so keep nothing of your own there; the version before is beside it, in `<folder>.previous`. To turn this off, untick Settings, "Install updates automatically" in the icon's menu. A guard run from source is not changed: a line tells you once that a new version is out.
+
+To update by hand, or from 1.4.0 and earlier:
 
 1. Quit the old guard from its icon's menu, or leave it running: the new `Install.cmd` stops it. Do not run the old `Uninstall.cmd`.
 2. Unzip the new version into a new folder inside your user folder and open its `Install.cmd`.
@@ -228,7 +234,7 @@ Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate
 
 ## Privacy and security
 
-- **No internet.** The guard makes no internet connection.
+- **Internet: GitHub, for updates, and nothing else.** Once a day the guard asks GitHub whether there is a new version. It sends nothing about you, your printer or your projects. "Install updates automatically" in the icon's settings turns it off, and the guard then makes no internet connection.
 - **The printer is only read.** It sends the printer no command that changes it: no print, pause, stop, temperature or motion command, and no drying cycle. The LAN access code is read from Bambu Studio's configuration each time and goes only to the address the guard holds for the printer: the one you name in `config.json`, or a local one the printer's announcement names. Announcements are not authenticated, and a device on your own network can answer in the printer's place.
 - **Apply recommended presses buttons in Bambu Studio's window.** In the "Send print job" dialog it posts a click to each filament's box and to the tray you are shown, and reads colours and check marks from small areas of that dialog on the screen. It never presses Send or Print, and it sends the printer nothing.
 - **Spool tags can be written, OpenTag3D stickers only.** The guard's tag code reads and builds OpenTag3D tags, the stickers you put on a spool yourself. It never writes to a Bambu spool's own RFID tag (Bambu signs those, and the AMS rejects a changed one) and never to the printer. It talks to no reader itself. The tag layout ships with the guard and is not fetched.
