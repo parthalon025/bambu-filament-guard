@@ -1,5 +1,7 @@
 """The guard installs new releases of itself (guard_update, issue 46). GitHub is stood in for by `fetch`."""
 import ast
+import contextlib
+import ctypes
 import hashlib
 import importlib.util
 import io
@@ -95,7 +97,7 @@ def test_without_internet_nothing_changes_and_the_log_says_it_once(state, github
 
 def test_turned_off_it_asks_nothing(state, github):
     (state / 'config.json').write_text('{"auto_update": false}')
-    assert looked().ready is None and github.asked == [] and gu.words() == (None, 'It does not update itself: turned off in the settings, or config.json cannot be read')
+    assert looked().ready is None and github.asked == [] and gu.words() == (None, 'It does not update itself: turned off in the settings, or config.json or update.json cannot be read')
 
 def test_turned_off_after_the_download_nothing_is_installed(state, github):
     u = looked(); (state / 'config.json').write_text('{"auto_update": false}'); u.look(idle=True); assert u.ready is None
@@ -347,6 +349,40 @@ def test_updates_turned_on_whose_note_stays_are_shown_as_off(state, github, monk
     said.clear(); guard.set_option('auto_update', True)                     # the note can be removed now
     assert guard.cfg['auto_update'] is True and gu.wanted() and said == []
 
+@contextlib.contextmanager
+def held(path):
+    """Another program has the file open and shares it with nobody, as a backup or a virus scanner may."""
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True); k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CreateFileW.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+    handle = k32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)                  # to read, shared with nobody, an existing file
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try: yield
+    finally: k32.CloseHandle(ctypes.c_void_p(handle))
+
+@pytest.mark.windows
+def test_updates_turned_on_while_update_json_is_held_are_shown_as_off(state, github, monkeypatch):
+    """The held file read as one without the note: the tick went on, updates stayed off and no card said so."""
+    (state / 'config.json').write_text('{"auto_update": false}'); gu.keep(off=True); guard, said = carded(monkeypatch); guard.cfg['auto_update'] = False
+    with held(state / 'update.json'): guard.set_option('auto_update', True)
+    assert guard.cfg['auto_update'] is False and said[-1].startswith('Updates stay off') and gu.wanted() is False
+    said.clear(); guard.set_option('auto_update', True)                     # let go
+    assert guard.cfg['auto_update'] is True and gu.wanted() and said == []
+
+@pytest.mark.windows
+def test_nothing_is_asked_while_the_note_that_updates_are_off_cannot_be_read(state, github):
+    """config.json could not take the choice and still has updates on: the listener went online while update.json was held."""
+    (state / 'config.json').write_text('{"auto_update": true}'); gu.keep(off=True)
+    with held(state / 'update.json'):
+        assert gu.wanted() is False and looked().ready is None
+    assert github.asked == []
+
+@pytest.mark.windows
+def test_updates_not_noted_as_off_because_update_json_is_held_are_said_to_stay_on(state, github, monkeypatch):
+    (state / 'config.json').write_text('{"auto_update": true}'); gu.keep(looked=1.0); guard, said = carded(monkeypatch)
+    monkeypatch.setattr(fg, 'save_config', full)
+    with held(state / 'update.json'): guard.set_option('auto_update', False)
+    assert 'Updates stay on' in said[-1] and guard.cfg['auto_update'] is True and gu.wanted()
+
 def test_the_self_test_goes_on_saying_why_a_refused_version_is_not_installed(state, github):
     github.release = release(github.zip, digest='sha256:' + '0' * 64); u = looked()
     gu.keep(looked=0); u.asked = None; u.look(False); u.work.join(10)        # the next day
@@ -406,18 +442,25 @@ def test_the_release_builds_update_step_runs_after_listeners_have_noted_their_lo
         (folder / 'app' / 'filament_guard.py').write_text("VERSION = '100.0.0'\n")
         fg.log('version 100.0.0 is installed, in the place of 98.0.0')
     monkeypatch.setattr(fg, 'spawn', exchanged)
+    running = []
+    def look(updater):
+        updater.look(False)
+        if updater.work: updater.work.join(20)
     def listener(path):
         spec = importlib.util.spec_from_file_location('installed_update', folder / 'app' / 'guard_update.py'); installed = importlib.util.module_from_spec(spec); spec.loader.exec_module(installed)
         installed.root_of, installed.try_start = lambda: str(folder), lambda root, version: None
-        updater = installed.Updater(); updater.look(False)
-        if updater.work: updater.work.join(20); updater.look(True)
+        updater = installed.Updater(); look(updater); running.append(updater)
+        if updater.ready: updater.look(True)
+    def said(*args, **kwargs):
+        while args == ('stop',) and running: look(running.pop())     # it looks every two seconds, and "stop" takes a while to reach it
+        return 0, 'stopped waiting for Bambu Studio starts automatically: yes'
     def stop_at(why): pytest.fail(why)
     def wait(what, test, seconds): assert test(), what
     script = {'os': types.SimpleNamespace(path=os.path, remove=os.remove, startfile=listener), 're': re, 'json': json, 'shutil': shutil,
               'time': types.SimpleNamespace(sleep=lambda seconds: None), 'stand_in_github': stand_in_github}
     exec(compile(tree, 'packaged_run.py', 'exec'), script)
     script.update(folder=str(folder), state=str(state), lnk='', stop_at=stop_at, wait=wait, log=lambda: (state / 'guard.log').read_text(),
-                  said=lambda *a, **k: (0, 'stopped waiting for Bambu Studio starts automatically: yes'))
+                  said=said)
     script['updates_itself']('100.0.0')
     assert (folder / 'app' / 'filament_guard.py').read_text() == "VERSION = '100.0.0'\n"
 

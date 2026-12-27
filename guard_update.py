@@ -103,12 +103,17 @@ def kept():
     whether that is worth another try within the day; 'off', that updates were turned off where config.json could not
     be written; 'failed', the versions that did not start here; 'trying', the one
     being put in place; 'installed' and 'told', the one that was, and the one the card has told of."""
-    try: return fg.read_json(os.path.join(fg.STATE_DIR, 'update.json'), {})
+    try: return fg.read_json(kept_file(), {})
     except OSError: return {}
 
+def kept_file():
+    return os.path.join(fg.STATE_DIR, 'update.json')
+
 def keep(**change):
-    path = os.path.join(fg.STATE_DIR, 'update.json')
-    with fg.state_lock(): fg.write_json(path, {k: v for k, v in dict(fg.read_json(path, {}), **change).items() if v is not None})
+    """Changes update.json, and writes it only where that changes something. OSError when it cannot be read or written."""
+    with fg.state_lock():
+        held = fg.read_json(kept_file(), {}); new = {k: v for k, v in dict(held, **change).items() if v is not None}
+        if new != held: fg.write_json(kept_file(), new)
 
 def note(**change):
     """keep, where what follows must happen whether or not it can be kept."""
@@ -126,11 +131,12 @@ def root_of():
     return root if fg.packaged() and whole(root) else None
 
 def wanted():
-    """Is updating on? Read from config.json itself each time: the listener runs on while the guard's menu changes it. On only
-    where the file says so or says nothing of it. load_config puts the default, on, in the place of whatever it cannot
+    """Is updating on? Read from update.json and config.json themselves each time: the listener runs on while the guard's menu
+    changes them. On only where they say so or say nothing of it: an update.json that cannot be read (held by another
+    program) may hold the note that updates are off, and kept() reads it as one without. load_config puts the default, on, in the place of whatever it cannot
     use: "auto_update": "off", or a comma too many elsewhere in the file, and the guard went online all the same."""
     try:
-        if kept().get('off'): return False
+        if fg.read_json(kept_file(), {}).get('off'): return False
         with open(fg.CONFIG, encoding='utf-8-sig') as f: held = json.load(f)
     except FileNotFoundError: return True
     except (OSError, ValueError): return False
@@ -322,7 +328,7 @@ def news():
 def words():
     """(mark, text) for the self-test."""
     held = kept()
-    if not wanted(): return None, 'It does not update itself: turned off in the settings, or config.json cannot be read'
+    if not wanted(): return None, 'It does not update itself: turned off in the settings, or config.json or update.json cannot be read'
     if held.get('error'): return None, f"New versions: the last look failed ({held['error']})"
     if held.get('latest') in (held.get('failed') or []): return None, f"New versions: {held['latest']} is out, but did not start on this computer and is not tried again"
     if not held.get('looked'): return None, 'New versions: not looked for yet'

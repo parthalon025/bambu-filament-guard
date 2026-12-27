@@ -2304,10 +2304,8 @@ class Guard:
         if key != 'auto_update': return
         import guard_update
         off = True if value is False else None
-        try:
-            if guard_update.kept().get('off') != off: guard_update.keep(off=off)
-            return True
-        except Exception as e: log(f"that updates are {'off' if off else 'no longer off'} could not be noted either ({e.__class__.__name__}: {e})")
+        try: guard_update.keep(off=off); return True         # not by kept(): a held file reads there as one without the note
+        except Exception as e: log(f"the note in update.json that updates are off could not be {'written' if off else 'removed'} ({e.__class__.__name__}: {e})")
 
     def updates_kept(self, value):
         """config.json has "auto_update" as chosen, and the listener also goes by the note in update.json, which may not have
@@ -2316,7 +2314,7 @@ class Guard:
         on = self.cfg['auto_update'] = guard_update.wanted()
         if on == value: return
         log('updates stay off: config.json has them on, and the guard does not read them as on')
-        self.say('Updates stay off', [(False, 'The guard could not remove its note in update.json that they are off, or cannot read config.json.'),
+        self.say('Updates stay off', [(False, 'The guard cannot read update.json or config.json, or could not remove its note in update.json that they are off.'),
                                       (None, 'Is one of them read-only, or held by another program? Tick "Install updates automatically" again in a moment.')], 'warn')
 
     def updates_unkept(self, key, value):
@@ -2328,11 +2326,12 @@ class Guard:
         noted = self.note_updates(key, value)
         on = self.cfg[key] = guard_update.wanted()
         if value is False:
-            if on: return 'Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.'
             try: held, why = config_held()
             except OSError as e: held, why = {}, str(e)
-            if noted or (not why and held.get('auto_update', True) is not True): return 'Updates are off all the same, and stay off until you turn them on here.'
-            return 'Updates are off only while config.json cannot be read: that they are to be off could not be written.'
+            if not on and (noted or (not why and held.get('auto_update', True) is not True)): return 'Updates are off all the same, and stay off until you turn them on here.'
+            if not on and why: return 'Updates are off only while config.json cannot be read: that they are to be off could not be written.'
+            self.cfg[key] = True                             # on, or off only while another program holds update.json
+            return 'Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.'
         return 'Updates are on.' if on else 'Updates stay off: that they are to be on could not be written.'
 
     def toggle_warning(self, status):

@@ -112,10 +112,13 @@ def forget_looks():
         path = os.path.join(state, name)
         if os.path.exists(path): os.remove(path)
 
-def listener_again():
-    """The listener, started as at logon, with no note of an earlier look for a new version."""
+def listener_again(settings):
+    """The listener, started as at logon, with `settings` in config.json and no note of an earlier look for a new version. They
+    are written while no listener runs: one still running looks every two seconds, and with updates on again it asked the
+    stand-in before "stop" reached it, so the stand-in was asked twice."""
     if 'stopped' not in said('stop')[1]: stop_at('the listener did not stop when asked')
     forget_looks()
+    with open(os.path.join(state, 'config.json'), 'w', encoding='utf-8') as f: json.dump(settings, f)
     os.startfile(lnk)
     wait('the listener runs', lambda: 'waiting for Bambu Studio' in said('status')[1], 60)
 
@@ -136,8 +139,7 @@ def updates_itself(version):
         wait('the listener runs', lambda: 'waiting for Bambu Studio' in said('status')[1], 60)
         time.sleep(15)                                         # several of its looks, two seconds apart
         if release.asked or os.path.exists(os.path.join(state, 'update.json')): stop_at(f'with updates off the listener asked: {release.asked}')
-        with open(config, 'w', encoding='utf-8') as f: json.dump(kept, f)
-        listener_again()
+        listener_again(kept)
         wait(f'version {version} is installed by the listener itself', lambda: f'version {version} is installed, in the place of {before}' in log(), 300)
         if version_of(folder) != version: stop_at(f'version {version_of(folder)} is in place, not {version}')
         if release.asked != paths: stop_at(f'the listener asked for {release.asked}, not {paths}')
