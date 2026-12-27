@@ -2,6 +2,14 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.2] - 2026-12-27
+
+### Fixed
+
+- An amount entered during a print no longer stays too high by what is printed before the guard's next look at the printer (#50): what the print needs is counted from the layer the printer was last seen at when the amount was entered. That gap was seconds while the printer was followed, and longer with the printer's first amount, when the guard has to connect first. A print that was over by that look has its rest taken off too. When another print is running by then the amount is out of date, and what was typed is still the most the spool holds: a plate that needs more than all matching spools can hold is "not enough".
+- A spool's amount entered again during a print has what the print will take from it by AMS auto refill, once its own tray has run out, taken off again (#51). It read 160 g where 130 g were going to be left, and a check could call a plate "enough" that was not. An amount counted by 1.5.1 before an upgrade in the middle of a print keeps the old fault until that print is over: enter it again then.
+- A check that comes after a print has started and before the guard has counted it takes all of the print off an amount entered before it, as the count then does. It left out the layers printed by then.
+
 ## [1.5.1] - 2026-12-27
 
 ### Fixed
@@ -263,7 +271,8 @@ The first public release.
 - A notification-area icon with the last result and the settings; `check`, `status`, `trays`, `selftest`, `install` and `uninstall` commands, with exit codes a script can gate on.
 - A packaged folder and zip with a Python of its own (`python build.py`), for a computer that has none.
 
-[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.3.0...v1.4.0
