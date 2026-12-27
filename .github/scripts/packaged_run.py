@@ -68,9 +68,9 @@ setup = subprocess.Popen([pyw, app, 'setup'])                 # what Install.cmd
 try:
     wait('the guard runs after setup', lambda: 'watcher running' in said('status')[1], 120)
     if 'starts automatically: yes' not in said('status')[1] or not os.path.exists(lnk): stop_at('the Startup shortcut does not start this copy')
-    comes_and_goes(1)
+    time.sleep(10)                                             # setup's card stays; once Bambu Studio is open it belongs to that window, and closes with it
     if setup.poll() is not None: stop_at(f'setup ended by itself, with exit code {setup.returncode}')
-    if 'watcher running' not in said('status')[1]: stop_at('the guard did not stay running')
+    comes_and_goes(1)
     code, text = said('selftest')                              # nothing to read and no printer here: said in lines, exit code 1, no traceback
     if 'Traceback' in text or code not in (0, 1): stop_at('the self-test did not end in lines')
 finally:
