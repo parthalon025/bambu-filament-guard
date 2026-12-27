@@ -53,7 +53,7 @@ class Scan:
     @property
     def unmade(self):
         """Was a write to it begun of which it took nothing? It is whole, as it was, and the write can still be made."""
-        return bool(self.contents and (self.note.get('pending') or {}).get('unmade'))
+        return bool(self.contents and self.message and kept_whole(self.note.get('pending')) == self.message)
 
     @property
     def free(self):
@@ -65,6 +65,11 @@ class Scan:
     def other(self):
         """Does it hold a message that is no spool's: a link, a contact?"""
         return self.contents is None and not (self.newer or self.blank or self.cut)
+
+def kept_whole(pending):
+    """The message a tag held, and holds, when nothing of the write kept (guard_ledger.begin_write) reached it; '' else. Only
+    from that message can the write still be made: made from a later one, it wrote the amount of before a weigh-in back."""
+    return pending['before'] if pending and pending.get('unmade') else ''
 
 def known_by(area):
     """The name guard_ledger keeps a tag's message by, '' for none: short, as the state file holds one for each message known."""
@@ -216,7 +221,7 @@ def corrected(scan, state, typed, opened, note):
 def finishing(scan, state):
     """The write that was cut short, once more. Of a write begun on another computer nothing is kept here."""
     pending = scan.noted(state).get('pending')
-    if not (scan.cut or pending and pending.get('unmade')): raise guard_tag.OpenTagError('no write to this tag was cut short')
+    if kept_whole(pending) != scan.message if kept_whole(pending) else not scan.cut: raise guard_tag.OpenTagError('no write to this tag was cut short')
     if not pending: raise guard_tag.OpenTagError("what was being written is not known on this computer: write a tray's amount to it, and it is that spool's again")
     return Write(bytes.fromhex(pending['area']), again=True)
 

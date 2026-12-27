@@ -330,14 +330,17 @@ def on_tags(state, serial, book, key, took, drawn, doubt, out=(), whole=None, he
     An entry keeps the job that drew on it ('drew'): an amount written from it to a tag has that job off it."""
     grams, now, run = {}, time.time(), [serial, key, state.get('runs', {}).get(serial)]
     def has(m): return any(r[:2] == run[:2] and (r[2] == run[2] or (r[2] or 0) >= (run[2] or now)) for r in runs_off(m))     # that run is in the message's list, or off its amount
-    for label, g, _ in took: grams[label] = grams.get(label, 0.0) + g
+    given = {}                                                               # what a spool gave for another tray, which that tray's need does not say
+    for label, g, beyond_of in took:
+        grams[label] = grams.get(label, 0.0) + g
+        if beyond_of: given[label] = given.get(label, 0.0) + g
     for label in out: grams[label] = drawn.get(label) or 0.0
     for label, e in book.items():
         g = round(grams.get(label, 0.0), 2)
         if g > 0: e['drew'] = key
         elif e.get('drew') != key: e.pop('drew', None)
         for m in kept_for(state, e):
-            took_of_it = max(g, round((whole or {}).get(label, 0.0), 2)) if held and (m.get('dated') or 0) < held else g
+            took_of_it = max(g, round((whole or {}).get(label, 0.0) + given.get(label, 0.0), 2)) if held and (m.get('dated') or 0) < held else g
             if took_of_it > 0 and not has(m): m.setdefault('used', []).append(dict({'g': took_of_it, 'job': key, 'serial': serial, 'run': run[2], 'at': now}, **({} if label in out else beyond(e))))
         if label in doubt: put_in_doubt(state, e, doubt[label])
 
@@ -369,7 +372,7 @@ def begin_write(state, uid, what, before, after, saved=False):
     if what.spool: new['of'] = own_id(entry) if entry else ''
     elif 'of' in held: new['of'] = held['of']
     if not what.new: tag['known'].setdefault(before, dict(held, at=held.get('at') or now))
-    if saved: tag['known'][after] = dict(new, saved=now)
+    if saved: tag['known'][after] = dict(new, saved=now); tag.pop('pending', None)      # a later change than one still to finish, which would undo it
     else: tag['pending'] = dict(new, id=after, before=before, area=what.area.hex(), was=was)
     for m in sorted((m for m in tag['known'] if m not in ('', tag['on'], before, after)), key=lambda m: tag['known'][m].get('at') or 0)[:-KNOWN]:
         del tag['known'][m]; tag.setdefault('gone', []).append(m[:8])
@@ -574,6 +577,8 @@ def unmatched(status, slices):
     if not c: return job + f'none of the slices of "{own[0]["title"]}" fits it: ' + told(own)
     return job + 'it fits these alike, ' + ('offered together at the last "Send print job"' if c[0].get('sent') else 'and no "Send print job" told them apart') + ': ' + told(c)
 
+def spool_in(tray): return [*identity(tray), tray.get('spool') or '']
+
 def note_job(serial, status, state=None):
     """Keeps in the state file the job the printer has on it, or that it has none, and puts what is known of when the
     job started into the status (NOTED), where candidates reads it. fg.remember_slice does not let go of a slice such a
@@ -581,7 +586,7 @@ def note_job(serial, status, state=None):
     The printer's own number of a job tells it from others, whatever its layer count, which may come later than the job.
     Kept of a job ('on'): name, layers, key; 'held', since when it has been seen on the printer without a break (GAP), which holds
     for a printer that names every job alike too: a job that is prepared once it ran ('ran') is another run; 'before', when the job before it was first seen ('began'); 'at', when it was first seen; 'clear', when the printer was last seen
-    without it; 'seen', when it was last seen, to the minute; 'unseen': the guard has not seen the printer without it
+    without it; 'spools', what each tray held then (spool_in); 'seen', when it was last seen, to the minute; 'unseen': the guard has not seen the printer without it
     since it began to watch ('since' to 'until', fg.watch), so its slice may be one the guard never saw. Kept of a printer without
     a job ('clear'): when it was last seen so, to the minute. A printer that names every job alike does not say whether
     this is the job seen before: nothing is told of when it started. A state file that cannot be written now leaves
@@ -600,8 +605,11 @@ def note_job(serial, status, state=None):
                 if state.get('began', {}).get(serial): job['before'] = state['began'][serial]
                 if state.get('since') and ((job['clear'] or 0) < state['since'] or (state.get('until') or 0) > state['since']): job['unseen'] = True
         ran = status['gcode_state'] in RUN
-        if not job.get('held') or now - job.get('seen', 0) >= GAP or (job.get('ran') and not ran): job['held'] = now
+        if not job.get('held') or now - job.get('seen', 0) >= GAP or (job.get('ran') and not ran):
+            job['held'] = now
+            if job.get('ran'): job.pop('spools', None)
         job['ran'] = ran
+        if not job.get('spools'): job['spools'] = {t['label']: spool_in(t) for t in fg.trays_of(status)[0]}
         if now - job.get('seen', 0) > 60: job['seen'] = now
         return old, clear, job
     def keep(state):                                                         # worked out anew: a job another process saw end since is not put back, and this is then a run of its own
@@ -615,7 +623,7 @@ def note_job(serial, status, state=None):
     try:
         if job != old if job else old or now - (clear or 0) > 60: job = fg.update_state(keep)
     except OSError: pass
-    if job: status[NOTED] = {k: job[k] for k in ('at', 'clear', 'before', 'unseen', 'held') if job.get(k)}
+    if job: status[NOTED] = {k: job[k] for k in ('at', 'clear', 'before', 'unseen', 'held', 'spools') if job.get(k)}
     else: status.pop(NOTED, None)
 
 def look_at_printers(cfg):
@@ -715,15 +723,32 @@ def since_written(status, slices, written):
     """{tray: all the job the printer shows needs of it}, for the trays whose amount was read from a tag (written: {tray: when
     the tag says it was so, 0 where it does not, None for an amount from elsewhere}), unless that was after the job was first
     seen, and it has been seen without a break since ('held', note_job). Such an amount is what the spool held before
-    anything the job has drawn: all of it comes off, not what is left to print; also where that is not certain.
-    A tray that is no longer loaded is in it too, when the print may have gone on to such a spool: how much of the job came
-    off which of the two is not known (and the ledger makes that spool's amount out of date: take_off)."""
+    anything the job has drawn: all of it comes off, not what is left to print; also where that is not certain."""
+    early = from_before(status, written)
+    return {l: g for l, g in draws(status, slices, [t['label'] for t in fg.trays_of(status)[0]])[0].items() if l in early} if early else {}
+
+def from_before(status, written):
     held = (status.get(NOTED) or {}).get('held')
-    early = {l for l, at in written.items() if at is not None and not (held and at >= held)}
-    if not early: return {}
-    by, fils = {t['label']: t for t in fg.trays_of(status)[0]}, filaments_of(status, slices)
-    def gone(l): return l not in by and any(x in by and (l not in fils or fg.same_filament(fils[l], by[x])) for x in early)
-    return {l: g for l, g in draws(status, slices, list(by))[0].items() if l in early or gone(l)}
+    return {l for l, at in written.items() if at is not None and not (held and at >= held)}
+
+def gone_on(status, slices, written, rest, over):
+    """{tray: why} for the trays with an amount from a tag of before the job (written: as since_written has it) that the
+    print may have gone on to before the tag was read in: what it drew there is on no list, and how much that is cannot be
+    told. Seen of that is a tray of the job that is empty, reads 0 g, holds another spool than when the job was first seen
+    (note_job), or is an entered one of which the print needs less (rest: owed) than went beyond it (over: of the entries
+    counted before). Not with auto refill off."""
+    early, trays, seen = from_before(status, written), {t['label']: t for t in fg.trays_of(status)[0]}, (status.get(NOTED) or {}).get('spools') or {}
+    if not early or status.get('gcode_state') not in RUN or fg.backup_groups(fg.refill_of(status)) == []: return {}
+    fils, out = filaments_of(status, slices), {}
+    for l in draws(status, slices, list(trays))[0]:
+        t, was = trays.get(l), seen.get(l)
+        now = t and spool_in(t)
+        other = bool(t and was and (was[:2] != now[:2] or (was[2] and now[2] and was[2] != now[2])))
+        why = ('is empty' if not t else 'holds another spool than when that print was first seen' if other else 'reads 0 g' if t['grams'] is not None and t['grams'] <= 0
+               else 'has run out' if over.get(l, 0.0) > rest.get(l, 0.0) + 1e-6 else '')
+        who = fils.get(l) or (dict(t, type=was[0], colour=was[1]) if other else t)
+        if why: out.update({x: f'{l} {why}, and the running print may have gone on to {x} before its tag was read' for x in early if x in trays and x != l and (not who or fg.same_filament(who, trays[x]))})
+    return out
 
 def take_off(book, trays, need, now, fils=None, groups=None):
     """Takes what a job needs of each tray (need: {label: grams}) off the entries counted in this step (now: their
@@ -807,7 +832,7 @@ def catch_up(serial, status, state=None):
         book = st.get('spools', {}).get(serial, {})
         late, (trays, _) = {l: e for l, e in book.items() if e.get('job') != key}, fg.trays_of(status)
         (need, counted), unknown, out = owed(status, st.get('slices', [])), set(), [l for l, e in late.items() if e.get('stale')]
-        whole = {}
+        whole, on = {}, gone_on(status, st.get('slices', []), {l: e.get('written') for l, e in late.items()}, need, {l: e.get('over') or 0.0 for l, e in book.items() if l not in late})
         if counted: whole = since_written(status, st.get('slices', []), {l: e.get('written') for l, e in late.items()}); need = dict(need, **whole)
         all_of = draws(status, st.get('slices', []), [t['label'] for t in trays])[0] if counted else {}
         if counted is False:
@@ -816,6 +841,7 @@ def catch_up(serial, status, state=None):
                 if l in unknown: lapse(e, 'a print the guard could not count has drawn on it'); fg.log(f'{l}: entered during "{name}", a print the guard cannot count: out of date')
                 elif l not in need: e['missed'] = key
         took, doubt = take_off(book, trays, dict(need, **dict.fromkeys(unknown)), set(late), filaments_of(status, st.get('slices', [])), fg.backup_groups(fg.refill_of(status)))
+        doubt += [(l, why) for l, why in on.items() if lapse(book[l], why)]
         on_tags(st, serial, late, key, took, need, dict({l: 'a print the guard could not count has drawn on it' for l in unknown}, **{l: f'a print may have gone on to it: {b}' for l, b in doubt}), out,
                 all_of, (status.get(NOTED) or {}).get('held'))
         for l, g, b in took:

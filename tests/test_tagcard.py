@@ -11,7 +11,7 @@ import guard_ledger as gl
 import guard_tag as ot
 import guard_tagcard as tc
 from fake_reader import Ntag, plug
-from helpers import CFG, needing, part, printing, running, spool as loaded
+from helpers import CFG, kept, needing, part, printing, running, spool as loaded
 from test_guard_reader import flipper
 
 UID = '04A7B862C21B90'
@@ -502,7 +502,7 @@ def test_a_tag_read_in_while_the_printer_prepares_a_job_that_is_then_cancelled_k
 def test_a_tag_of_the_spool_a_print_has_gone_on_to_is_never_called_enough(state, h2d, monkeypatch, capsys):
     """A1 ran out and its tray is empty: how much of the print came off the spool it went on to is not known."""
     h2d['ams']['ams'][0]['tray'].append(loaded(3)); plug(monkeypatch, on_tag(Ntag())); part(300.0, type='PLA', colour='#101010'); h2d.update(gcode_state='RUNNING', layer_num=90, **tray_out(h2d))
-    assert tag(capsys, 'read', '--into', 'A4')[0] == 0 and verdict(600) == 'SHORT'
+    assert tag(capsys, 'read', '--into', 'A4')[0] == 0 and verdict(600) == 'UNKNOWN'
     see = follow(h2d)[1]; see('RUNNING', layer_num=90); assert verdict(600) == 'UNKNOWN' and tag(capsys, 'read', '--into', 'A4')[0] == 3
 
 def test_a_tag_that_does_not_say_when_its_amount_was_so_is_not_given_the_date_of_a_running_print(state, h2d, monkeypatch, capsys):
@@ -537,6 +537,39 @@ def test_what_the_print_takes_of_another_spool_is_still_counted_after_the_tag_wa
 def test_what_the_print_takes_of_another_spool_is_still_counted_when_the_tag_is_read_into_another_tray(state, h2d, monkeypatch, capsys):
     t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE'); h2d['ams']['ams'][0]['tray'] = [{'id': '0', 'state': 0}, *h2d['ams']['ams'][0]['tray'][1:], loaded(3)]
     assert tag(capsys, 'read', '--into', 'A4')[0] == 0 and book()['A4']['grams'] == 0 and verdict(400) == 'SHORT'; see('RUNNING', layer_num=1); assert verdict(400) == 'SHORT'
+
+def two_parts(a1, a2):
+    """The slice of a job that needs this much of A1 and of A2, both black PLA."""
+    fils = [{'slot': n, 'grams': g, 'type': 'PLA', 'colour': '#101010'} for n, g in ((1, a1), (2, a2))]
+    fg.remember_slice('Part', 1, {'layers': 100, 'filaments': fils}, kept({f['slot']: [0.0] + [f['grams'] / 100] * 100 for f in fils}))
+
+def test_what_the_spool_gave_for_another_tray_is_kept_for_its_tag_when_an_amount_was_typed_over_it(state, h2d, monkeypatch, capsys):
+    """A1 needs 100 g, and gives the 40 g that A2, read at 5 g with 45 g to come, does not hold: the tag's 500 g end at 360 g."""
+    h2d['ams']['ams'][0]['tray'][1] = loaded(1, 5); plug(monkeypatch, on_tag(Ntag(), 500.0)); two_parts(100.0, 90.0); h2d.update(gcode_state='RUNNING', layer_num=50, mapping=[0, 1])
+    tag(capsys, 'read', '--into', 'A1'); gl.enter('SERIAL', held(), 450.0); see = follow(h2d)[1]; see('RUNNING', layer_num=50); given = book()['A1']['gave']['A2']
+    assert given == pytest.approx(40, abs=1) and used() == [pytest.approx(100 + given)]
+    assert tag(capsys, 'read', '--into', 'A1')[0] == 0 and book()['A1']['grams'] == pytest.approx(400 - given) and verdict(400) == 'SHORT'
+
+def a4(h2d, a1, **job):
+    """A1 as given, A4 with the tagged spool, both black PLA, and a job on A1 at layer 90."""
+    trays = h2d['ams']['ams'][0]['tray']; h2d['ams']['ams'][0]['tray'] = [a1, *trays[1:3], loaded(3)]; h2d.update(gcode_state='RUNNING', layer_num=90, **job)
+
+@pytest.mark.parametrize('how', ('at 0 g', 'swapped', 'entered'))
+def test_a_tag_read_in_after_the_print_has_gone_on_to_its_spool_is_in_doubt(state, h2d, monkeypatch, capsys, how):
+    """What the print drew there before the tag was read is on no list: the spool passed for full, and the next plate had "enough"."""
+    plug(monkeypatch, on_tag(Ntag())); part(300.0, type='PLA', colour='#101010'); a1 = loaded(0, 300) if how != 'entered' else loaded(0); see = follow(h2d)[1]; a4(h2d, a1)
+    if how == 'entered': gl.enter('SERIAL', held(), 60.0); see('IDLE', '1')                        # 240 g beyond it, of which 30 g are left at layer 90
+    see('RUNNING', layer_num=1); gl.note_job('SERIAL', dict(h2d, layer_num=1))
+    a4(h2d, {'at 0 g': loaded(0, 0), 'swapped': loaded(0, 900, typ='PETG'), 'entered': loaded(0)}[how])
+    assert tag(capsys, 'read', '--into', 'A4')[0] == 0; assert verdict(400) == ('UNKNOWN' if how == 'swapped' else 'SHORT')        # A1, known to be empty, is no "unknown"
+    see = follow(h2d)[1]; see('RUNNING', layer_num=90); assert 'may have gone on to A4 before its tag was read' in book()['A4']['why'] and verdict(400) in ('UNKNOWN', 'SHORT') and tag(capsys, 'read', '--into', 'A4')[0] == 3
+
+@pytest.mark.parametrize('why', ('it still feeds', 'refill off', 'another filament', 'prepared', 'over'))
+def test_a_tag_read_in_beside_a_print_that_cannot_have_gone_on_to_its_spool_keeps_its_amount(state, h2d, monkeypatch, capsys, why):
+    plug(monkeypatch, on_tag(Ntag())); part(300.0, type='PETG' if why == 'another filament' else 'PLA', colour='#101010'); a4(h2d, loaded(0, 200)); gl.note_job('SERIAL', dict(h2d, layer_num=1))
+    a4(h2d, loaded(0, 170 if why == 'it still feeds' else 0, typ='PETG' if why == 'another filament' else 'PLA'))
+    h2d.update({'refill off': {'home_flag': 0}, 'prepared': {'gcode_state': 'PREPARE'}, 'over': {'gcode_state': 'FINISH'}}.get(why, {}))
+    assert tag(capsys, 'read', '--into', 'A4')[0] == 0; see = follow(h2d)[1]; see(h2d['gcode_state'], layer_num=90); assert not book()['A4'].get('stale') and verdict(100) != 'UNKNOWN'
 
 def test_an_excess_nobody_kept_is_not_taken_for_none(state, h2d, monkeypatch, capsys):
     t, see = same_filament_twice(h2d, monkeypatch, capsys); taken_out(h2d, see, 'PAUSE')
@@ -578,6 +611,23 @@ def test_a_write_made_again_and_cut_short_in_the_middle_is_still_kept(state, h2d
     t = on_tag(Ntag(), dry_cycles=1); reader = plug(monkeypatch, t); tc.guard_reader.read(0); n = len(reader.apdus); reader.takes = 2 * n; tag(capsys, 'write', '--dried'); reader.tag = t; tag(capsys, 'read')
     reader.takes = 2 * n + 4; assert 'cut short after' in tag(capsys, 'write', '--again')[1]; reader.tag = t
     assert 'cut short' in tag(capsys, 'read')[1] and tag(capsys, 'write', '--again')[0] == 0 and says(t).guard.dry_cycles == 2
+
+@pytest.mark.parametrize('first', ('the write', 'the copy'))
+def test_a_write_that_never_reached_the_tag_is_not_made_from_a_later_amount(state, h2d, monkeypatch, capsys, tmp_path, first):
+    """Made from the copy with the weighed amount, today's drying wrote the 700 g of before back over it."""
+    t = on_tag(Ntag(), 700.0); reader = plug(monkeypatch, t); old, new, out = (tmp_path / f'{n}.bin' for n in ('old', 'new', 'out')); old.write_bytes(bytes(t.memory)); tc.guard_reader.read(0); n = len(reader.apdus)
+    def dried(): reader.takes = 2 * n; assert 'cut short after 0' in tag(capsys, 'write', '--dried')[1]; reader.tag = t; assert 'did not reach the tag' in tag(capsys, 'read')[1]
+    def weighed(): assert tag(capsys, 'file', str(old), '--grams', '300', '--save', str(new))[0] == 0
+    for step in (dried, weighed) if first == 'the write' else (weighed, dried): step()
+    assert 'did not reach the tag' not in tag(capsys, 'file', str(new))[1] and tag(capsys, 'file', str(new), '--again', '--save', str(out)) == (3, 'no write to this tag was cut short') and not out.exists()
+    t.memory[:] = new.read_bytes(); erase(t) if first == 'the write' else None                            # the phone's write of the copy cut short: the tag is empty
+    assert tag(capsys, 'write', '--again')[0] == 3
+
+def test_a_cut_write_is_not_finished_over_a_copy_that_was_saved_since(state, h2d, monkeypatch, capsys, tmp_path):
+    """The phone's write of the copy was cut short too: finishing the drying of before gave the tag its 700 g again."""
+    t = on_tag(Ntag(), 700.0); reader = plug(monkeypatch, t); old = tmp_path / 'old.bin'; old.write_bytes(bytes(t.memory)); tc.guard_reader.read(0); reader.takes = 2 * len(reader.apdus)
+    assert tag(capsys, 'write', '--dried')[0] == 3 and tag(capsys, 'file', str(old), '--grams', '300', '--save', str(tmp_path / 'new.bin'))[0] == 0; reader.tag = t; erase(t)
+    assert tag(capsys, 'write', '--again')[0] == 3 and t.written() == []
 
 def test_a_weighed_amount_stays_entered_when_the_write_was_cut_short(state, h2d, monkeypatch, capsys):
     """Only a refusal takes it back, and docs/spool-tags.md says so where it says what a cut write leaves."""

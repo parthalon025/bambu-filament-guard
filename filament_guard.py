@@ -1402,7 +1402,11 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
         # An amount read from a tag during the print, that the ledger has not come to yet, is what the spool held before it:
         # with only what is left to print taken off, a tag read at layer 90 of 100 said "enough" on a spool that was not.
         if counted:
-            whole = guard_ledger.since_written(status, state.get('slices', []), {t['label']: t.get('written') for t in trays if t.get('accounted') != guard_ledger.job_key(status)})
+            written = {t['label']: t.get('written') for t in trays if t.get('accounted') != guard_ledger.job_key(status)}
+            whole = guard_ledger.since_written(status, state.get('slices', []), written)
+            on = guard_ledger.gone_on(status, state.get('slices', []), written, owed, {t['label']: t.get('over') or 0.0 for t in trays if t['label'] not in written})
+            for t in trays:
+                if t['label'] in on and not t.get('stale'): t.update(stale=t['entered'], why=on[t['label']], grams=None)
             owed = dict(owed, **whole)
             for t in trays:
                 if t['label'] in whole: t['whole'] = True
