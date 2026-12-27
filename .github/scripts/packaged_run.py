@@ -105,10 +105,17 @@ def point(root, release):
     with open(path, 'w', encoding='utf-8', newline='') as f: f.write(code)
     return code
 
+def forget_looks():
+    """Removes the note of an earlier look for a new version; only while no listener runs. The copy kept beside update.json
+    goes too: left there, it takes the file's place at the next read (fg.read_json), with the time of that look."""
+    for name in ('update.json', 'update.json.bak'):
+        path = os.path.join(state, name)
+        if os.path.exists(path): os.remove(path)
+
 def listener_again():
     """The listener, started as at logon, with no note of an earlier look for a new version."""
     if 'stopped' not in said('stop')[1]: stop_at('the listener did not stop when asked')
-    if os.path.exists(os.path.join(state, 'update.json')): os.remove(os.path.join(state, 'update.json'))
+    forget_looks()
     os.startfile(lnk)
     wait('the listener runs', lambda: 'waiting for Bambu Studio' in said('status')[1], 60)
 
@@ -118,6 +125,7 @@ def updates_itself(version):
     release, before, config = stand_in_github.Release(), version_of(folder), os.path.join(state, 'config.json')
     try:
         said('stop')                                           # the code is changed under no running listener
+        forget_looks()                                         # the exchanges and the listeners before have written update.json
         code = point(folder, release)
         served = copy_as(os.path.join('served', 'BambuFilamentGuard'), version)
         packed = shutil.make_archive(os.path.join(os.path.dirname(folder), f'BambuFilamentGuard-{version}'), 'zip', os.path.dirname(served), 'BambuFilamentGuard')

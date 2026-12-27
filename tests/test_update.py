@@ -1,8 +1,15 @@
 """The guard installs new releases of itself (guard_update, issue 46). GitHub is stood in for by `fetch`."""
+import ast
 import hashlib
+import importlib.util
 import io
 import json
 import os
+import re
+import shutil
+import sys
+import time
+import types
 import zipfile
 
 import pytest
@@ -108,7 +115,6 @@ def test_a_guard_from_source_is_told_once_and_left_alone(state, github, monkeypa
 
 @pytest.mark.parametrize('url', ['http://github.com/x', 'file:///C:/x', 'ftp://x'])
 def test_only_https_is_fetched(url, monkeypatch):
-    import importlib.util
     spec = importlib.util.spec_from_file_location('fresh_update', gu.__file__); fresh = importlib.util.module_from_spec(spec); spec.loader.exec_module(fresh)   # `fetch` itself: conftest stands in for the module's
     with pytest.raises(fresh.UpdateError): fresh.fetch(url, 10)
     with pytest.raises(fresh.UpdateError): fresh.HttpsOnly().redirect_request(None, None, 302, '', {}, url)
@@ -284,7 +290,7 @@ def test_a_version_this_listener_could_not_install_is_not_fetched_again_where_no
     if why == 'start': monkeypatch.setattr(gu, 'try_start', full)
     u = gu.Updater(); hourly(u)
     assert github.asked.count(gu.LATEST) == 3 and len(github.asked) == 4 and u.ready is None
-    assert u.refused == {'9.0.0'}
+    assert set(u.refused) == {'9.0.0'}
 
 def test_a_download_cut_short_is_tried_again(state, github, monkeypatch):
     real = github.fetch
@@ -292,7 +298,7 @@ def test_a_download_cut_short_is_tried_again(state, github, monkeypatch):
         if url != gu.LATEST: github.asked.append(url); raise OSError('the connection was reset')
         return real(url, most)
     monkeypatch.setattr(gu, 'fetch', cut); monkeypatch.setattr(fg, 'write_json', lambda *a, **k: (_ for _ in ()).throw(OSError(28, 'full'))); monkeypatch.setattr(gu, 'SAID', set())
-    u = gu.Updater(); hourly(u); assert len(github.asked) == 6 and u.refused == set()
+    u = gu.Updater(); hourly(u); assert len(github.asked) == 6 and u.refused == {}
 
 @pytest.mark.parametrize('broken', ['settings', 'disk'])
 def test_the_card_does_not_say_both_that_updates_stay_on_and_that_the_setting_is_in_force(state, github, monkeypatch, broken):
@@ -314,23 +320,119 @@ def test_updates_that_cannot_be_turned_on_again_are_said_to_stay_off(state, gith
     monkeypatch.setattr(fg, 'save_config', full); guard.set_option('auto_update', True)
     assert 'Updates stay off' in said[-1] and 'in force' not in said[-1] and guard.cfg['auto_update'] is False
 
+def carded(monkeypatch):
+    """A guard whose cards are kept: (guard, said)."""
+    guard = fg.Guard(dict(fg.DEFAULTS), type('Root', (), {'quit': None})(), standing=False); said = []
+    monkeypatch.setattr(guard, 'say', lambda head, lines, *a, **k: said.append(' '.join([head, *(t for _, t in lines)])))
+    return guard, said
+
+def full(*a, **k): raise PermissionError('held')
+
+def test_updates_are_not_said_to_stay_off_where_only_the_unreadable_settings_turn_them_off(state, github, monkeypatch):
+    (state / 'config.json').write_text('{"margin_pct": 25,}'); guard, said = carded(monkeypatch)
+    with monkeypatch.context() as m: m.setattr(gu, 'keep', full); guard.set_option('auto_update', False)
+    assert 'off only while config.json cannot be read' in said[-1] and 'stay off until' not in said[-1]
+    (state / 'config.json').write_text('{"margin_pct": 25}'); assert gu.wanted()          # which is what the card said
+
+def test_updates_the_settings_already_have_off_are_said_to_stay_off(state, github, monkeypatch):
+    (state / 'config.json').write_text('{"auto_update": false}'); guard, said = carded(monkeypatch)
+    monkeypatch.setattr(fg, 'save_config', full)
+    with monkeypatch.context() as m: m.setattr(gu, 'keep', full); guard.set_option('auto_update', False)
+    assert 'stay off until you turn them on here' in said[-1]
+
+def test_updates_turned_on_whose_note_stays_are_shown_as_off(state, github, monkeypatch):
+    gu.keep(off=True); guard, said = carded(monkeypatch); guard.cfg['auto_update'] = False
+    with monkeypatch.context() as m: m.setattr(gu, 'keep', full); guard.set_option('auto_update', True)
+    assert guard.cfg['auto_update'] is False and gu.wanted() is False and said[-1].startswith('Updates stay off')
+    said.clear(); guard.set_option('auto_update', True)                     # the note can be removed now
+    assert guard.cfg['auto_update'] is True and gu.wanted() and said == []
+
+def test_the_self_test_goes_on_saying_why_a_refused_version_is_not_installed(state, github):
+    github.release = release(github.zip, digest='sha256:' + '0' * 64); u = looked()
+    gu.keep(looked=0); u.asked = None; u.look(False); u.work.join(10)        # the next day
+    assert github.asked.count(gu.LATEST) == 2 and len(github.asked) == 3     # not fetched again
+    mark, text = gu.words(); assert mark is None and 'does not match' in text
+
 # ---- the stand-in of the release build (.github/scripts/packaged_run.py, which only CI runs)
+
+def build_scripts(monkeypatch):
+    monkeypatch.syspath_prepend(os.path.join(os.path.dirname(gu.__file__), '.github', 'scripts'))
+    monkeypatch.delitem(sys.modules, 'stand_in_github', raising=False)
+
+def pointed_update(path, base):
+    """The real guard_update.py, changed as the build changes the copy under test, and loaded from `path`: (module, code)."""
+    import stand_in_github
+    with open(gu.__file__, encoding='utf-8') as f: code = stand_in_github.pointed_at(f.read(), base)
+    path.write_text(code, encoding='utf-8')
+    spec = importlib.util.spec_from_file_location('pointed_update', path); pointed = importlib.util.module_from_spec(spec); spec.loader.exec_module(pointed)
+    return pointed, code
+
+def test_a_download_a_closed_connection_cut_short_is_tried_again(state, tmp_path, monkeypatch):
+    """A read of a given size hands back half a file without an error: it failed the checksum, and the version was refused."""
+    build_scripts(monkeypatch)
+    import stand_in_github
+    release_ = stand_in_github.Release(); cut = [True]
+    class Closes(release_.server.RequestHandlerClass):
+        def do_GET(self):
+            answer = release_.answers[self.path]; self.send_response(200); self.send_header('Content-Length', str(len(answer))); self.end_headers()
+            self.wfile.write(answer[:len(answer) // 2] if cut[0] and self.path.endswith('.zip') else answer); self.close_connection = True
+    release_.server.RequestHandlerClass = Closes
+    try:
+        pointed, code = pointed_update(tmp_path / 'pointed_update.py', release_.base)
+        monkeypatch.setattr(pointed, 'root_of', lambda: str(tmp_path / 'installed')); monkeypatch.setattr(pointed, 'try_start', lambda root, version: None)
+        monkeypatch.setattr(fg, 'held_by_one', lambda name: False)
+        release_.publish(code, '100.0.0', packed('100.0.0')); u = pointed.Updater(); u.look(False); u.work.join(10)
+        assert 'cut short' in pointed.kept()['error'] and u.refused == {} and u.ready is None
+        cut[0] = False; pointed.keep(looked=0); u.asked = None; u.look(False); u.work.join(10)       # the next day
+        assert u.ready and u.ready[1] == '100.0.0'
+    finally: release_.close()
+
+def test_the_release_builds_update_step_runs_after_listeners_have_noted_their_looks(state, tmp_path, monkeypatch):
+    """packaged_run.py's own updates_itself, on a state folder with an update.json and its kept copy, as the steps before it
+    leave them: the file failed the updates-off check, and the copy held the listener back from asking. The programs it
+    starts are stood in for: the listener by the pointed Updater, the exchange by writing the new version."""
+    build_scripts(monkeypatch)
+    import stand_in_github
+    with open(os.path.join(os.path.dirname(gu.__file__), '.github', 'scripts', 'packaged_run.py'), encoding='utf-8') as f: tree = ast.parse(f.read())
+    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]        # the functions alone: the rest installs a guard
+    folder = tmp_path / 'box' / 'BambuFilamentGuard'; (folder / 'app').mkdir(parents=True)
+    for name in ('python.exe', 'pythonw.exe'): (folder / name).write_text('x')
+    (folder / 'app' / 'filament_guard.py').write_text("VERSION = '98.0.0'\n")
+    with open(gu.__file__, encoding='utf-8') as f: (folder / 'app' / 'guard_update.py').write_text(f.read(), encoding='utf-8')
+    (state / 'config.json').write_text('{"margin_pct": 7}')
+    gu.keep(looked=time.time()); gu.keep(latest='1.4.0'); assert (state / 'update.json.bak').exists()
+    monkeypatch.setattr(fg, 'VERSION', '98.0.0'); monkeypatch.setattr(fg, 'held_by_one', lambda name: False)
+    def exchanged(cmd, where):
+        (folder / 'app' / 'filament_guard.py').write_text("VERSION = '100.0.0'\n")
+        fg.log('version 100.0.0 is installed, in the place of 98.0.0')
+    monkeypatch.setattr(fg, 'spawn', exchanged)
+    def listener(path):
+        spec = importlib.util.spec_from_file_location('installed_update', folder / 'app' / 'guard_update.py'); installed = importlib.util.module_from_spec(spec); spec.loader.exec_module(installed)
+        installed.root_of, installed.try_start = lambda: str(folder), lambda root, version: None
+        updater = installed.Updater(); updater.look(False)
+        if updater.work: updater.work.join(20); updater.look(True)
+    def stop_at(why): pytest.fail(why)
+    def wait(what, test, seconds): assert test(), what
+    script = {'os': types.SimpleNamespace(path=os.path, remove=os.remove, startfile=listener), 're': re, 'json': json, 'shutil': shutil,
+              'time': types.SimpleNamespace(sleep=lambda seconds: None), 'stand_in_github': stand_in_github}
+    exec(compile(tree, 'packaged_run.py', 'exec'), script)
+    script.update(folder=str(folder), state=str(state), lnk='', stop_at=stop_at, wait=wait, log=lambda: (state / 'guard.log').read_text(),
+                  said=lambda *a, **k: (0, 'stopped waiting for Bambu Studio starts automatically: yes'))
+    script['updates_itself']('100.0.0')
+    assert (folder / 'app' / 'filament_guard.py').read_text() == "VERSION = '100.0.0'\n"
 
 def test_a_copy_pointed_at_the_release_builds_stand_in_downloads_and_unpacks_from_it(state, tmp_path, monkeypatch):
     """The real guard_update.py, changed as the build changes the copy under test, against its server on this computer: no
     address of the product can be set, so a line the change no longer finds has to fail here."""
-    import importlib.util, sys
-    monkeypatch.syspath_prepend(os.path.join(os.path.dirname(gu.__file__), '.github', 'scripts'))
+    build_scripts(monkeypatch)
     import stand_in_github
     release_ = stand_in_github.Release()
     try:
-        with open(gu.__file__, encoding='utf-8') as f: code = stand_in_github.pointed_at(f.read(), release_.base)
-        copy = tmp_path / 'pointed_update.py'; copy.write_text(code, encoding='utf-8')
-        spec = importlib.util.spec_from_file_location('pointed_update', copy); pointed = importlib.util.module_from_spec(spec); spec.loader.exec_module(pointed)
+        pointed, code = pointed_update(tmp_path / 'pointed_update.py', release_.base)
         paths = release_.publish(code, '100.0.0', packed('100.0.0'))
         found = pointed.newest(); data = pointed.fetch(found['url'], pointed.ZIP_MOST)
         assert found['version'] == '100.0.0' and release_.asked == paths and hashlib.sha256(data).hexdigest() == found['sha256']
         assert gu.version_in(pointed.unpack(data, str(tmp_path / 'u'))) == '100.0.0'
         with pytest.raises(pointed.UpdateError): pointed.fetch('http://example.com/x', 10)       # nothing else that is not HTTPS
-    finally: release_.close(); sys.modules.pop('stand_in_github', None)
+    finally: release_.close()
     with pytest.raises(ValueError): stand_in_github.pointed_at('nothing of it', 'http://127.0.0.1:1')

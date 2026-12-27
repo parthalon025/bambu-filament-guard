@@ -2282,7 +2282,9 @@ class Guard:
         """A setting changed from the icon's menu. With config.json not writable (the guard's folder read-only, the file
         held elsewhere) it raised out of the menu: a line in the log, and nothing to say that the next start forgets it.
         Nothing is raised; the log and a card say that it was not kept."""
-        try: self.keep(key, value); self.note_updates(key, None)
+        try:
+            self.keep(key, value); self.note_updates(key, None)
+            if key == 'auto_update': self.updates_kept(value)
         except SettingsUnreadable as e:                       # written by hand since the guard started, and not JSON: left as it is
             holds = self.updates_unkept(key, value)
             log(f"setting {key} = {value}: not kept, {e}: {holds or 'in force until the guard stops'}")
@@ -2297,13 +2299,25 @@ class Guard:
 
     def note_updates(self, key, value):
         """Updates turned off where config.json cannot be written are off all the same: the listener, another process that reads
-        that file alone, goes by this note. value None: config.json has it, and the note goes."""
+        that file alone, goes by this note. value None: config.json has it, and the note goes. True when update.json is as
+        value asks."""
         if key != 'auto_update': return
         import guard_update
         off = True if value is False else None
         try:
             if guard_update.kept().get('off') != off: guard_update.keep(off=off)
+            return True
         except Exception as e: log(f"that updates are {'off' if off else 'no longer off'} could not be noted either ({e.__class__.__name__}: {e})")
+
+    def updates_kept(self, value):
+        """config.json has "auto_update" as chosen, and the listener also goes by the note in update.json, which may not have
+        gone: the menu's tick is set to what holds, and a card says where that is not what was chosen."""
+        import guard_update
+        on = self.cfg['auto_update'] = guard_update.wanted()
+        if on == value: return
+        log('updates stay off: config.json has them on, and the guard does not read them as on')
+        self.say('Updates stay off', [(False, 'The guard could not remove its note in update.json that they are off, or cannot read config.json.'),
+                                      (None, 'Is one of them read-only, or held by another program? Tick "Install updates automatically" again in a moment.')], 'warn')
 
     def updates_unkept(self, key, value):
         """For "auto_update" that config.json did not take: what holds now, which is not "the setting, until the guard stops"
@@ -2311,11 +2325,14 @@ class Guard:
         is set to what holds."""
         if key != 'auto_update': return ''
         import guard_update
-        self.note_updates(key, value)
+        noted = self.note_updates(key, value)
         on = self.cfg[key] = guard_update.wanted()
         if value is False:
-            return ('Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.' if on else
-                    'Updates are off all the same, and stay off until you turn them on here.')
+            if on: return 'Updates stay on: that they are to be off could not be written anywhere. Quit the guard and run "stop" to keep it off the internet.'
+            try: held, why = config_held()
+            except OSError as e: held, why = {}, str(e)
+            if noted or (not why and held.get('auto_update', True) is not True): return 'Updates are off all the same, and stay off until you turn them on here.'
+            return 'Updates are off only while config.json cannot be read: that they are to be off could not be written.'
         return 'Updates are on.' if on else 'Updates stay off: that they are to be on could not be written.'
 
     def toggle_warning(self, status):

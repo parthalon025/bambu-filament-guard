@@ -39,8 +39,11 @@ def fetch(url, most):
     """The bytes at an HTTPS address, `most` at the most. The one place where the guard reaches the internet."""
     if not url.startswith('https://'): raise UpdateError('the address is not HTTPS')
     request = urllib.request.Request(url, headers={'User-Agent': 'BambuFilamentGuard', 'Accept': 'application/vnd.github+json, application/octet-stream'})
-    with urllib.request.build_opener(HttpsOnly).open(request, timeout=30) as answer: data = answer.read(most + 1)
+    with urllib.request.build_opener(HttpsOnly).open(request, timeout=30) as answer: data, told = answer.read(most + 1), answer.headers.get('Content-Length')
     if len(data) > most: raise UpdateError(f'the answer is larger than {most >> 20} MB')
+    # A read of a given size returns what came before the connection closed, without an error: a fault of the line, not a
+    # file that is not the published one, so no UpdateError, which would have the version refused.
+    if told and told.isdigit() and len(data) < int(told): raise ConnectionError(f'the download was cut short ({len(data)} of {told} bytes)')
     return data
 
 def number(version):
@@ -137,9 +140,9 @@ def wanted():
 class Updater:
     """The listener's side of it. look() is called every two seconds. The listener stays until the new version asks it to stop:
     one that ended first left nothing running where the new version did not get that far. `refused`: the versions this
-    process could not install; it does not fetch them again, whether or not update.json can say so."""
+    process could not install, each with why; it does not fetch them again, whether or not update.json can say so."""
     def __init__(self):
-        self.root, self.work, self.ready, self.tidied, self.asked, self.handed, self.refused = root_of(), None, None, False, None, None, set()
+        self.root, self.work, self.ready, self.tidied, self.asked, self.handed, self.refused = root_of(), None, None, False, None, None, {}
 
     def due(self, now=None):
         now, held = time.time() if now is None else now, kept()
@@ -170,7 +173,8 @@ class Updater:
         try:
             note(looked=time.time())
             found = newest(); note(latest=found['version'], error=None, hourly=None); hourly, version = None, found['version']
-            if number(version) <= number(fg.VERSION) or not self.root or version in self.refused or version in (kept().get('failed') or []): return
+            if number(version) <= number(fg.VERSION) or not self.root or version in (kept().get('failed') or []): return
+            if version in self.refused: note(error=self.refused[version]); return   # it is still not installed: the self-test goes on saying why
             data = fetch(found['url'], ZIP_MOST)
             if hashlib.sha256(data).hexdigest() != found['sha256']: raise UpdateError("the download does not match the release's SHA-256")
             root = unpack(data, staging()); flushed(root)
@@ -178,8 +182,8 @@ class Updater:
             except Exception: note(failed=sorted({*(kept().get('failed') or []), found['version']})); raise
             self.ready = (root, found['version']); fg.log(f"version {found['version']} is ready: it is installed once Bambu Studio is closed")
         except Exception as e:
-            if version and (data is not None or isinstance(e, UpdateError)): self.refused.add(version)   # downloaded and not installed, or refused: a download cut short is not
             why = str(e) if isinstance(e, UpdateError) else f'{e.__class__.__name__}: {e}'
+            if version and (data is not None or isinstance(e, UpdateError)): self.refused[version] = why   # downloaded and not installed, or refused: a download cut short is not
             note(error=why, hourly=hourly)                                   # a file of 20 MB is not fetched again every hour
             if why != before and why not in SAID: SAID.add(why); fg.log(f'looking for a new version: {why}')
 
