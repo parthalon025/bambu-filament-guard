@@ -261,11 +261,12 @@ def tk_root():
 @pytest.fixture
 def card(tk_root, monkeypatch):
     """A card on the Nozzles tab, with no Bambu Studio window around it."""
-    import guard_ui
+    import gc, guard_ui
     monkeypatch.setattr(guard_ui, 'studio_window', lambda pid=None: None); monkeypatch.setattr(guard_ui, 'theme', lambda: guard_ui.THEMES['dark'])
     c = guard_ui.Card(tk_root); c.tab = 'nozzles'
     yield c
     for w in tk_root.winfo_children(): w.destroy()
+    gc.collect()   # the cards' pictures go here, on Tk's own thread: collected on another, each waits a second for a main loop that is not there
 
 def widgets(parent):
     yield parent

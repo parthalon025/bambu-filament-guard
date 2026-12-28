@@ -26,8 +26,12 @@ side by side.
 
 from __future__ import annotations
 
+import copy
+import datetime
 import json
+import math
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -71,17 +75,36 @@ TAG_TYPES: dict[str, int] = {
     "NTAG216": 888,
 }
 
+#: What each type answers to GET_VERSION (60h), which is how a reader tells one
+#: from another: NTAG213/215/216 data sheet, table 28.
+TAG_VERSIONS: dict[str, bytes] = {
+    "NTAG215": bytes.fromhex("0004040201001103"),
+    "NTAG216": bytes.fromhex("0004040201001303"),
+}
+
+#: The first page of user memory. Below it are the tag's number, its lock bytes
+#: and the capability container, which nothing here ever writes.
+FIRST_PAGE = 4
+
 #: The most universal tag, and OpenTag3D's own baseline: the standard sizes
 #: its payload to fit an NTAG215 because it is the commonest tag around.
 #: Larger tags are a drop-in; see register_tag_type.
 DEFAULT_TAG_TYPE = "NTAG215"
 
 
-def register_tag_type(name: str, capacity: int, *, allow_noncompliant: bool = False) -> None:
+def register_tag_type(
+    name: str,
+    capacity: int,
+    *,
+    version: bytes | None = None,
+    allow_noncompliant: bool = False,
+) -> None:
     """Teach this module another tag, so a bigger one needs no code change.
 
-    Refuses a tag too small for a compliant OpenTag3D record unless you say
-    plainly that you want it anyway.
+    ``version`` is the tag's eight-byte answer to GET_VERSION. A reader knows
+    the tag by it, so a type registered without one can be built but not
+    recognised on a reader. Refuses a tag too small for a compliant OpenTag3D
+    record unless you say plainly that you want it anyway.
     """
     if capacity < MIN_COMPLIANT_CAPACITY and not allow_noncompliant:
         raise OpenTagError(
@@ -89,6 +112,8 @@ def register_tag_type(name: str, capacity: int, *, allow_noncompliant: bool = Fa
             f"{MIN_COMPLIANT_CAPACITY}. Pass allow_noncompliant=True to register it."
         )
     TAG_TYPES[name] = capacity
+    if version is not None:
+        TAG_VERSIONS[name] = bytes(version)
 
 
 def capacity_of(tag_type: str) -> int:
@@ -353,6 +378,7 @@ class NdefRecord:
     tnf: int
     type: bytes
     payload: bytes
+    id: bytes = b""
 
     @property
     def mime(self) -> str:
@@ -367,12 +393,17 @@ class NdefRecord:
             header |= 0x40  # ME
         if short:
             header |= 0x10  # SR
+        if self.id:
+            header |= 0x08  # IL
         out = bytearray([header, len(self.type)])
         if short:
             out.append(len(self.payload))
         else:
             out += struct.pack(">I", len(self.payload))
+        if self.id:
+            out.append(len(self.id))
         out += self.type
+        out += self.id
         out += self.payload
         return bytes(out)
 
@@ -388,12 +419,24 @@ def build_ndef_message(records: Iterable[NdefRecord]) -> bytes:
 
 
 def parse_ndef_message(data: bytes) -> list[NdefRecord]:
+    """The records of an NDEF message. A tag is written by strangers and read
+    over the air, so a message that ends in the middle of a record is an error
+    that says so, whatever byte it ends on."""
+    try:
+        return _records(data)
+    except (IndexError, struct.error):
+        raise OpenTagError("the NDEF message ends in the middle of a record") from None
+
+
+def _records(data: bytes) -> list[NdefRecord]:
     records: list[NdefRecord] = []
     pos = 0
     while pos < len(data):
         header = data[pos]
         if header == 0xFE or header == 0x00:
             break
+        if header & 0x20:  # CF: a payload in chunks, which a rewrite here would lose the end of
+            raise OpenTagError("the NDEF message is in chunks, which this does not read")
         pos += 1
         if pos >= len(data):
             raise OpenTagError("NDEF record truncated at the type length")
@@ -412,14 +455,16 @@ def parse_ndef_message(data: bytes) -> list[NdefRecord]:
         else:
             id_len = 0
         rtype = bytes(data[pos : pos + type_len])
-        pos += type_len + id_len
+        pos += type_len
+        rid = bytes(data[pos : pos + id_len])
+        pos += id_len
         payload = bytes(data[pos : pos + payload_len])
         if len(payload) != payload_len:
             raise OpenTagError(
                 f"NDEF record claims {payload_len} payload bytes, {len(payload)} present"
             )
         pos += payload_len
-        records.append(NdefRecord(header & 0x07, rtype, payload))
+        records.append(NdefRecord(header & 0x07, rtype, payload, rid))
         if header & 0x40:  # ME
             break
     if not records:
@@ -436,8 +481,9 @@ def wrap_tlv(message: bytes) -> bytes:
     return head + message + b"\xfe"
 
 
-def unwrap_tlv(data: bytes) -> bytes:
-    """Pull the NDEF message out of a Type-2 tag's TLV area."""
+def find_ndef(data: bytes) -> tuple[int, int, int] | None:
+    """Where the NDEF TLV is in a Type-2 tag's TLV area: (its first byte, the
+    first byte of its message, the message's length), or None without one."""
     pos = 0
     while pos < len(data):
         tag = data[pos]
@@ -448,15 +494,55 @@ def unwrap_tlv(data: bytes) -> bytes:
             continue
         if pos + 1 >= len(data):
             break
-        length = data[pos + 1]
+        start, length = pos, data[pos + 1]
         pos += 2
         if length == 0xFF:
+            if pos + 2 > len(data):
+                break
             length = struct.unpack_from(">H", data, pos)[0]
             pos += 2
         if tag == 0x03:
-            return bytes(data[pos : pos + length])
+            return start, pos, length
         pos += length
-    raise OpenTagError("no NDEF TLV (0x03) found on this tag")
+    return None
+
+
+def unwrap_tlv(data: bytes) -> bytes:
+    """Pull the NDEF message out of a Type-2 tag's TLV area."""
+    found = find_ndef(data)
+    if found is None:
+        raise OpenTagError("no NDEF TLV (0x03) found on this tag")
+    _, start, length = found
+    return bytes(data[start : start + length])
+
+
+def place(area: bytes, image: bytes) -> bytes:
+    """The TLV area with ``image`` (wrap_tlv) where its NDEF TLV is.
+
+    What stands before that TLV stays: some tags leave the factory with a
+    Lock Control TLV there. So do the bytes behind the new message, which no
+    reader looks at past the terminator, and which would cost writes.
+    """
+    found = find_ndef(area)
+    start = found[0] if found else 0
+    if start + len(image) > len(area):
+        raise OpenTagError(
+            f"what is to be written is {start + len(image)} bytes, over the {len(area)} "
+            f"this tag has for it"
+        )
+    return area[:start] + image + area[start + len(image) :]
+
+
+def cut_short(area: bytes) -> bool:
+    """Whether a write to this tag was cut short.
+
+    A write here first sets the message's length to 0 and sets the real length
+    last (guard_reader.steps), so a tag taken away in between reads as an
+    empty message with a spool's data still behind it. A tag that never held
+    a spool has no such data.
+    """
+    found = find_ndef(area)
+    return bool(found) and found[2] == 0 and OPENTAG_MIME.encode("ascii") in area
 
 
 # ---------------------------------------------------------------------------
@@ -491,6 +577,51 @@ GUARD_KEYS: dict[str, str] = {
     "opened_on": "od",
 }
 
+
+def _number(low: float, high: float):
+    return lambda v: type(v) in (int, float) and math.isfinite(v) and low <= v <= high
+
+
+def _day(value: Any) -> bool:
+    try:
+        return isinstance(value, str) and bool(datetime.date.fromisoformat(value))
+    except ValueError:
+        return False
+
+
+#: What each field may hold. Anyone can write to these tags, so a value read
+#: off one is checked before it reaches the ledger or the card.
+GUARD_SOUND = {
+    "remaining_g": _number(0, 20000),
+    "remaining_at": lambda v: when(v) is not None,
+    "delivered_g": _number(0, 1e6),
+    "claimed_g": _number(0, 1e6),
+    "prints": lambda v: type(v) is int and 0 <= v <= 1e6,
+    "dry_cycles": lambda v: type(v) is int and 0 <= v <= 1e6,
+    "dried_on": _day,
+    "purchased_on": _day,
+    "cost": _number(0, 1e6),
+    "currency": lambda v: isinstance(v, str) and len(v) <= 8 and v.isprintable(),
+    "opened_on": _day,
+}
+
+#: How remaining_at is written: UTC, to the second.
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def stamp(at: float | None = None) -> str:
+    return time.strftime(STAMP, time.gmtime(at))
+
+
+def when(text: Any) -> float | None:
+    """The time a remaining_at names, in seconds, or None when it names none."""
+    try:
+        at = datetime.datetime.fromisoformat(text)
+        return (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 _GUARD_KEYS_INVERSE = {short: long for long, short in GUARD_KEYS.items()}
 
 
@@ -499,9 +630,11 @@ class GuardRecord:
     """Spool-bound data the guard keeps on the tag itself.
 
     Every field is optional: a spool you have only just weighed has a
-    remaining amount and nothing else. Unknown keys written by a newer version
-    are preserved on read so that a read-modify-write here never destroys
-    them.
+    remaining amount and nothing else. What a newer version wrote is preserved
+    on read so that a read-modify-write here never destroys it: its schema,
+    the keys unknown here (``unknown``), and a known key with a value this
+    version cannot use (``unsound``, by its short name), which gives way only
+    to a value set here.
     """
 
     remaining_g: float | None = None
@@ -516,10 +649,12 @@ class GuardRecord:
     currency: str | None = None
     opened_on: str | None = None
     unknown: dict[str, Any] = None  # type: ignore[assignment]
+    unsound: dict[str, Any] = None  # type: ignore[assignment]
+    schema: Any = GUARD_SCHEMA
 
     def __post_init__(self) -> None:
-        if self.unknown is None:
-            self.unknown = {}
+        self.unknown = self.unknown or {}
+        self.unsound = self.unsound or {}
 
     # -- derived figures ----------------------------------------------------
 
@@ -548,7 +683,9 @@ class GuardRecord:
     # -- serialisation ------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {GUARD_KEYS["schema"]: GUARD_SCHEMA}
+        # A schema that is no whole number is none this build can compare: as read.
+        schema = max(self.schema, GUARD_SCHEMA) if type(self.schema) is int else self.schema
+        out: dict[str, Any] = {GUARD_KEYS["schema"]: schema, **self.unsound}
         for long, short in GUARD_KEYS.items():
             if long == "schema":
                 continue
@@ -564,11 +701,10 @@ class GuardRecord:
         unknown = {}
         for short, value in raw.items():
             long = _GUARD_KEYS_INVERSE.get(short)
-            if long is None or long == "schema":
-                if short != GUARD_KEYS["schema"]:
-                    unknown[short] = value
-                continue
-            known[long] = value
+            if long is None:
+                unknown[short] = value
+            else:
+                known[long] = value
         return cls(**known, unknown=unknown)
 
     def encoded_size(self) -> int:
@@ -601,6 +737,17 @@ class TagContents:
     guard: "GuardRecord"
     records: list[NdefRecord]
     warnings: list[str]
+
+    def cost_of(self, grams: float) -> float | None:
+        """What ``grams`` of this spool cost: its price over the weight the
+        standard record gives a full one. The guard record's claimed_g is what
+        the spool was said to hold when it was tagged, which for a spool
+        tagged half used is not what the price was paid for; it stands in only
+        where the tag names no full weight."""
+        full = self.fields.get("weight") or self.guard.claimed_g
+        if self.guard.cost is None or not full:
+            return None
+        return round(self.guard.cost / full * grams, 2)
 
     @property
     def spare_records(self) -> list[NdefRecord]:
@@ -646,13 +793,19 @@ def decode_tag(data: bytes, spec: Spec = SPEC) -> TagContents:
             if not isinstance(raw, dict):
                 raise OpenTagError("guard record is not a JSON object")
             guard = GuardRecord.from_dict(raw)
+            for long, sound in GUARD_SOUND.items():
+                value = getattr(guard, long)
+                if value is not None and not sound(value):
+                    setattr(guard, long, None)
+                    guard.unsound[GUARD_KEYS[long]] = value
+                    warnings.append(f"the tag's {long} is no value it can have, and was left out")
             stored_schema = raw.get(GUARD_KEYS["schema"])
             if isinstance(stored_schema, int) and stored_schema > GUARD_SCHEMA:
                 warnings.append(
                     f"guard record is schema v{stored_schema}, newer than this "
                     f"build's v{GUARD_SCHEMA}; its extra fields were kept but not read"
                 )
-        except (UnicodeDecodeError, json.JSONDecodeError, OpenTagError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             warnings.append(f"guard record is present but unreadable: {exc}")
 
     return TagContents(fields=fields, guard=guard, records=records, warnings=warnings)
@@ -683,7 +836,12 @@ def build_tag(
             NdefRecord(TNF_MEDIA, GUARD_MIME.encode("ascii"), _guard_payload(guard))
         )
     records.extend(extra)
+    return image_of(records, tag_type)
 
+
+def image_of(records: Iterable[NdefRecord], tag_type: str = DEFAULT_TAG_TYPE) -> bytes:
+    """The records as a tag's user memory holds them, or an error that names a
+    tag that would hold them."""
     image = wrap_tlv(build_ndef_message(records))
     capacity = capacity_of(tag_type)
     if len(image) > capacity:
@@ -700,6 +858,45 @@ def build_tag(
             f"{tag_type} holds.{suggestion}"
         )
     return image
+
+
+def rewrite(
+    contents: TagContents,
+    guard: "GuardRecord",
+    *,
+    fields: dict[str, Any] | None = None,
+    spec: Spec = SPEC,
+    tag_type: str = DEFAULT_TAG_TYPE,
+) -> bytes:
+    """The image of a tag that was read, with its guard record in place of the
+    old one and nothing else changed.
+
+    The standard record is not decoded and built again: a newer revision may
+    have put a field where this one knows none, and it would be lost. Only the
+    bytes of the ``fields`` named are written into it. Other records stay as
+    they are, where they are.
+    """
+    ours = NdefRecord(TNF_MEDIA, GUARD_MIME.encode("ascii"), _guard_payload(guard))
+    records: list[NdefRecord] = []
+    placed = False
+    for record in contents.records:
+        if record.mime == GUARD_MIME:
+            if not placed:
+                records.append(ours)
+                placed = True
+            continue
+        if fields and record.mime == OPENTAG_MIME and not any(r.mime == OPENTAG_MIME for r in records):
+            payload = bytearray(record.payload)
+            for field_id, value in fields.items():
+                field = spec.by_id(field_id)
+                payload.extend(bytes(max(0, field.end - len(payload))))
+                payload[field.start : field.end] = _encode_field(field, value)
+            record = NdefRecord(record.tnf, record.type, bytes(payload), record.id)
+        records.append(record)
+    if not placed:
+        first = next(i for i, r in enumerate(records) if r.mime == OPENTAG_MIME)
+        records.insert(first + 1, ours)
+    return image_of(records, tag_type)
 
 
 def spare_capacity(image: bytes, tag_type: str = DEFAULT_TAG_TYPE) -> int:
@@ -731,19 +928,31 @@ def tray_identity(contents: TagContents) -> list[str]:
     ]
 
 
+def split_type(kind: str) -> tuple[str, str]:
+    """A tray's type as OpenTag3D names one: 'PETG-CF' is PETG, modified by CF."""
+    base, _, mod = str(kind or "").upper().partition("-")
+    return base[: SPEC.by_id("material").length], mod[: SPEC.by_id("material_mod").length]
+
+
 def mismatch(contents: TagContents, tray: dict) -> str | None:
     """Why this tag does not belong to this tray, or None when it does.
 
     Worth doing before anything is entered: a spool's tag carries its own
     material, and entering a PETG tag's amount against a tray of PLA would
-    quietly hand the check a figure for the wrong filament.
+    quietly hand the check a figure for the wrong filament. A modifier the
+    tray names (the CF of PETG-CF) has to be on the tag; one that only the tag
+    names (Silk, HF, Pro) is more than the printer reports.
     """
     material = str(contents.fields.get("material") or "").upper()
+    held = str(tray.get("type") or "").upper()
     if not material:
         return "the tag names no material"
-    if material != str(tray.get("type") or "").upper():
-        return f"the tag is {material}, the tray holds {str(tray.get('type') or '?').upper()}"
-    return None
+    base, mod = split_type(held)
+    named = str(contents.fields.get("material_mod") or "").upper()
+    if material == held or (material == base and (not mod or named == mod)):
+        return None
+    said = f"{material}-{named}" if mod and named else material
+    return f"the tag is {said}, the tray holds {held or '?'}"
 
 
 def remaining_of(contents: TagContents) -> float | None:
@@ -751,28 +960,67 @@ def remaining_of(contents: TagContents) -> float | None:
     return contents.guard.remaining_g
 
 
-def enter_reading(serial: str, tray: dict, contents: TagContents, *, force: bool = False) -> float:
+def left_on(contents: TagContents, note: dict | None = None) -> float | None:
+    """The grams on the spool now: what its tag says, less the prints the guard
+    has counted since that are not on it yet (note: guard_ledger.tag_note)."""
+    grams = remaining_of(contents)
+    if grams is None:
+        return None
+    return round(max(0.0, grams - sum(p["g"] for p in (note or {}).get("used", []))), 1)
+
+
+def enter_reading(
+    serial: str,
+    tray: dict,
+    contents: TagContents,
+    *,
+    uid: str | None = None,
+    message: str | None = None,
+    force: bool = False,
+) -> float:
     """Enter a tag's remaining amount for a tray, as an entered amount.
 
-    Refuses a tag whose filament is not the tray's unless `force` says the
-    owner meant it. Returns the grams entered.
+    ``uid`` is the tag's number: with it, the prints counted since the tag was
+    written come off its amount first, and those that follow are kept for it
+    (guard_ledger); ``message`` names the message ``contents`` is, where more
+    than one is known of the tag (guard_ledger.spool_tag). Refuses a tag whose filament is not the tray's, a tray the
+    printer measures, and a spool that a print of unknown grams has drawn on,
+    unless ``force`` says the owner meant it. Returns the grams entered.
     """
     import guard_ledger  # here, not at import time: guard_ledger pulls in the guard itself
 
-    grams = remaining_of(contents)
-    if grams is None:
-        raise OpenTagError(
-            "this tag carries no remaining amount yet; weigh the spool and write it first"
-        )
-    if not force:
-        why = mismatch(contents, tray)
-        if why is not None:
-            raise OpenTagError(f"this tag is not for this tray: {why}")
-    guard_ledger.enter(serial, tray, grams, source="tag")
-    return grams
+    def left(state: dict) -> float:
+        # In the step that writes the entry (guard_ledger.enter): what is known of
+        # the tag may change until then.
+        note = guard_ledger.tag_note(uid, message, state)
+        grams = left_on(contents, note)
+        if grams is None:
+            raise OpenTagError(
+                "this tag carries no remaining amount yet; weigh the spool and write it first"
+            )
+        if not force:
+            why = mismatch(contents, tray)
+            if why is not None:
+                raise OpenTagError(f"this tag is not for this tray: {why}")
+            if tray.get("grams") is not None and not tray.get("entered"):
+                raise OpenTagError(
+                    f"the printer measures {tray['label']} itself: the guard counts its reading, not the tag"
+                )
+            if note.get("doubt"):
+                raise OpenTagError(
+                    f"the spool may hold less than its tag says, and how much less is not known ({note['doubt']}): "
+                    "weigh it, enter the amount and write it to the tag"
+                )
+        return grams
+
+    return guard_ledger.enter(
+        serial, tray, left, source="tag", tag=uid, written=when(contents.guard.remaining_at), message=message
+    )
 
 
-def after_print(contents: TagContents, used_g: float, claimed_g: float | None = None) -> GuardRecord:
+def after_print(
+    contents: TagContents, used_g: float, claimed_g: float | None = None
+) -> GuardRecord:
     """The guard record to write back once a print has finished.
 
     Takes the used grams off what was left, and adds to what the spool has
@@ -787,3 +1035,72 @@ def after_print(contents: TagContents, used_g: float, claimed_g: float | None = 
         record.claimed_g = round((record.claimed_g or 0.0) + claimed_g, 1)
     record.prints = (record.prints or 0) + 1
     return record
+
+
+def with_prints(contents: TagContents, used: Iterable[dict]) -> GuardRecord:
+    """The guard record with the prints kept for the spool (guard_ledger) in it.
+    ``contents`` stays as it was read: the write may yet fail.
+
+    The amount is then as it was after the last of them, not as of now: dated
+    now, it passed for one weighed during a print that has not come off it, of
+    which only the rest was then taken off (guard_ledger.since_written).
+    """
+    held, used = copy.deepcopy(contents), list(used)
+    for p in used:
+        after_print(held, p["g"])
+    if used and held.guard.remaining_g is not None:
+        held.guard.remaining_at = stamp(max(when(held.guard.remaining_at) or 0, used[-1]["at"]))
+    return held.guard
+
+
+#: Print temperature, bed temperature and density for a tag made from a tray,
+#: where the sliced plate does not say: the standard asks for all three. The
+#: densities of PLA, PETG and ABS are the ones it recommends; the rest are
+#: common figures, to be corrected with any OpenTag3D app.
+TYPICAL = {
+    "PLA": (220, 60, 1.24),
+    "PETG": (250, 80, 1.27),
+    "ABS": (260, 100, 1.07),
+    "ASA": (260, 100, 1.07),
+    "TPU": (230, 45, 1.21),
+    "PA": (280, 100, 1.14),
+    "PC": (270, 110, 1.20),
+    "PVA": (220, 60, 1.23),
+}
+
+#: The full weight written where the printer reports none, in grams.
+FULL_SPOOL_G = 1000
+
+
+def fields_of(tray: dict, filament: dict | None = None) -> dict[str, Any]:
+    """The standard fields of a new tag for the spool in a tray (as
+    filament_guard.trays_of gives it), with what the sliced plate says of the
+    filament printed from it (filament_guard.parse_plate) where there is one."""
+    base, mod = split_type(tray["type"])
+    heat, bed, density = TYPICAL.get(base, (0, 0, 0))
+    filament = filament or {}
+    # An entered amount's 'weight' is the grams first typed, not a full spool's.
+    full = tray.get("weight") if not tray.get("entered") else None
+    return {
+        "material": base,
+        "material_mod": mod,
+        "manufacturer": "Bambu Lab" if tray.get("spool") else "Unknown",
+        "color_1": tray["colour"],
+        "diameter": 1.75,
+        "weight": round(full or FULL_SPOOL_G),
+        "print_temp": filament.get("temp") or heat,
+        "bed_temp": bed,
+        "density": filament.get("density") or density,
+    }
+
+
+def new_tag(
+    tray: dict,
+    guard: "GuardRecord",
+    filament: dict | None = None,
+    *,
+    tag_type: str = DEFAULT_TAG_TYPE,
+) -> bytes:
+    """The image of a new tag for the spool in a tray. A material TYPICAL does
+    not list has its temperatures and density left at 0, "not given"."""
+    return build_tag(fields_of(tray, filament), guard, tag_type=tag_type, require=False)

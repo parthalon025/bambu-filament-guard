@@ -2273,6 +2273,18 @@ def test_the_icon_is_stopped_whatever_ends_the_cards_loop(state):
     with pytest.raises(RuntimeError): guard.loop()
     assert stopped == ['icon'] and guard.jobs['SERIAL'].stopped.is_set()
 
+@pytest.mark.windows
+def test_the_guards_end_waits_for_the_pages_that_go_to_a_tag(state):
+    """The write is on a daemon thread, which ends with the process: the tag was left cut short."""
+    import guard_reader
+    guard, order = guard_with(), []
+    guard.root = type('Root', (), {'after': lambda self, ms, then: None, 'mainloop': lambda self: None})(); guard.tray = None
+    def pages(): order.append('the last page'); guard_reader.WRITING.clear()
+    guard_reader.WRITING.set(); timer = threading.Timer(0.2, pages); timer.start()
+    try: guard.loop(); order.append('the guard has ended')
+    finally: timer.join(); guard_reader.WRITING.clear()
+    assert order == ['the last page', 'the guard has ended']
+
 def test_a_message_is_one_line_of_the_log_whatever_it_holds(state):
     """A job's or a project's name comes from the printer or from a file and can hold a line break. Logged as it came, it
     made a line of its own, with any time and text in it: in a log users are asked to paste into public reports."""

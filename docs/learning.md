@@ -1,6 +1,6 @@
 # Learning from previous prints
 
-[← README](../README.md) · [Using the guard](using.md) · [The running print](running-print.md) · **Learning** · [Spools without a reading](manual-amounts.md) · [Limits](limits.md)
+[← README](../README.md) · [Using the guard](using.md) · [The running print](running-print.md) · **Learning** · [Spools without a reading](manual-amounts.md) · [Spool tags](spool-tags.md) · [Limits](limits.md)
 
 The AMS's reading is an estimate, and not equally good in every tray. On 2026-11-19 tray C3 read 105 g and ran dry after 84-85 g of a print: it read about 20 g when it was empty. In the same print tray B4 fell 49 g for a need of 49.1 g: that tray tracks well. A fixed reserve treats both alike. So the guard learns, per printer and tray, how far that tray's reading can be trusted.
 

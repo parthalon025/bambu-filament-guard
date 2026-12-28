@@ -1,12 +1,13 @@
 """Tests never touch the owner's real guard folder (issue 26), and the watch that keeps them off the desktop (issue 41)."""
 import os
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 import filament_guard as fg
-from conftest import REAL, pytest_collection_modifyitems, real_files, visible_windows
+from conftest import QUIET, REAL, pytest_collection_modifyitems, real_files, visible_windows
 
 
 def test_every_test_runs_with_the_state_in_a_folder_of_its_own(tmp_path):                # asks for no fixture: the isolation is automatic
@@ -38,6 +39,17 @@ def test_the_scripts_contributing_says_grab_the_screen_do_grab_it():
     paragraph = next(line for line in read('CONTRIBUTING.md').split('\n') if 'their pictures are grabs' in line)
     named = re.findall(r'`(\w+\.py)`', paragraph.split('their pictures are grabs')[0])
     assert named and [name for name in named if 'ImageGrab.grab' not in read('.github', 'scripts', name)] == []
+
+
+def test_in_a_quiet_run_nothing_a_test_left_is_collected_on_another_thread():
+    """A card's pictures, collected on the thread that watches the desktop, waited a second each for Tk's main loop."""
+    if not QUIET: pytest.skip('a run with real windows has no watching thread')
+    gone = []
+    class Left:
+        def __init__(self): self.itself = self
+        def __del__(self): gone.append(threading.current_thread())
+    Left(); busy = threading.Thread(target=lambda: [[i] for i in range(50000)]); busy.start(); busy.join()
+    assert not gone
 
 
 @pytest.mark.windows

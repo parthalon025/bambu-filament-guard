@@ -1,6 +1,6 @@
 # Using the guard
 
-[← README](../README.md) · **Using the guard** · [The running print](running-print.md) · [Learning](learning.md) · [Spools without a reading](manual-amounts.md) · [Limits](limits.md)
+[← README](../README.md) · **Using the guard** · [The running print](running-print.md) · [Learning](learning.md) · [Spools without a reading](manual-amounts.md) · [Spool tags](spool-tags.md) · [Limits](limits.md)
 
 What the guard does from the moment a plate is sliced, what its card and icon show, and what each result means.
 
@@ -36,11 +36,11 @@ A check takes a second or three, because the guard asks the printer each time. W
 
 For a new slice the line does not cover a full card that is still open; asked for from the icon, it takes the place of any card, as its answer will. Beside "Send print job" nothing shows until there is a warning.
 
-The first time after you log on that Bambu Studio opens, the guard shows one line, "Bambu Filament Guard 1.5.2 is watching for sliced plates", which goes away by itself; after `Install.cmd` the install card says it instead. A one-line card that comes while Bambu Studio is minimised waits for its window, and its seconds count from when it shows. With "One line when there is enough" turned off, quiet was asked for: a new slice shows no "Checking…" line, and the guard no start line.
+The first time after you log on that Bambu Studio opens, the guard shows one line, "Bambu Filament Guard 1.6.0 is watching for sliced plates", which goes away by itself; after `Install.cmd` the install card says it instead. A one-line card that comes while Bambu Studio is minimised waits for its window, and its seconds count from when it shows. With "One line when there is enough" turned off, quiet was asked for: a new slice shows no "Checking…" line, and the guard no start line.
 
 Every card opens with its answer in a tinted band: a mark whose shape says the result as well as its colour does (a check for enough, a warning sign for tight or two spools, a cross for not enough or not loaded, an "i" for unknown or not checked), the headline, and under it the project, plate, printer and print time. A check under way has a turning ring in the mark's place. The words on the card, in both modes, meet the WCAG AA contrast for text (4.5 to 1), and its marks and bars the one for graphics (3 to 1); a test holds them to it. Distances and pictures follow Windows' display scale, so the card is as sharp at 150 % as at 100 %.
 
-The full card has four tabs of its own, and a fifth, Nozzles, from the nozzle comparison. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or a tick, in a pill of the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
+The full card has four tabs of its own, and two more: Nozzles, from the nozzle comparison, and Tag, for a spool's own tag. The last one you used is the one the next card opens on, for as long as the guard runs. Each tab's label carries a small mark: a count, or a tick, in a pill of the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
 
 | Tab | Shows |
 |---|---|
@@ -49,6 +49,7 @@ The full card has four tabs of its own, and a fifth, Nozzles, from the nozzle co
 | Spools | Each AMS unit on a panel, with its humidity (and how to dry it) and the nozzle it feeds (or "either (track switch)"), and its four trays as the AMS shows them: a ring as full as the spool around its colour, with the amount and the days left; an empty tray is a bare ring. Under them, the printer's backup groups. |
 | Insights | The plate's purge share as a bar, and the pairs behind it; the restock list, each spool with a bar of its days left (amber within a week); printer facts with their level's mark; and the nozzle swaps through a track switch. |
 | Nozzles | The print time and filament of each nozzle size, once "Compare nozzles" has run: see [Comparing nozzle sizes](#comparing-nozzle-sizes). The mark is the number of sizes compared, "…" while the comparison runs. |
+| Tag | A spool's own OpenTag3D tag: what it says, beside what the guard counts in the tray and what the plate needs, with buttons to read it into a tray and to write to it. One line while no tag was read. The mark is the number of prints not yet on the tag, or "!" where the tag and the printer's reading differ, a write was cut short, or the amount is in doubt. See [Spool tags](spool-tags.md). |
 
 "Apply recommended" is the one button filled with Bambu Studio's green; the others are outlined. A button lights up under the mouse; after "Check again" it reads "Checking…" and does nothing more until the answer comes.
 
@@ -58,6 +59,7 @@ The full card has four tabs of its own, and a fifth, Nozzles, from the nozzle co
 | Copy | The plain-text answer on the clipboard; on the Insights tab, the restock list. |
 | Check all plates | Checks all the project's sliced plates together, as one: what "Print all plates" needs, and what `check --all` answers. |
 | Compare nozzles | On the Nozzles tab, for a plate of a saved project. Slices the saved project again for each nozzle size, in the background, and shows the table on the tab. |
+| Read tag, Open tag file…, Write prints to tag, Finish the write, Note a drying, Correct… | On the Tag tab, each where it can do something: see [Spool tags](spool-tags.md#on-the-card). |
 | Check again | Asks the printer again, for the same slice: after swapping a spool, no re-slice is needed. |
 | Ignore for this plate | This finding, on this plate of the project, shows as one line from now on, and not beside "Send print job". It ends, and the full card shows again, when a filament's result changes or the plate uses other filaments; when a filament falls more than 5 g further short than it was when you ignored it, whether of the spools AMS auto refill goes on between (with auto refill off, the fullest spool alone) or of all its spools (filaments that share a spool are measured by what they need together); after 7 days; and with "Stop ignoring" on the full card (Details). Another plate of the project is not covered. The guard tells a plate by the number Bambu Studio gives its sliced file, which another plate of the project can have after Bambu Studio is started again: so the ignore also ends when the plate's layer count is another, or a filament's sliced amount is more than 5 g from what it was. A plate you change that much and slice again is asked about once more. A project that was never saved has no name of its own: there the ignore holds for the folder Bambu Studio keeps that project's slices in, and reaches no other unsaved project. |
 | Amount in A3… | For a spool the printer cannot measure: enter the grams left. See [Spools without a reading](manual-amounts.md). |

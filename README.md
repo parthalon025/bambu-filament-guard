@@ -29,7 +29,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - **Insights.** How much of a plate is purge, when each spool runs out, the filament changes that go through each inlet of a Filament Track Switch, and what the printer reports about itself.
 - **Apply recommended.** Sets the recommended trays in Bambu Studio's own "Send print job" dialog and reads them back. It never presses Send. See [Apply recommended](#apply-recommended).
 - **Learns each tray's accuracy.** Follows the prints and learns, per tray, how far its reading can be trusted: what it reads when a spool runs dry, and how far it falls per gram printed. As it comes, this only makes a check stricter. An experimental setting, off unless you turn it on, measures the reserve from the guard's own forecasts instead of fixing it. See [Learning from previous prints](docs/learning.md).
-- **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md). A spool can also carry an OpenTag3D sticker that holds its remaining amount: the guard's tag code reads it as an entered amount and builds the tag to write back; no card button, command or reader driver uses that code yet. See [Spool tags](docs/spool-tags.md).
+- **Spools without RFID.** Enter a weighed amount once, and the guard counts it down as prints use it. See [Spools without a reading](docs/manual-amounts.md). A spool can also carry an OpenTag3D sticker that holds its remaining amount: the card's Tag tab and the `tag` command read it into a tray and write it, with a USB reader or through a phone's file. Built from the published formats, and not yet tried on a reader or a tag. See [Spool tags](docs/spool-tags.md).
 - **Scriptable.** `check` gives a plain-text or JSON result for any sliced file, with exit codes a script can act on. See [Commands](#commands).
 - **Compares nozzle sizes.** The card's Nozzles tab ("Compare nozzles") and `compare-nozzles` slice the saved project again for each nozzle size of its printer, each from that size's own profile with your changes carried over, and show the print time and grams against your current nozzle.
 - **Opens and closes with Bambu Studio.** However you open it. It stays, out of sight, for a print it is following, until that is over.
@@ -57,7 +57,7 @@ The AMS's remaining-filament figure is an estimate. It counts what it has fed, s
 - The printer reachable on the local network, with its LAN access code in Bambu Studio: open the printer once on its **Device** tab there, and Bambu Studio keeps the code
 - Python 3.13 or later, only when running from source
 
-The amount on a spool is read automatically for Bambu spools with an RFID tag, in an AMS. For any other spool, you enter the amount by hand.
+The amount on a spool is read automatically for Bambu spools with an RFID tag, in an AMS. For any other spool, you enter the amount by hand, or read it from an OpenTag3D sticker you put on it.
 
 ### Tested printers
 
@@ -72,6 +72,8 @@ The amount on a spool is read automatically for Bambu spools with an RFID tag, i
 **On the printer:** reading the spools has been tried on the H2D only. Which nozzle an AMS feeds is decoded for the H2D, X2D and H2C. Behind a Filament Track Switch, an AMS feeds either nozzle, and its spools count for both. Where that cannot be read, a spool counts for either nozzle.
 
 **AMS auto refill:** the guard reads whether it is on and which spools the printer goes on between ("AMS filament backup" in Bambu Studio's AMS settings). A printer that does not report its backup groups gets the guard's own match, the same product and colour both in an AMS, and the note says so.
+
+**Spool tags:** NTAG215 and NTAG216 stickers, on an ACR122U or another PC/SC reader that can ask a tag its type. None of this has been tried on a reader or a tag: it was built from the published formats and tested against a stand-in (see [Limits](docs/limits.md)).
 
 **Apply recommended** works with Bambu Studio 2.9 only. It was written from the source of 02.09.02 and tested against a model of the "Send print job" dialog; it has not yet been run on Bambu Studio's own dialog (see [Limits](docs/limits.md)).
 
@@ -133,7 +135,7 @@ When a filament falls short, or Details is pressed, it is the full card. It stay
 
 ### Tabs
 
-The full card has four tabs. The one you used last is the one the next card opens on, while the guard runs. Each tab's label carries a small mark: a count, or the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
+The full card has six tabs. The one you used last is the one the next card opens on, while the guard runs. Each tab's label carries a small mark: a count, or the colour of the worst level in it. A tab with nothing to say shows "Nothing to report."
 
 | Tab | Shows |
 |---|---|
@@ -141,6 +143,8 @@ The full card has four tabs. The one you used last is the one the next card open
 | Before you print | The pre-flight findings, worst first (danger, warning, information), each with its wiki link where there is one. |
 | Spools | Every tray: amount, humidity (and how to dry it), nozzle (or "either (track switch)"), the printer's backup group, days left. |
 | Insights | The plate's purge share and the filament changes behind it, the restock list, printer facts, and the swaps through a track switch. |
+| Nozzles | Print time and filament for each nozzle size, once Compare nozzles has run. |
+| Tag | A spool's own OpenTag3D tag: what it says beside what the tray holds and the plate needs, once one was read. See [Spool tags](docs/spool-tags.md). |
 
 ### Buttons
 
@@ -188,6 +192,9 @@ python filament_guard.py check FILE.gcode.3mf --all       # only all its plates 
 python filament_guard.py trays        # the spools each printer reports
 python filament_guard.py learned      # what was learned from previous prints, per tray; --forget [TRAY] starts again,
                                       # --forget-weigh TRAY / --forget-dry TRAY take back that tray's latest weigh-in / run-dry
+python filament_guard.py tag read     # a spool's OpenTag3D tag on a USB reader; --into A3 enters its amount for that tray
+python filament_guard.py tag write --from A3   # that tray's amount onto the tag; also --grams N, --prints, --dried, --again
+python filament_guard.py tag file SPOOL.bin    # the same with a phone app's copy of the tag; a change goes to --save FILE
 python filament_guard.py selftest     # can the guard read this Bambu Studio and reach the printers?
 python filament_guard.py uninstall    # remove the shortcut and stop
 ```
@@ -216,6 +223,8 @@ Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate
 
 `compare-nozzles` slices a saved project again with Bambu Studio's own command-line slicer, once for each nozzle size Bambu Studio has a profile for on the project's printer (0.2, 0.4, 0.6 and 0.8 on the X1 Carbon and the H2D), and prints the print time and grams of each, with the change against the current nozzle. Without FILE it compares the project of the newest slice, and that slice's plate; `--plate N` names another, `--json` prints the rows. It exits with 0 when a size was compared and 3 when none could be. How each size is sliced is in [Using the guard](docs/using.md#comparing-nozzle-sizes).
 
+`tag read`, `tag write` and `tag file` print the tag as it is at the end, as JSON with `--json`, and exit with 0 when all that was asked is done and with 3, and one line of why, when it is not. Their options are in [Spool tags](docs/spool-tags.md#from-the-command-line).
+
 > [!TIP]
 > **After a Bambu Studio update**, run `selftest` (or Self-test in the icon's menu). When Bambu Studio writes a slice the guard cannot read, a card says so once for that version, the icon goes grey until a slice reads again, and every such file is in the log.
 
@@ -229,7 +238,7 @@ Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate
 | [The running print](docs/running-print.md) | How the print on the printer is counted before a new plate is checked |
 | [Learning from previous prints](docs/learning.md) | What is recorded, the model, what is learned and what it changes, the experimental measured reserve and what it cannot see, weigh-ins, the simulation |
 | [Spools without a reading](docs/manual-amounts.md) | Entering the amount of a spool the printer cannot measure, and how it is counted down |
-| [Spool tags](docs/spool-tags.md) | The OpenTag3D sticker that holds a spool's remaining amount: what goes on it, what the guard does with it, what it will not do |
+| [Spool tags](docs/spool-tags.md) | The OpenTag3D sticker that holds a spool's remaining amount: what goes on it, reading and writing it with a USB reader or a phone, what the guard does with it, what it will not do |
 | [Limits](docs/limits.md) | What the guard cannot read or does not yet know, and what it does in each case |
 
 ## Privacy and security
@@ -237,7 +246,7 @@ Of several answers, 2 comes before 3: a script that stops on 2 stops for a plate
 - **Internet: GitHub, for updates, and nothing else.** Once a day the guard asks GitHub whether there is a new version. It sends nothing about you, your printer or your projects. "Install updates automatically" in the icon's settings turns it off, and the guard then makes no internet connection.
 - **The printer is only read.** It sends the printer no command that changes it: no print, pause, stop, temperature or motion command, and no drying cycle. The LAN access code is read from Bambu Studio's configuration each time and goes only to the address the guard holds for the printer: the one you name in `config.json`, or a local one the printer's announcement names. Announcements are not authenticated, and a device on your own network can answer in the printer's place.
 - **Apply recommended presses buttons in Bambu Studio's window.** In the "Send print job" dialog it posts a click to each filament's box and to the tray you are shown, and reads colours and check marks from small areas of that dialog on the screen. It never presses Send or Print, and it sends the printer nothing.
-- **Spool tags can be written, OpenTag3D stickers only.** The guard's tag code reads and builds OpenTag3D tags, the stickers you put on a spool yourself. It never writes to a Bambu spool's own RFID tag (Bambu signs those, and the AMS rejects a changed one) and never to the printer. It talks to no reader itself. The tag layout ships with the guard and is not fetched.
+- **Spool tags can be written, OpenTag3D stickers only.** On a USB reader, or in a file for your phone, the guard writes OpenTag3D tags, the stickers you put on a spool yourself, and only when you press a button or give a command for it. It never writes to a Bambu spool's own RFID tag (Bambu signs those, and the AMS rejects a changed one), locks no tag and sets no password, and writes nothing to the printer. The tag layout ships with the guard and is not fetched.
 
 What the guard reads, sends and keeps, and how to report a vulnerability, is in [SECURITY.md](SECURITY.md).
 

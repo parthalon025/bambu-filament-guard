@@ -2,6 +2,29 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-27
+
+**The spool tags have not been tried on a real reader, tag or phone.** They are built from the published documents and tested against a stand-in. Check the first tags you write by reading them back, and keep weighing a spool where a wrong amount would cost a print. Without a tag, the only change to an amount is the one named under Fixed.
+
+### Added
+
+- Spool tags are in use (#30): the card has a Tag tab, and there is a `tag` command (`tag read`, `tag write`, `tag file`). An OpenTag3D sticker (NTAG215 or NTAG216) is read and written on a USB reader through Windows' own smart card service, an ACR122U or another PC/SC reader, or through the file a phone app saves of it (`.bin` or `.nfc`). The tab shows what the tag says beside what the guard counts in the tray and what the plate needs; its buttons read the tag into a tray, write a tray's amount, note a drying and correct a figure. **Built from the published formats and not yet tried on a reader, a tag or a phone.**
+- What the prints counted since took of a tagged spool is kept for its tag, offered to be written, and taken off the tag's amount until it is: a tag read again does not bring a print's grams back. That holds for a print counted while a write waits for its tag, is cut short or lies in a file for the phone, and behind an open "Correct…" window; for a job started again under its old number, or on a printer in LAN-only mode, which names every job alike: a print passes for the one already off the tag only when the guard has heard of it on the printer without a break since it counted it, and comes off once more otherwise; and for a write from another tray that never reached the tag, which leaves the tag to the tray it was. Where a print may have been missed (the printer not followed for ten minutes or more, and another job on it since), the tag's amount is in doubt with the tray's, and is not read in until the spool is weighed; so it is when a print was over before the guard's first look after the tag was read in, or may have gone on to the tag's spool before that; the amount then still counts as the most the spool holds, and a plate that needs more is "not enough"; so is a copy from before the tag's last ten changes. Nothing is written to a tag unless you ask for it.
+- A tag written during a print holds what the print will leave, also for a tray the printer measures, and has that print taken off once. A tag whose amount is from before the print, read in while it runs, has all of it taken off in the check at once, also when earlier prints were written to it during that print, and also when another amount is typed for the tray before the guard has looked. The guard follows a printer until a print that is off a tag is over, with learning off too. A weighed amount is not written while the guard knows of a print drawing on the spool.
+- `tag write --from A3 --grams 742` writes a weighed amount and enters it for the tray too, so that the prints that follow are counted.
+- `tag write --from` leaves a tag with another message on it alone, unless `--replace` is given.
+- A write writes only the pages that change, reads the tag back, and never touches its lock bytes, capability container or settings. A tag taken away in the middle reads as empty and not as a wrong amount; the guard recognises it, says so, and can finish the write.
+- The card, `check` and `trays` say when a tray's amount was read from a tag, which read "entered by hand".
+
+### Changed
+
+- A change to a tag leaves its OpenTag3D record as it was, byte for byte, but for the full weight where you correct it; fields of a newer revision of the standard are not lost. Values on a tag that no spool can have are left out, with a warning.
+- An update is put in place only when the Nozzles and Tag tabs of the new version load too.
+
+### Fixed
+
+- An amount removed and typed again while a print ran, with no other amount entered for the printer, and the guard then started anew with the next job already printing: that job is now taken off the amount. The guard took it for the job the amount was entered in, and only what was left of it came off. Where it finds the same job still printing, the amounts of that printer stand, as they do otherwise. And a check that comes before the guard's next look counts what that job takes from such an amount by AMS auto refill, as it does for others.
+
 ## [1.5.2] - 2026-12-27
 
 ### Fixed
@@ -271,7 +294,8 @@ The first public release.
 - A notification-area icon with the last result and the settings; `check`, `status`, `trays`, `selftest`, `install` and `uninstall` commands, with exit codes a script can gate on.
 - A packaged folder and zip with a Python of its own (`python build.py`), for a computer that has none.
 
-[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.4.0...v1.5.0

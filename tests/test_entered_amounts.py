@@ -3,6 +3,8 @@ import json
 import time
 import types
 
+import pytest
+
 import filament_guard as fg
 import guard_ledger as gl
 from helpers import CFG, H2D_JOB, SLICE, c3, kept, needing, part, printing, running, spool
@@ -668,3 +670,93 @@ def test_what_was_typed_long_before_the_printer_was_followed_is_no_limit(state, 
     status, _ = replaced(monkeypatch); now = time.time(); monkeypatch.setattr(time, 'time', lambda: now + 3600)
     status = dict(status, task_id='4'); gl.JobWatch('SERIAL', dict(CFG, learn=False)).see(status); running(monkeypatch, status)
     assert fg.evaluate(needing(50), dict(CFG, learn=False), 'Next')['rows'][0]['status'] == 'UNKNOWN'
+
+
+# ---------------------------------------------------------------- a spool with a tag of its own (guard_tag): its prints are kept for it
+
+def tagged(label='A1', typ='PLA', colour='#101010'):
+    return {'label': label, 'type': typ, 'colour': colour}
+
+def tag_says(grams, at='2026-12-16T19:00:00Z'):
+    import guard_tag as ot
+    return ot.decode_tag(ot.build_tag({'material': 'PLA', 'weight': 1000}, ot.GuardRecord(remaining_g=grams, remaining_at=at), require=False))
+
+def test_a_print_is_kept_for_the_spools_tag_and_a_second_reading_does_not_give_it_back(state):
+    import guard_tag as ot
+    part(300.0); ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA')
+    now = lambda s, task: printing(s, [spool(0)], task=task)
+    watch = gl.JobWatch('SERIAL', CFG)
+    watch.see(now('IDLE', '0')); watch.see(now('RUNNING', '2'))
+    note = gl.tag_note('04AA')
+    assert [p['g'] for p in note['used']] == [300.0] and fg.load_state()['spools']['SERIAL']['A1']['grams'] == 442.5
+    assert ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA') == 442.5              # the tag still says what it held before the print
+    watch.see(now('RUNNING', '2'))
+    assert fg.load_state()['spools']['SERIAL']['A1']['grams'] == 442.5 and len(gl.tag_note('04AA')['used']) == 1   # nor is the job on the printer taken off again
+    watch.see(now('FINISH', '2')); watch.see(now('RUNNING', '3'))
+    assert [p['g'] for p in gl.tag_note('04AA')['used']] == [300.0, 300.0]
+    watch.see(now('FINISH', '3')); watch.see(now('RUNNING', '4'))
+    assert [p['g'] for p in gl.tag_note('04AA')['used']] == [300.0, 300.0, 142.5]                   # the third is more than the spool holds: what it held
+
+def test_a_tag_read_while_its_spool_prints_has_the_whole_print_taken_off(state):
+    """The tag was written before the print started, so what the print had drawn by the time it was read is not off it either."""
+    import guard_tag as ot
+    part(300.0); now = lambda layer: printing('RUNNING', [spool(0)], layer=layer)
+    for tag, left in ((tag_says(742.5), 442.5), (tag_says(742.5, ot.stamp()), 592.5), (tag_says(742.5, ot.stamp(time.time() + 3600)), 442.5), (tag_says(742.5, None), 442.5)):   # the second as written during the print: only what is left of it; a date to come, or none, tells nothing
+        gl.enter('SERIAL', tagged(), None); watch = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+        gl.enter('SERIAL', tagged('A4'), 100.0); watch.see(printing('IDLE', [spool(0), spool(3)], task='1')); watch.see(now(1))
+        fg.update_state(lambda st: (st.pop('tags', None), st['on']['SERIAL'].update(held=time.time() - 60)))   # a tag's date has whole seconds
+        watch.see(now(51)); ot.enter_reading('SERIAL', tagged(), tag, uid='04AA'); watch.see(now(51))
+        assert abs(fg.load_state()['spools']['SERIAL']['A1']['grams'] - left) < 3.1, left           # the layer it is at counts whole
+        assert abs(sum(p['g'] for p in gl.tag_note('04AA')['used']) - (742.5 - left)) < 3.1          # and the same is kept for the tag
+
+def test_a_spool_moved_to_another_tray_takes_its_amount_along(state):
+    import guard_tag as ot
+    ot.enter_reading('SERIAL', tagged(), tag_says(500.0), uid='04AA'); ot.enter_reading('OTHER', tagged('B2'), tag_says(500.0), uid='04AA')
+    book = fg.load_state()['spools']
+    assert not book['SERIAL'] and book['OTHER']['B2']['grams'] == 500.0
+
+def test_a_print_the_guard_cannot_count_is_said_of_the_tag_and_its_amount_is_not_read_in_again(state):
+    import guard_tag as ot
+    ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA')
+    watch = gl.JobWatch('SERIAL', CFG)
+    watch.see(printing('IDLE', [spool(0)], task='0')); watch.see(printing('RUNNING', [spool(0)], name='Unknown'))
+    assert gl.tag_note('04AA')['doubt'] == 'a print the guard could not count has drawn on it'
+    with pytest.raises(ot.OpenTagError, match='how much less is not known'): ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA')
+
+def test_a_print_on_a_spool_whose_amount_was_out_of_date_is_kept_for_its_tag_all_the_same(state):
+    import guard_tag as ot
+    part(300.0); ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA')
+    watch = gl.JobWatch('SERIAL', CFG); watch.see(printing('IDLE', [spool(0)], task='0'))
+    fg.update_state(lambda st: gl.lapse(st['spools']['SERIAL']['A1'], 'its spool was not seen back in its tray within 30 minutes')); watch.see(printing('RUNNING', [spool(0)]))
+    assert [p['g'] for p in gl.tag_note('04AA')['used']] == [300.0]
+    assert ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA') == 442.5              # which spool is in the tray was the question: its own tag answers it
+
+def test_an_amount_typed_for_a_tags_spool_stays_that_tags(state):
+    import guard_tag as ot
+    ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA'); gl.enter('SERIAL', tagged(), 700.0)
+    e = fg.load_state()['spools']['SERIAL']['A1']; assert e['tag'] == '04AA' and 'source' not in e
+    gl.enter('SERIAL', tagged(typ='PETG'), 700.0); assert 'tag' not in fg.load_state()['spools']['SERIAL']['A1']
+
+def test_the_notes_say_that_an_amount_was_read_from_a_tag(state, monkeypatch):
+    import guard_tag as ot
+    ot.enter_reading('SERIAL', tagged(), tag_says(742.5), uid='04AA')
+    running(monkeypatch, printing('IDLE', [spool(0)]))
+    res = fg.evaluate(needing(700.0), CFG, 'Part'); note = res['rows'][0]['note']
+    assert 'A1 as read from its tag on ' in note and 'entered' not in note and res['rows'][0]['status'] == 'TIGHT'
+    gl.enter('SERIAL', tagged(), 742.5)
+    typed = fg.evaluate(needing(700.0), CFG, 'Part')['rows'][0]
+    assert 'A1 as entered on ' in typed['note'] and typed['status'] == 'TIGHT'                     # and the check is the same
+
+def test_a_job_seen_over_is_not_put_back_on_the_printer_by_a_check_that_began_before(state):
+    """The check had read the state file ahead of the job's end and wrote its note after it: started again, the job passed for the run before."""
+    watch, now = gl.JobWatch('SERIAL', dict(CFG, learn=False)), lambda s, layer=1: printing(s, [spool(0)], layer=layer); part(300.0)
+    watch.see(now('RUNNING')); held = fg.load_state()['on']['SERIAL']['held']; early = fg.load_state(); early['on']['SERIAL']['seen'] -= 61        # due to be written
+    watch.see(now('FINISH')); assert 'SERIAL' not in fg.load_state()['on']; status = now('RUNNING', 2); gl.note_job('SERIAL', status, early)
+    assert fg.load_state()['on']['SERIAL']['held'] > held and status[gl.NOTED]['held'] > held
+
+def test_an_amount_removed_and_typed_again_during_a_print_has_the_next_job_taken_off_after_a_restart(state):
+    """No tag is in it. The guard that started anew took the job it found for the one its amounts begin with, and only what was left of it came off."""
+    part(300.0); part(200.0, 'Next'); see = lambda w, s, layer=0, **job: w.see(printing(s, [spool(0), spool(1)], layer=layer, **job)); a1 = {'label': 'A1', 'type': 'PLA', 'colour': '#101010'}
+    gl.enter('SERIAL', a1, 800); w = gl.JobWatch('SERIAL', dict(CFG, learn=False)); see(w, 'IDLE'); see(w, 'RUNNING'); see(w, 'RUNNING', 50); gl.enter('SERIAL', a1, None); gl.enter('SERIAL', a1, 650)
+    see(w, 'RUNNING', 51); left = fg.load_state()['spools']['SERIAL']['A1']['grams']; w = gl.JobWatch('SERIAL', dict(CFG, learn=False))
+    see(w, 'RUNNING', 90, task='3', name='Next'); assert fg.load_state()['spools']['SERIAL']['A1']['grams'] == left - 200

@@ -24,6 +24,9 @@ short. The card comes back beside the "Send print job" dialog while a warning st
                                        for one tray only when named; --forget-weigh TRAY, --forget-dry TRAY: take back
                                        that tray's latest weigh-in, or run-dry; --printer names the printer where two
                                        have the tray, and with --forget alone has that printer only forgotten)
+  filament_guard.py tag read | write | file  a spool's own OpenTag3D tag (guard_tagcard.py): read the tag on a USB reader,
+                                       write to it, or do either with a phone's copy of it. Exit code 0 done, 3 not.
+                                       "tag read --help", "tag write --help" and "tag file --help" name the options.
   filament_guard.py selftest           can the guard read this Bambu Studio and reach the printers? Exit code 1 = no
   filament_guard.py listen             waits for Bambu Studio and starts the guard with it (what the shortcut runs)
   filament_guard.py watch              the guard itself (what listen starts; --no-start-line: no line says so)
@@ -50,7 +53,7 @@ or the output. Settings: the icon's menu, or config.json (see DEFAULTS). Setting
 import sys, os, re, json, ssl, time, glob, math, ctypes, hashlib, itertools, contextlib, zipfile, socket, struct, threading, queue, subprocess, argparse, tempfile, traceback, ipaddress
 
 APP = 'BambuFilamentGuard'
-VERSION = '1.5.2'
+VERSION = '1.6.0'
 BEGAN = time.time()                                       # when this process started
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or HERE, APP)
@@ -1060,7 +1063,7 @@ def assess(fil, trays, cfg, times=1, refill=None):
     row['trays'] = [{'label': t['label'], 'grams': t['grams'], 'colour': t['colour'], 'name': t['name'], 'type': t['type'], 'entered': t.get('entered'),
                      'stale': t.get('stale'), 'reads': t.get('reads'), 'reserved': t.get('reserved'), 'credited': t.get('credited'), 'evidence': t.get('evidence'),
                      'pre': t.get('pre'), 'owes': t.get('owes'), 'refills': t.get('refills'), 'beyond': t.get('beyond'), 'reading': t.get('reading'),
-                     'spool': t.get('spool'), 'fid': t.get('fid'), 'weight': t.get('weight')} | ({'most': t['most']} if t['grams'] is None and t.get('most') is not None else {}) for t in group]
+                     'spool': t.get('spool'), 'fid': t.get('fid'), 'weight': t.get('weight'), 'source': t.get('source')} | ({'most': t['most']} if t['grams'] is None and t.get('most') is not None else {}) for t in group]
     known = [t['grams'] for t in group if t['grams'] is not None]
     unknown, limit = [t['label'] for t in group if t['grams'] is None], {t['label']: t['most'] for t in group if t['grams'] is None and t.get('most') is not None}
     other = [t for t in group if fil['fid'] and t['fid'] and t['fid'] != fil['fid']]     # no spool of the project's product is loaded: these count in its place (a spool that names no product is not called another)
@@ -1166,7 +1169,7 @@ def assess(fil, trays, cfg, times=1, refill=None):
     if said: row['note'] += ('; ' if row['note'] else '') + '; '.join(said)
     entered = [t for t in group if t.get('entered')]         # a spool the printer cannot measure: the amount is the user's, less the prints since
     if entered:
-        row['note'] += ('; ' if row['note'] else '') + ', '.join(f"{t['label']} as entered on {time.strftime('%d %b', time.localtime(t['entered']))}" for t in entered) + ', less the prints since'
+        row['note'] += ('; ' if row['note'] else '') + ', '.join(f"{t['label']} as {'read from its tag' if t.get('source') == 'tag' else 'entered'} on {time.strftime('%d %b', time.localtime(t['entered']))}" for t in entered) + ', less the prints since'
     alike = [t for t in near if t not in group]              # the same colour to the eye, another product: the user's call, so named, not counted
     if alike and row['status'] in ('SHORT', 'SPLIT', 'TIGHT'):
         row['note'] += '; similar colour: ' + ', '.join(f"{t['label']} {t['name'] or t['type']}" + (f" {t['grams']:.0f} g" if t['grams'] is not None else '') for t in alike)
@@ -1179,8 +1182,9 @@ def tray_note(t):
     unsaid."""
     learned = t.get('credited') is not None and round(t['credited']) < round(t['reads'])
     owes, own, given = t.get('owes') or 0.0, t.get('reserved') or 0.0, sum(g for _, g in t.get('refills') or [])
+    needs = 'takes' if t.get('whole') else 'still needs'     # the amount on its tag is from before the print: all of it comes off (evaluate)
     if not (learned or round(owes) or round(given)): return ''
-    text = f"{t['label']} " + (f"holds {t['reads']:.0f} g as entered" if t.get('entered') else f"reads {t['reads']:.0f} g")
+    text = f"{t['label']} " + (f"holds {t['reads']:.0f} g as {'read from its tag' if t.get('source') == 'tag' else 'entered'}" if t.get('entered') else f"reads {t['reads']:.0f} g")
     if learned: text += f", counted as {t['credited']:.0f} g: {t['evidence']}"
     if round(owes - own):                                    # the running print needs more than the tray holds: the AMS goes on from another spool
         took, how = [(label, g) for label, g in t.get('taken') or [] if round(g)], t.get('backup')   # how the spools it goes on with were told (credit)
@@ -1188,9 +1192,9 @@ def tray_note(t):
         elif how == 'off': rest = (f"; {t['beyond']:.0f} g more than that" if took else '') + ', and AMS auto refill is off'
         elif took: rest = f"; {t['beyond']:.0f} g more than {'its backup spools' if how == 'printer' else 'the other spools of this filament'} hold"
         else: rest = ', and the printer pairs no other spool with it' if how == 'printer' else ', and no other spool of this filament is loaded'
-        text += (f"; the running print still needs {owes:.0f} g: {owes - own:.0f} g more than it holds"
+        text += (f"; the running print {needs} {owes:.0f} g: {owes - own:.0f} g more than it holds"
                  + (', taken off ' + ' and '.join(f'{label}' if len(took) == 1 else f'{label} ({g:.0f} g)' for label, g in took) if took else '') + rest)
-    elif round(own): text += (f"; the running print still needs {own:.0f} g of it" if learned else f", of which the running print still needs {own:.0f} g")
+    elif round(own): text += (f"; the running print {needs} {own:.0f} g of it" if learned else f", of which the running print {needs} {own:.0f} g")
     if round(given):
         text += f"{'; and' if learned or round(owes) else ', of which'} the running print takes {given:.0f} g once " + ' and '.join(label for label, _ in t['refills']) + ' runs out'
     return text
@@ -1416,6 +1420,17 @@ def evaluate(plate, cfg, title='', times=1, seen=None, profile=None):
         state = load_state()
         since = guard_ledger.typed_since(book, guard_ledger.job_key(status))   # an amount entered during the print, which the ledger has not come to yet
         owed, counted = guard_ledger.owed(status, state.get('slices', []), since)
+        # An amount read from a tag during the print, that the ledger has not come to yet, is what the spool held before it:
+        # with only what is left to print taken off, a tag read at layer 90 of 100 said "enough" on a spool that was not.
+        if counted:
+            written = {t['label']: t.get('written') for t in trays if t.get('accounted') != guard_ledger.job_key(status)}
+            whole = guard_ledger.since_written(status, state.get('slices', []), written)
+            on = guard_ledger.gone_on(status, state.get('slices', []), written, guard_ledger.owed(status, state.get('slices', []))[0], {t['label']: t.get('excess') or 0.0 for t in trays if t['label'] not in written})
+            for t in trays:
+                if t['label'] in on and not t.get('stale'): t.update(stale=t['entered'], why=on[t['label']], most=max(0.0, t['grams'] - whole.get(t['label'], 0.0)), grams=None)
+            owed = dict(owed, **whole)
+            for t in trays:
+                if t['label'] in whole: t['whole'] = True
         # What is owed to a tray that is no longer loaded: the print has gone on from another spool, of the filament the
         # slice names for that tray. Where it names none, or no loaded spool is of it, the print is not counted.
         absent = [l for l in owed if owed[l] and not any(t['label'] == l for t in trays)]
@@ -2534,6 +2549,7 @@ class Guard:
         finally:                                              # whatever ended the loop: the icon's thread is no daemon, and left running it kept a dead guard looking alive
             if self.tray: self.tray.stop()
             if 'guard_nozzle' in sys.modules: sys.modules['guard_nozzle'].stop()     # a comparison under way: its slicer would run on without the guard
+            if 'guard_reader' in sys.modules: sys.modules['guard_reader'].finish()   # a tag under the pages of a write: ended here it would be cut short
             for job in self.jobs.values(): job.stopped.set()
 
 
@@ -3057,6 +3073,22 @@ def main(argv=None):
     c.add_argument('--popup', action='store_true'); c.add_argument('--json', action='store_true')
     c.add_argument('--all', action='store_true', help='only all plates of the file together, as one ("Print all plates")')
     n = sub.add_parser('compare-nozzles'); n.add_argument('file', nargs='?'); n.add_argument('--plate', type=number_of_plate); n.add_argument('--json', action='store_true')
+    tag = sub.add_parser('tag'); ways = tag.add_subparsers(dest='way', required=True)
+    for name in ('read', 'write', 'file'):
+        t = ways.add_parser(name)
+        if name == 'file':
+            t.add_argument('file', help='the tag as a phone app saved it: a memory dump, .bin or .nfc')
+            t.add_argument('--save', metavar='FILE', help='where the changed copy goes, in the same form: what the phone then writes to the tag')
+        if name != 'write': t.add_argument('--into', metavar='TRAY', help="enter the tag's amount for this tray (e.g. A3)")
+        if name != 'read':
+            t.add_argument('--from', dest='tray', metavar='TRAY', help="write this tray's amount; a tag without a spool on it becomes that spool's")
+            t.add_argument('--grams', type=float, help='write this amount: what is on the spool now; with --from it is entered for that tray too')
+            t.add_argument('--prints', action='store_true', help='write the prints the guard has counted since the tag was last written')
+            t.add_argument('--dried', nargs='?', const='', metavar='DATE', help='note a drying, today or on this day (2026-12-24)')
+            t.add_argument('--again', action='store_true', help='finish a write that was cut short')
+            t.add_argument('--replace', action='store_true', help='with --from: also on a tag that holds another message (a link, a contact), which is then gone')
+        if name != 'file': t.add_argument('--wait', type=float, default=30.0, metavar='SECONDS', help='how long to wait for a tag (30)')
+        t.add_argument('--printer', help='the printer, by model, serial or the last four characters of its serial, when more than one has that tray'); t.add_argument('--json', action='store_true')
     for name in ('watch', 'listen'): sub.add_parser(name).add_argument('--no-start-line', action='store_true')
     learned = sub.add_parser('learned'); forgets = learned.add_mutually_exclusive_group()
     forgets.add_argument('--forget', nargs='?', const='', metavar='TRAY', help='forget what was learned: everything, or one tray (e.g. C3)')
@@ -3119,7 +3151,7 @@ def main(argv=None):
             except Exception as e: print(f"{p['name']}: {e.__class__.__name__}: {e}"); continue      # one printer's error does not cost the others their answer
             print(f"{p['name']} ({ip}), {status.get('gcode_state')}")
             for t in trays:
-                amount = 'entered amount out of date' if t.get('stale') else 'amount unknown' if t['grams'] is None else f"{t['grams']:.0f} g" + (' (entered by hand)' if t.get('entered') else '')
+                amount = 'entered amount out of date' if t.get('stale') else 'amount unknown' if t['grams'] is None else f"{t['grams']:.0f} g" + (' (read from its tag)' if t.get('source') == 'tag' else ' (entered by hand)' if t.get('entered') else '')
                 where = 'either nozzle (track switch)' if t.get('switch') else f"{t['nozzle']} nozzle" if t['nozzle'] else ''
                 print(f"  {t['label']:<5} {t['type']:<8} {t['name'][:18]:<18} {t['colour']}  {amount}" + (f"  {where}" if two and where else ''))
         return 0
@@ -3137,6 +3169,12 @@ def main(argv=None):
         try: return guard_nozzle.command(a, cfg)
         except Exception as e:
             why = ' '.join(f'the comparison failed ({e.__class__.__name__}: {e})'.split())
+            print(json.dumps({'error': why}) if a.json else why); return 3
+    if a.cmd == 'tag':                                       # as for check: one line and exit code 3 whatever goes wrong
+        import guard_tagcard
+        try: return guard_tagcard.command(a, cfg)
+        except Exception as e:
+            why = ' '.join(f'the tag could not be used ({e.__class__.__name__}: {e})'.split())
             print(json.dumps({'error': why}) if a.json else why); return 3
     ap.print_help(); return 0
 
