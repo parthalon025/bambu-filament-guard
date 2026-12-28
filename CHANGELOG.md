@@ -2,7 +2,9 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.6.0] - 2026-12-27
+
+**The spool tags have not been tried on a real reader, tag or phone.** They are built from the published documents and tested against a stand-in. Check the first tags you write by reading them back, and keep weighing a spool where a wrong amount would cost a print. Without a tag, the only change to an amount is the one named under Fixed.
 
 ### Added
 
@@ -292,7 +294,8 @@ The first public release.
 - A notification-area icon with the last result and the settings; `check`, `status`, `trays`, `selftest`, `install` and `uninstall` commands, with exit codes a script can gate on.
 - A packaged folder and zip with a Python of its own (`python build.py`), for a computer that has none.
 
-[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/parthalon025/bambu-filament-guard/compare/v1.4.0...v1.5.0
